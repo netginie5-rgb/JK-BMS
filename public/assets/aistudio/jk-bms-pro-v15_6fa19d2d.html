@@ -1,0 +1,1776 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JK BMS Pro v15</title>
+  <style>
+    :root {
+      --bg: #080d0b;
+      --card: #101815;
+      --soft: #16211d;
+      --ink: #e8f2ee;
+      --mut: #8aa299;
+      --line: #22322c;
+      --good: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+      --sky: #38bdf8;
+      --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    .wrap { max-width: 1220px; margin: 0 auto; padding: 10px 10px 52px; }
+
+    /* Topbar */
+    .topbar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+      background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 10px 14px; margin-bottom: 10px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-badge {
+      width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center;
+      background: linear-gradient(135deg, var(--good), var(--sky)); color: #052e16; font-weight: 900; font-size: 0.9rem;
+    }
+    .topbar h1 { margin: 0; font-size: 1.06rem; }
+    .topbar small { color: var(--mut); font-size: 0.74rem; display: block; }
+    .status-grp { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 0.75rem; color: var(--mut); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      font-weight: 700; font-size: 0.73rem; border: 1px solid var(--warn); color: var(--warn); background: rgba(245,158,11,0.12);
+    }
+    .pill.ok { border-color: var(--good); color: var(--good); background: rgba(34,197,94,0.12); }
+    .pill.bd { border-color: var(--bad); color: var(--bad); background: rgba(239,68,68,0.12); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+    /* Controls & Tabs */
+    .actions {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px;
+      background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 9px; margin-bottom: 10px;
+    }
+    button, input, select {
+      font: inherit; color: var(--ink); background: var(--soft); border: 1px solid var(--line);
+      border-radius: 10px; padding: 7px 10px; outline: none;
+    }
+    button { cursor: pointer; font-weight: 600; transition: transform 0.08s, border-color 0.15s; }
+    button:active { transform: scale(0.98); }
+    button:hover { border-color: var(--sky); }
+    button.go { background: var(--good); border-color: var(--good); color: #052e16; font-weight: 800; }
+    button.warn-btn { border-color: var(--bad); color: var(--bad); background: rgba(239,68,68,0.08); }
+
+    .tabbar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+    .tabbar button { background: var(--card); padding: 8px 6px; font-size: 0.82rem; color: var(--mut); }
+    .tabbar button.active { background: var(--soft); color: var(--ink); border-color: var(--good); box-shadow: inset 0 -2px 0 var(--good); }
+
+    /* Layout & Cards */
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; align-items: start; }
+    .full-w { grid-column: 1 / -1; }
+    .panel { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px; margin-bottom: 10px; }
+    .panel-hdr { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .panel-hdr h2 { margin: 0; font-size: 0.92rem; }
+    .hint {
+      font-size: 0.72rem; color: var(--mut); background: var(--soft);
+      padding: 3px 8px; border-radius: 8px; border: 1px solid var(--line);
+    }
+
+    .dash-hero { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+    .gauge-box { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 136px; }
+    .gauge-box svg { width: 132px; height: 82px; overflow: visible; }
+    .mos-row { display: flex; gap: 5px; margin-top: 6px; flex-wrap: wrap; justify-content: center; }
+    .mos-pill { font-size: 0.69rem; padding: 2px 7px; border-radius: 7px; border: 1px solid var(--line); background: var(--soft); font-weight: 700; }
+    .mos-pill.on { border-color: var(--good); color: var(--good); }
+    .mos-pill.off { border-color: var(--bad); color: var(--bad); }
+    .mos-pill.bal { border-color: var(--sky); color: var(--sky); background: rgba(56,189,248,0.12); }
+
+    .stat-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(122px, 1fr)); gap: 8px; flex: 1; }
+    .scard { background: var(--soft); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; font-variant-numeric: tabular-nums; }
+    .scard .lbl { font-size: 0.68rem; color: var(--mut); text-transform: uppercase; letter-spacing: 0.03em; }
+    .scard .big { font-size: 1.15rem; font-weight: 800; margin-top: 2px; }
+    .scard .sub { font-size: 0.7rem; color: var(--mut); }
+    .bar-mini { height: 6px; background: var(--line); border-radius: 99px; overflow: hidden; margin-top: 5px; }
+    .bar-mini i { display: block; height: 100%; border-radius: 99px; background: var(--sky); }
+
+    /* Cell Columns & Health Cards */
+    .col-chart {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); gap: 6px;
+      align-items: end; padding: 8px 6px 6px; background: var(--soft); border: 1px solid var(--line); border-radius: 12px;
+    }
+    .col-wrap {
+      display: flex; flex-direction: column; align-items: center; gap: 3px; font-variant-numeric: tabular-nums;
+      padding: 4px 2px; border-radius: 8px; border: 1px solid transparent;
+    }
+    .col-wrap.bal-hi { border-color: var(--sky); background: rgba(56,189,248,0.12); }
+    .col-wrap.bal-lo { border-color: var(--good); background: rgba(34,197,94,0.12); }
+    .col-track {
+      width: 100%; height: 84px; background: var(--card); border: 1px solid var(--line);
+      border-radius: 7px; display: flex; align-items: flex-end; overflow: hidden; padding: 2px;
+    }
+    .col-fill { width: 100%; border-radius: 5px; min-height: 8%; transition: height 0.25s; }
+    .col-v { font-size: 0.68rem; font-weight: 700; }
+    .col-id { font-size: 0.66rem; color: var(--mut); font-weight: 700; }
+    .st-tag { font-size: 0.58rem; font-weight: 800; padding: 1px 4px; border-radius: 4px; text-transform: uppercase; }
+    .st-tag.ok { background: rgba(34,197,94,0.16); color: var(--good); }
+    .st-tag.wn { background: rgba(245,158,11,0.18); color: var(--warn); }
+    .st-tag.bd { background: rgba(239,68,68,0.18); color: var(--bad); }
+    .bal-tag { font-size: 0.56rem; font-weight: 800; color: var(--sky); }
+    .bal-tag.rx { color: var(--good); }
+
+    .health-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 7px; }
+    .hcard { background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; font-variant-numeric: tabular-nums; }
+    .hcard.bd { border-color: var(--bad); background: rgba(239,68,68,0.08); }
+    .hcard.wn { border-color: var(--warn); background: rgba(245,158,11,0.08); }
+    .hcard-top { display: flex; justify-content: space-between; font-weight: 700; font-size: 0.78rem; }
+    .hcard-mid { font-size: 0.71rem; color: var(--mut); margin-top: 3px; display: flex; justify-content: space-between; }
+
+    .kv-list .kv { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 0.8rem; }
+    .kv-list .kv:last-child { border-bottom: 0; }
+    .kv span { color: var(--mut); }
+    .kv b { font-variant-numeric: tabular-nums; text-align: right; }
+
+    .ok { color: var(--good); } .wn { color: var(--warn); } .bd { color: var(--bad); }
+    .alert-strip {
+      margin-top: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--warn);
+      background: rgba(245,158,11,0.12); color: var(--warn); font-size: 0.78rem;
+    }
+    .alert-strip.crit { border-color: var(--bad); background: rgba(239,68,68,0.12); color: var(--bad); }
+
+    canvas { width: 100%; height: 125px; display: block; background: var(--soft); border: 1px solid var(--line); border-radius: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+    th, td { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: right; }
+    th { color: var(--mut); } th:first-child, td:first-child { text-align: left; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 8px; }
+    label { display: flex; flex-direction: column; gap: 3px; font-size: 0.74rem; color: var(--mut); }
+    pre {
+      margin: 8px 0 0; padding: 8px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line);
+      font-size: 0.71rem; white-space: pre-wrap; word-break: break-all; max-height: 165px; overflow: auto;
+    }
+    .proxy-note {
+      margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line);
+      font-size: 0.74rem; color: var(--mut);
+    }
+    #dim-screen {
+      position: fixed; inset: 0; background: #040706; color: #7f968e; display: none;
+      flex-direction: column; align-items: center; justify-content: center; gap: 6px; z-index: 99; text-align: center;
+    }
+  
+/* v4 redesign */
+:root{--bg:#0a1020;--card:#111a2e;--soft:#17233d;--ink:#eaf0fb;--mut:#8fa3c7;--line:#25345a;--good:#34d399;--warn:#fbbf24;--bad:#f87171;--sky:#60a5fa;--violet:#c4b5fd}
+.ok{color:var(--good)}.wn{color:var(--warn)}.bd{color:var(--bad)}
+.pill.idle{border-color:var(--line);color:var(--mut);background:none}
+.hero2{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
+.hero2 .ring{width:170px;height:170px}
+.rb{fill:none;stroke:var(--line);stroke-width:10}
+.rf{fill:none;stroke-width:10;stroke-linecap:round;transform:rotate(-90deg);transform-origin:60px 60px}
+.rt{font-size:26px;font-weight:800;fill:var(--ink)}.rs{font-size:8px;fill:var(--mut)}
+.hero-main{flex:1;min-width:240px}
+.big2{font-size:2.2rem;font-weight:800;line-height:1.15;margin-top:8px}
+.big2 small{font-size:1rem;color:var(--mut);font-weight:600;margin-left:8px}
+.sub2{color:var(--mut);margin-bottom:6px}
+.hls{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.hl{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:9px 11px}
+.hl span{display:block;font-size:.7rem;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.hl b{display:block;font-size:1.3rem}.hl em{font-style:normal;font-size:.72rem;color:var(--mut)}
+.hl.ok b{color:var(--good)}.hl.wn{border-color:var(--warn)}.hl.wn b{color:var(--warn)}.hl.bd{border-color:var(--bad)}.hl.bd b{color:var(--bad)}
+.cmap{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
+.cc{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:10px;font-size:.78rem;font-variant-numeric:tabular-nums}
+.cc.wn{border-color:var(--warn)}.cc.bd{border-color:var(--bad)}.cc.bl{box-shadow:inset 0 0 0 1px var(--sky)}
+.cc-h{display:flex;justify-content:space-between;gap:6px;color:var(--mut)}.cc-h b{color:var(--ink);font-size:.95rem}
+.cc-v{font-size:1.35rem;font-weight:800;margin:2px 0}.cc-v small{font-size:.75rem;color:var(--mut)}
+.cc-bar{height:6px;background:var(--line);border-radius:9px;overflow:hidden;margin-bottom:6px}.cc-bar i{display:block;height:100%;background:var(--good)}
+.cc.wn .cc-bar i{background:var(--warn)}.cc.bd .cc-bar i{background:var(--bad)}
+.cc-r{display:flex;justify-content:space-between;gap:6px;padding:1px 0}.cc-r span{color:var(--mut)}
+.cc-t{display:flex;justify-content:space-between;gap:6px;margin-top:5px;font-weight:700}.cc.ok .cc-t span:first-child{color:var(--good)}.cc.wn .cc-t span:first-child{color:var(--warn)}.cc.bd .cc-t span:first-child{color:var(--bad)}
+.bt{color:var(--sky)}
+#tab-live canvas{width:100%;height:150px;display:block}
+@media(max-width:600px){.wrap{padding:8px 8px 52px}.panel{padding:9px}.hero2{gap:10px}.hero2 .ring{width:120px;height:120px}.hero-main{min-width:0}.big2{font-size:1.6rem}.big2 small{display:block;margin:0;font-size:.85rem}
+.hls{grid-template-columns:repeat(2,1fr);gap:6px}.hl{padding:7px 8px}.hl b{font-size:1.05rem}.hl span,.hl em{font-size:.62rem}
+.cmap{grid-template-columns:repeat(3,1fr);gap:5px}.cc{padding:6px;font-size:.66rem;border-radius:9px}.cc-v{font-size:1.02rem;margin:0}.cc-h b{font-size:.8rem}.cc-bar{margin-bottom:3px}.cc-r{padding:0}.cc-t{font-size:.62rem;margin-top:3px}.kv{font-size:.8rem}}
+@media(max-width:340px){.cmap{grid-template-columns:repeat(2,1fr)}}
+#dim-screen{background:#000;color:#8a9a96;font-variant-numeric:tabular-nums}
+#aod-in{transition:transform 2s;padding:12px}
+#aod-top{display:flex;gap:18px;justify-content:center;font-size:1.5rem;color:#7d8d89;margin-bottom:14px}
+#dim-soc{font-size:min(30vw,22vh);line-height:1;font-weight:800;color:var(--aodc,#3fbf8f)}
+#aod-state{font-size:1.3rem;margin-top:6px;color:var(--aodc,#3fbf8f)}
+#aod-main{font-size:1.7rem;margin-top:14px;color:#b8c4c0}
+#aod-cells{font-size:1rem;margin-top:12px}
+#dim-sub{font-size:.85rem;margin-top:18px;color:#4f5f5b}
+
+/* v14 Vivid Sunset/Teal Compact Theme */
+:root {
+  --bg: #0c0714;
+  --card: #170f26;
+  --soft: #221638;
+  --ink: #fdf4ff;
+  --mut: #c4b5fd;
+  --line: #3b265c;
+  --good: #00f5a0;
+  --warn: #ffb703;
+  --bad: #ff2a6d;
+  --sky: #00d9f5;
+  --violet: #ff5ee0;
+  --amber: #ff7b00;
+}
+body {
+  background:
+    radial-gradient(circle at 8% 4%, rgba(255, 42, 109, 0.24), transparent 36%),
+    radial-gradient(circle at 92% 8%, rgba(0, 217, 245, 0.22), transparent 36%),
+    radial-gradient(circle at 50% 96%, rgba(255, 183, 3, 0.16), transparent 42%),
+    #0c0714;
+  font-size: 13px;
+}
+.wrap { max-width: 1320px; padding: 6px 6px 36px; }
+.topbar { padding: 7px 11px; margin-bottom: 6px; border-radius: 12px; gap: 6px;
+  background: linear-gradient(90deg, rgba(255,42,109,0.22), rgba(23,15,38,0.96) 38%, rgba(0,217,245,0.22));
+  border-color: #ff5ee0; }
+.brand-badge { width: 32px; height: 32px; border-radius: 9px; font-size: .8rem;
+  background: linear-gradient(135deg, #ff2a6d, #ffb703, #00f5a0); color: #12061f; }
+.topbar h1 { font-size: .98rem; background: linear-gradient(90deg, #fff, #ffb703, #00f5a0); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.topbar small { font-size: .68rem; }
+.actions { padding: 6px; gap: 5px; margin-bottom: 6px; border-radius: 12px; grid-template-columns: repeat(4, 1fr);
+  background: #170f26; border-color: #4c2d78; }
+button, input, select { padding: 5px 8px; border-radius: 8px; font-size: .78rem; }
+button.go { background: linear-gradient(135deg, #00f5a0, #00d9f5); border: none; color: #07131a; font-weight: 800; }
+.tabbar { gap: 4px; margin-bottom: 6px; }
+.tabbar button { padding: 6px 4px; font-size: .76rem; border-radius: 9px; }
+.tabbar button.active { background: linear-gradient(135deg, rgba(255,42,109,0.32), rgba(0,217,245,0.28)); border-color: #00f5a0; color: #fff; box-shadow: inset 0 -2px 0 #00f5a0; }
+.grid { gap: 6px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.panel { padding: 8px 9px; margin-bottom: 6px; border-radius: 12px; background: #160e24; border-color: #3c265e; }
+.panel-hdr { margin-bottom: 6px; gap: 4px; }
+.panel-hdr h2 { font-size: .82rem; color: #ffb703; }
+.panel-hdr h2::before { display: none; }
+.hint { font-size: .65rem; padding: 2px 6px; border-radius: 6px; background: #26173f; border-color: #5b378f; color: #e9d5ff; }
+
+/* Compact Hero */
+.hero2 { gap: 10px; padding: 8px 10px;
+  background: linear-gradient(125deg, rgba(255,42,109,0.24), rgba(23,15,38,0.96) 45%, rgba(0,217,245,0.22));
+  border-color: #ff7b00; }
+.hero2 .ring { width: 96px; height: 96px; }
+.hero-main { min-width: 180px; }
+.big2 { font-size: 1.45rem; margin-top: 3px; color: #00f5a0; }
+.big2 small { font-size: .78rem; color: #ffb703; margin-left: 5px; }
+.sub2 { font-size: .72rem; margin-bottom: 3px; }
+.mos-row { gap: 4px; margin-top: 3px; justify-content: flex-start; }
+.mos-pill { font-size: .62rem; padding: 1px 6px; border-radius: 5px; }
+
+/* Compact Health Strip */
+.hls { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 5px; }
+.hl { padding: 5px 7px; border-radius: 8px; border-left: 3px solid #00d9f5; border-top: 0; background: #211438; }
+.hl.ok { border-left-color: #00f5a0; background: linear-gradient(135deg, rgba(0,245,160,0.14), #211438); }
+.hl.wn { border-left-color: #ffb703; background: linear-gradient(135deg, rgba(255,183,3,0.18), #211438); }
+.hl.bd { border-left-color: #ff2a6d; background: linear-gradient(135deg, rgba(255,42,109,0.22), #211438); }
+.hl span { font-size: .58rem; letter-spacing: .02em; }
+.hl b { font-size: .96rem; line-height: 1.15; }
+.hl em { font-size: .58rem; line-height: 1.1; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Dense Ultra-Compact Cell Boxes */
+.cmap { grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 4px; }
+.cc { padding: 4px 5px; border-radius: 7px; font-size: .6rem; line-height: 1.18;
+  background: linear-gradient(160deg, #271742, #150d24); border: 1px solid #462b70; }
+.cc.ok { border-top: 2px solid #00f5a0; border-left: 1px solid #462b70; }
+.cc.wn { border-top: 2px solid #ffb703; border-left: 1px solid #ffb703; background: linear-gradient(160deg, rgba(255,183,3,0.2), #150d24); }
+.cc.bd { border-top: 2px solid #ff2a6d; border-left: 1px solid #ff2a6d; background: linear-gradient(160deg, rgba(255,42,109,0.24), #150d24); }
+.cc.bl { border-color: #00d9f5; box-shadow: 0 0 8px rgba(0,217,245,0.45); }
+.cc-h { font-size: .58rem; gap: 2px; }
+.cc-h b { font-size: .72rem; color: #00f5a0; }
+.cc-v { font-size: .82rem; font-weight: 800; margin: 1px 0; color: #fff; }
+.cc-bar { height: 3px; margin-bottom: 2px; border-radius: 3px; background: rgba(255,255,255,0.12); }
+.cc.ok .cc-bar i { background: linear-gradient(90deg, #00f5a0, #00d9f5); }
+.cc.wn .cc-bar i { background: linear-gradient(90deg, #ffb703, #ff7b00); }
+.cc.bd .cc-bar i { background: linear-gradient(90deg, #ff2a6d, #ff5ee0); }
+.cc-r { font-size: .55rem; padding: 0; gap: 2px; }
+.cc-t { font-size: .55rem; margin-top: 2px; padding-top: 1px; border-top: 1px dashed rgba(255,255,255,0.12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Compact KV rows & tables */
+.kv-list .kv { padding: 3px 2px; font-size: .73rem; border-bottom: 1px dashed rgba(196,181,253,0.18); }
+th { background: rgba(255,94,224,0.16); color: #ffb703; padding: 4px 5px; font-size: .68rem; }
+td { padding: 3px 5px; font-size: .69rem; }
+#tab-live canvas { height: 110px; }
+.alert-strip { margin-top: 4px; padding: 5px 8px; font-size: .7rem; border-radius: 7px; }
+
+@media(max-width:600px) {
+  .wrap { padding: 5px 5px 32px; }
+  .hero2 .ring { width: 78px; height: 78px; }
+  .big2 { font-size: 1.2rem; }
+  .hls { grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .hl { padding: 4px 5px; }
+  .hl b { font-size: .82rem; }
+  .cmap { grid-template-columns: repeat(4, 1fr); gap: 3px; }
+  .cc { padding: 3px 4px; font-size: .56rem; }
+  .cc-v { font-size: .74rem; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">BMS+</div>
+      <div>
+        <h1>Battery Monitor Pro</h1>
+        <small id="top-sub">16S LFP 300Ah · Live Cell Map · Pack Ceilings · IR &amp; Energy Logs</small>
+      </div>
+    </div>
+    <div class="status-grp">
+      <span class="pill" id="conn-pill"><span class="dot"></span><span id="conn-txt">Disconnected</span></span>
+      <span id="rx-badge">RX: –</span>
+      <span id="bal-badge">BAL: –</span>
+    </div>
+  </header>
+
+  <div class="actions">
+    <button class="go" id="btn-con">Connect BMS</button>
+    <button id="btn-csv">Export CSV</button>
+    <button id="btn-awake" data-on="0">Keep Awake: Off</button>
+    <button id="btn-dim">Always-On View</button>
+  </div>
+
+  <div class="tabbar">
+    <button data-tab="live" class="active">Live &amp; Cells</button>
+    <button data-tab="ir">Cell Health &amp; IR</button>
+    <button data-tab="days">Daily Log</button>
+    <button data-tab="tools">Advanced Settings</button>
+  </div>
+
+  <div id="tab-live" class="grid">
+    <div class="panel full-w">
+      <span class="hint">Close the official JK app first, then tap <b>Connect BMS</b>.</span>
+    </div>
+  </div>
+
+  <div id="tab-ir" class="grid" hidden></div>
+
+  <div id="tab-days" class="panel" hidden>
+    <div class="panel-hdr">
+      <h2>Daily Energy &amp; IR History</h2>
+      <button class="warn-btn" id="btn-clr-days" style="padding:4px 8px;font-size:.72rem">Clear Days</button>
+    </div>
+    <div style="overflow:auto"><table id="days-tbl"></table></div>
+    <div class="panel-hdr" style="margin-top:16px">
+      <h2>Recent Log Samples (Date &amp; Time)</h2>
+      <span class="hint" id="log-count">0 samples</span>
+    </div>
+    <div style="overflow:auto"><table id="log-tbl"></table></div>
+  </div>
+
+  <div id="tab-tools" hidden>
+    <div class="panel">
+      <div class="panel-hdr"><h2>Battery identity</h2><span class="hint">The BMS does not report the cell maker, so enter it once</span></div>
+      <div class="grid-2">
+        <label>Cell maker<input id="id_brand" list="cell-brands" placeholder="e.g. EVE"></label>
+        <label>Cell model<input id="id_model" placeholder="e.g. LF304"></label>
+        <label>Batch or serial (optional)<input id="id_batch"></label>
+        <label>Installed on<input id="id_date" type="date"></label>
+        <label>Rated cycle life<input id="id_cycles" type="number" min="500" step="100"></label>
+      </div>
+      <datalist id="cell-brands"><option value="EVE"><option value="CATL"><option value="Lishen"><option value="REPT"><option value="Gotion"><option value="Hithium"><option value="CALB"><option value="BYD"><option value="Sunwoda"><option value="Great Power"><option value="Grade A (unbranded)"></datalist>
+    </div>
+    <div class="panel">
+      <div class="panel-hdr"><h2>Battery &amp; Health Thresholds</h2><span class="hint">Auto-saved</span></div>
+      <div class="grid-2">
+        <label>Preset
+          <select id="cfg-chem">
+            <option value="custom">Custom</option>
+            <option value="lfp16">16S LiFePO4 (51.2V)</option>
+            <option value="lfp8">8S LiFePO4 (25.6V)</option>
+            <option value="lfp4">4S LiFePO4 (12.8V)</option>
+            <option value="nmc14">14S NMC (51.8V)</option>
+            <option value="nmc20">20S NMC (72.0V)</option>
+          </select>
+        </label>
+        <label>Cells in Series (S)<input id="n" type="number" min="1" max="32"></label>
+        <label>Capacity (Ah)<input id="cap" type="number"></label>
+        <label>OVP Limit (V)<input id="ovp" type="number" step=".001"></label>
+        <label>UVP Limit (V)<input id="uvp" type="number" step=".001"></label>
+        <label>Frame Layout
+          <select id="prof"><option value="auto">Auto Detect</option><option value="32">32S Frame</option><option value="24">24S Frame</option></select>
+        </label>
+        <label>Current Direction
+          <select id="flip"><option value="0">Normal (+Chg / -Dis)</option><option value="1">Flip +/-</option></select>
+        </label>
+        <label>IR Step Threshold (A)<input id="ir_step" type="number" min="5" max="200" step="1"></label>
+        <label>Drift Warn Threshold (mV)<input id="drift_warn" type="number" min="5" max="200" step="1"></label>
+        <label>Drift Alert Threshold (mV)<input id="drift_crit" type="number" min="15" max="500" step="1"></label>
+        <label>Low SOC Alert (%)<input id="low_soc" type="number" min="1" max="50" step="1"></label>
+        <label>High Temp Alert (°C)<input id="high_temp" type="number" min="25" max="85" step="1"></label>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hdr"><h2>Telegram &amp; PK Proxy Router</h2><span class="hint" id="rep-timer">Next: –</span></div>
+      <div class="grid-2">
+        <label>Send Via
+          <select id="n_m">
+            <option value="tg">Telegram Bot (PK Proxy Router)</option>
+            <option value="both">Telegram + WhatsApp Failover</option>
+            <option value="wa">WhatsApp Only (CallMeBot)</option>
+            <option value="none">Off</option>
+          </select>
+        </label>
+        <label>Report Interval (minutes)<input id="n_iv" type="number" min="1"></label>
+        <label>Telegram Bot Token<input id="n_tk" type="text" placeholder="123456:ABCdef..."></label>
+        <label>Telegram Chat ID<input id="n_ci" type="text" placeholder="-100... or 123456789"></label>
+        <label>PK Proxy Strategy
+          <select id="n_proxy_preset">
+            <option value="smart_pk">Auto: your own Worker first, then direct (recommended)</option>
+            <option value="custom_cf">Custom Cloudflare Worker URL</option>
+            <option value="corsproxy">Public relay corsproxy.io (shares your bot token, not advised)</option>
+            <option value="allorigins">Public relay allorigins (shares your bot token, not advised)</option>
+            <option value="direct">Direct (VPN / Unblocked ISP)</option>
+          </select>
+        </label>
+        <label>Custom Cloudflare Worker / Proxy URL
+          <input id="n_tg_proxy" type="text" placeholder="https://your-worker.workers.dev">
+        </label>
+        <label>WhatsApp Phone (+cc...)<input id="n_ph" type="text" placeholder="+923001234567"></label>
+        <label>CallMeBot API Key<input id="n_key" type="text"></label>
+        <label>Sleep Guard
+          <select id="n_bg"><option value="1">Audio Loop + Wake Lock</option><option value="0">Wake Lock Only</option></select>
+        </label>
+      </div>
+      <div class="actions" style="margin:10px 0 0;padding:0;background:none;border:0;align-items:center">
+        <button class="go" id="btn-test">Test Telegram &amp; Proxy</button>
+        <button id="btn-now">Send Status Now</button>
+        <button id="btn-copy-cf">Copy 1-Click CF Worker</button>
+        <span class="hint" id="rep-msg">Idle</span>
+      </div>
+      <div class="proxy-note" id="cf-helper">
+        <b>Built-in PK Smart Router:</b> Automatically tries your custom Cloudflare Worker (if set), followed by public HTTPS edge relays (<code>corsproxy.io</code> / <code>allorigins</code>), and direct Telegram API—with automatic POST/GET fallback and timeout protection so Pakistan ISP blocks on <code>api.telegram.org</code> are bypassed cleanly.
+      </div>
+      <pre id="tg-diag">Proxy diagnostic log ready. Enter Bot Token + Chat ID and click "Test Telegram &amp; Proxy".</pre>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hdr"><h2>Manual IR Pulse Calculator &amp; Backup</h2><span class="hint" id="diag-info">0 pts · 0 ir</span></div>
+      <div class="grid-2">
+        <label>Rest / Before Load Voltage (V)<input id="ir_v1" type="number" step=".001" placeholder="e.g. 52.800"></label>
+        <label>Under Load Voltage (V)<input id="ir_v2" type="number" step=".001" placeholder="e.g. 51.900"></label>
+        <label>Load Current Step ΔI (A)<input id="ir_di" type="number" step=".1" placeholder="e.g. 45"></label>
+        <div style="display:flex;align-items:flex-end"><button id="btn-calc-ir" style="width:100%">Calculate Pack &amp; Cell IR</button></div>
+      </div>
+      <pre id="ir-calc-out">Enter V1, V2, and current step ΔI (or let live load steps auto-calculate IR).</pre>
+      <div class="actions" style="margin:10px 0 6px;padding:0;background:none;border:0">
+        <button id="btn-exp">Export JSON Backup</button>
+        <button id="btn-imp">Import JSON Backup</button>
+        <button class="warn-btn" id="btn-clr-log">Clear Log</button>
+      </div>
+      <input type="file" id="imp-file" accept=".json" hidden>
+      <pre id="raw-hex">No 300-byte BMS frame captured yet.</pre>
+    </div>
+  </div>
+</div>
+
+<div id="dim-screen">
+  <div id="aod-in">
+    <div id="aod-top"><span id="aod-time">--:--</span><span id="aod-bat"></span></div>
+    <div id="dim-soc">--%</div>
+    <div id="aod-state">Waiting for data</div>
+    <div id="aod-main"></div>
+    <div id="aod-cells"></div>
+    <div id="dim-sub">Tap anywhere to close</div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const L = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (_) { return null; } };
+const W = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
+
+const CF_WORKER_CODE = `export default {
+  async fetch(request) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type"
+        }
+      });
+    }
+    const url = new URL(request.url);
+    url.hostname = "api.telegram.org";
+    const resp = await fetch(url.toString(), {
+      method: request.method,
+      headers: { "Content-Type": "application/json" },
+      body: request.method === "POST" ? await request.text() : undefined
+    });
+    return new Response(await resp.text(), {
+      status: resp.status,
+      headers: {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": "*"
+      }
+    });
+  }
+};`;
+
+const S = Object.assign({
+  n: 16, cap: 300, ovp: 3.45, ovpr: 3.36, rcv: 3.42, soc100: 3.40,
+  uvp: 3.19, uvpr: 3.22, soc0: 3.21, pwroff: 3.15, rfv: 3.38, rcv_h: 4.0,
+  bal_delta: 0.009, top_bal: 3.30, bal_max_a: 1.0,
+  max_chg_a: 50.0, max_dsg_a: 80.0,
+  chg_otp: 50.0, chg_otpr: 45.0, chg_utp: -10.0, chg_utpr: 0.0,
+  dsg_otp: 50.0, dsg_otpr: 45.0, cmos_otp: 55.0,
+  scp_us: 50, scpr_s: 500, can_proto: "002 - PYLON-low-voltage-V1.5",
+  prof: "auto", flip: "0",
+  ir_step: 20, drift_warn: 9, drift_crit: 25, low_soc: 15, high_temp: 45
+}, L("jk_cfg_v4") || {});
+
+const N = Object.assign({
+  m: "tg", ph: "", key: "", tk: "", ci: "",
+  proxy_preset: "direct", tg_proxy: "", iv: 30, bg: "1"
+}, L("jk_nt_v4") || {});
+
+const OFF = {
+  32: { pv: 150, cur: 158, t1: 162, t2: 164, tmos: 144, bal: 170, soc: 173, rem: 174, nom: 178, cyc: 182, mos: 198, run: 194, tcap: 186, soh: 190, err: 166, wire: 80 },
+  24: { pv: 118, cur: 126, t1: 130, t2: 132, tmos: 112, bal: 136, soc: 139, rem: 140, nom: 144, cyc: 148, mos: 164, run: 160, tcap: 152, soh: 156, err: 134, wire: 64 }
+};
+const PRESETS = {
+  lfp16: { n: 16, ovp: 3.45, uvp: 3.19 },
+  lfp8: { n: 8, ovp: 3.45, uvp: 3.19 },
+  lfp4: { n: 4, ovp: 3.45, uvp: 3.19 },
+  nmc14: { n: 14, ovp: 4.20, uvp: 3.10 },
+  nmc20: { n: 20, ovp: 4.20, uvp: 3.10 }
+};
+
+let ch, pollTm, buf = [], last = null, prev = null, prev2 = null, dev, lostAt = 0, retryTm = null,
+    irEvents = 0, rcCount = 0, lastWorkingRoute = null, lastRxAt = 0,
+    D = L("jk_days") || {}, LOG = L("jk_log") || [], IR = L("jk_ir2") || {}, CT = L("jk_ct") || [], TCAP_HIST = L("jk_tcap_h") || [],
+    lastLog = 0, lastSave = 0, lastSent = 0, lastAlert = 0, alertSig = "",
+    wakeLock = null, audioCtx = null, hiC = {}, loC = {},
+    dcir = null, fullCycle = null, ahIn = 0, ahOut = 0, whIn = 0, whOut = 0, pwrHist = [];
+Object.keys(IR).forEach(k => { if (k.startsWith("9999")) delete IR[k]; });
+const ID = Object.assign({ brand: "", model: "", batch: "", date: "", cycles: 6000 }, L("jk_id") || {});
+const LIFE = Object.assign({ conn: 0, chg: 0, dis: 0, idle: 0, ahIn: 0, ahOut: 0, whIn: 0, whOut: 0, first: 0 }, L("jk_life") || {});
+let INFO = L("jk_info") || null;
+function asc(f, o, n) { let t = ""; for (let i = o; i < o + n; i++) { const c = f[i]; if (c == 0) break; if (c > 31 && c < 127) t += String.fromCharCode(c); } return t.trim(); }
+function parseInfo(f) {
+  const d = new DataView(f.buffer);
+  INFO = { vendor: asc(f, 6, 16), hw: asc(f, 22, 8), sw: asc(f, 30, 8), pwron: d.getUint32(42, true), name: asc(f, 46, 16), made: asc(f, 78, 8), serial: asc(f, 86, 11) };
+  W("jk_info", INFO); if (last) renderLive();
+}
+if (!Array.isArray(LOG)) LOG = []; if (!Array.isArray(CT)) CT = [];
+
+const dayKey = () => new Date().toISOString().slice(0, 10);
+function sum24h() {
+  const cut = Date.now() - 86400000;
+  // Prefer BMS cumulative throughput counter (tcap) delta over 24h (survives disconnects)
+  if (TCAP_HIST.length >= 2 && last && last.tcap > 0 && last.tcap < 1e7) {
+    const recent = TCAP_HIST.filter(x => x.t >= cut);
+    if (recent.length >= 2) {
+      const oldest = recent[0];
+      const dAh = last.tcap - oldest.tcap;
+      if (dAh >= 0) {
+        const avgV = (last.pv + oldest.pv) / 2;
+        const wh = dAh * avgV;
+        return { whOut24: wh, whIn24: 0, ahOut24: dAh, ahIn24: 0, pts: recent.length, src: "bms_tcap", spanH: (last.t - oldest.t) / 3600000 };
+      }
+    }
+  }
+  let whOut24 = 0, whIn24 = 0, ahOut24 = 0, ahIn24 = 0, pts = 0;
+  for (let i = 1; i < LOG.length; i++) {
+    const a = LOG[i - 1], b = LOG[i], t0 = a[0] * 1000, t1 = b[0] * 1000;
+    if (t1 < cut) continue;
+    const s = Math.max(t0, cut), e = t1;
+    if (e <= s) continue;
+    const h = Math.min((e - s) / 3600000, 0.25);
+    const v = +b[1] || 0, cur = +b[2] || 0;
+    if (cur < 0) { const ah = -cur * h; ahOut24 += ah; whOut24 += ah * v; }
+    else if (cur > 0) { const ah = cur * h; ahIn24 += ah; whIn24 += ah * v; }
+    pts++;
+  }
+  return { whOut24, whIn24, ahOut24, ahIn24, pts, src: "log" };
+}
+const setPill = (cls, txt) => { $("conn-pill").className = "pill " + cls; $("conn-txt").textContent = txt; };
+const rd = (f, o, t) => {
+  const dv = new DataView(f.buffer);
+  return t == "u16" ? dv.getUint16(o, 1) : t == "s16" ? dv.getInt16(o, 1) : t == "u32" ? dv.getUint32(o, 1) : t == "s32" ? dv.getInt32(o, 1) : f[o];
+};
+
+function setTgDiag(line) {
+  const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const prevLines = $("tg-diag").textContent.split("\n").slice(-8);
+  prevLines.push(`[${ts}] ${line}`);
+  $("tg-diag").textContent = prevLines.join("\n");
+}
+
+["n", "cap", "ovp", "uvp", "prof", "flip", "ir_step", "drift_warn", "drift_crit", "low_soc", "high_temp"].forEach(k => {
+  $(k).value = S[k];
+  $(k).onchange = () => {
+    S[k] = (k == "prof" || k == "flip") ? $(k).value : +$(k).value;
+    if (k == "ir_step") S.ir_step = Math.max(5, +S.ir_step || 15);
+    if (k == "drift_warn") S.drift_warn = Math.max(5, +S.drift_warn || 25);
+    if (k == "drift_crit") S.drift_crit = Math.max(S.drift_warn + 5, +S.drift_crit || 60);
+    W("jk_cfg_v4", S);
+    if (last) renderLive();
+  };
+});
+
+["m", "ph", "key", "tk", "ci", "proxy_preset", "tg_proxy", "iv", "bg"].forEach(k => {
+  const el = $("n_" + k);
+  el.value = N[k];
+  el.onchange = () => {
+    if (k == "iv") N[k] = Math.max(1, +el.value || 30);
+    else if (k == "tg_proxy") N[k] = el.value.trim().replace(/\/+$/, "");
+    else N[k] = el.value.trim();
+    lastWorkingRoute = null;
+    W("jk_nt_v4", N);
+    if (k == "bg") applyBg();
+    updateRepTimer();
+  };
+});
+
+$("btn-copy-cf").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(CF_WORKER_CODE);
+    setTgDiag("Copied Cloudflare Worker JS code to clipboard! Deploy at dash.cloudflare.com -> Workers & Pages.");
+    $("rep-msg").textContent = "Worker Code Copied";
+  } catch (_) {
+    setTgDiag("Cloudflare Worker Code:\n" + CF_WORKER_CODE);
+  }
+};
+
+["brand", "model", "batch", "date", "cycles"].forEach(k => {
+  const e = $("id_" + k); e.value = ID[k];
+  e.onchange = () => { ID[k] = k == "cycles" ? (+e.value || 6000) : e.value.trim(); W("jk_id", ID); if (last) renderLive(); };
+});
+$("cfg-chem").onchange = () => {
+  const p = PRESETS[$("cfg-chem").value];
+  if (!p) return;
+  Object.assign(S, p);
+  ["n", "ovp", "uvp"].forEach(k => $(k).value = S[k]);
+  W("jk_cfg_v4", S);
+  if (last) renderLive();
+};
+
+document.querySelectorAll(".tabbar button").forEach(btn => btn.onclick = () => {
+  document.querySelectorAll(".tabbar button").forEach(b => b.classList.toggle("active", b == btn));
+  ["live", "ir", "days", "tools"].forEach(t => $("tab-" + t).hidden = t != btn.dataset.tab);
+  if (btn.dataset.tab == "ir") renderIR();
+  if (btn.dataset.tab == "days") renderDays();
+  if (btn.dataset.tab == "tools") {
+    $("diag-info").textContent = `${LOG.length} pts · ${irEvents} ir steps`;
+    updateRepTimer();
+  }
+});
+
+function updateRepTimer() {
+  if (N.m == "none" || !lastSent) {
+    $("rep-timer").textContent = N.m == "none" ? "Alerts: Off" : "Next: –";
+    return;
+  }
+  const left = Math.max(0, lastSent + N.iv * 6e4 - Date.now());
+  $("rep-timer").textContent = `Next: ${Math.floor(left / 60000)}m ${Math.floor((left % 60000) / 1000)}s`;
+}
+
+function sendCmd(c) {
+  const b = new Uint8Array(20);
+  b.set([0xAA, 0x55, 0x90, 0xEB, c, 0]);
+  let s = 0;
+  for (let i = 0; i < 19; i++) s += b[i];
+  b[19] = s & 255;
+  return ch ? ch.writeValue(b).catch(() => {}) : Promise.resolve();
+}
+
+async function linkBms(d) {
+  const svc = await (await d.gatt.connect()).getPrimaryService(0xffe0);
+  ch = await svc.getCharacteristic(0xffe1);
+  await ch.startNotifications();
+  ch.addEventListener("characteristicvaluechanged", onRx);
+  lastRxAt = Date.now();
+  await sendCmd(0x97);
+  setTimeout(() => sendCmd(0x96), 600);
+  clearInterval(pollTm);
+  // Silent watchdog: only send 0x96 if the BMS stops streaming for 15 seconds (avoids continuous beeping)
+  pollTm = setInterval(() => {
+    if (Date.now() - lastRxAt > 15000) {
+      sendCmd(0x96);
+    }
+  }, 5000);
+}
+
+$("btn-con").onclick = async () => {
+  if (!navigator.bluetooth) {
+    $("top-sub").textContent = "Web Bluetooth not supported in this browser.";
+    return;
+  }
+  try {
+    setPill("", "Connecting");
+    dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [0xffe0] });
+    dev.addEventListener("gattserverdisconnected", onLost);
+    await linkBms(dev);
+    applyBg();
+    setPill("ok", "Connected");
+    $("top-sub").textContent = "Live: " + (dev.name || "JK BMS") + " · Step IR ≥ " + S.ir_step + "A";
+  } catch (e) {
+    setPill("bd", "Failed");
+    $("top-sub").textContent = "Connect error: " + e.message;
+  }
+};
+
+function onLost() {
+  clearInterval(pollTm); saveAll(); setPill("", "Retry");
+  if (!lostAt) { lostAt = Date.now(); sendMsg("BMS disconnected. Retrying...").catch(() => {}); }
+  clearTimeout(retryTm); retryTm = setTimeout(retryBms, 8000);
+}
+async function retryBms() {
+  try {
+    await linkBms(dev); applyBg(); rcCount++; setPill("ok", "Connected");
+    if (lostAt) { sendMsg("BMS reconnected.").catch(() => {}); lostAt = 0; }
+  } catch (_) { retryTm = setTimeout(retryBms, 8000); }
+}
+
+function onRx(ev) {
+  const v = new Uint8Array(ev.target.value.buffer);
+  if (v[0] == 0x55 && v[1] == 0xAA && v[2] == 0xEB && v[3] == 0x90) buf = [];
+  buf.push(...v);
+  if (buf.length >= 300) {
+    const f = Uint8Array.from(buf.slice(0, 300)); buf = [];
+    lastRxAt = Date.now();
+    $("rx-badge").textContent = "RX: " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    if (f[4] == 3) parseInfo(f);
+    if (f[4] == 2) decode(f);
+    $("raw-hex").textContent = [...f].map(b => b.toString(16).padStart(2, "0")).join(" ");
+  }
+}
+
+function decode(f) {
+  const n = S.n, cells = [];
+  for (let i = 0; i < n; i++) cells.push(rd(f, 6 + 2 * i, "u16") / 1000);
+  const sum = cells.reduce((a, b) => a + b, 0);
+  let best = null;
+  for (const p of (S.prof == "auto" ? ["32", "24"] : [S.prof])) {
+    const o = OFF[p], pv = rd(f, o.pv, "u32") / 1000, err = Math.abs(pv - sum);
+    if (!best || err < best.err) best = { p, o, pv, err };
+  }
+  const o = best.o, sg = S.flip == "1" ? -1 : 1, cur = rd(f, o.cur, "s32") / 1000 * sg, mos = f[o.mos] || 0;
+  const r = {
+    t: Date.now(), cells, sum, pv: best.pv, i: cur,
+    soc: rd(f, o.soc, "u8"), rem: rd(f, o.rem, "u32") / 1000, nom: rd(f, o.nom, "u32") / 1000,
+    t1: rd(f, o.t1, "s16") / 10, t2: rd(f, o.t2, "s16") / 10, tmos: rd(f, o.tmos, "s16") / 10,
+    bal: rd(f, o.bal, "s16") / 1000, cyc: rd(f, o.cyc, "u32"), run: rd(f, o.run, "u32"),
+    chg: f[o.mos] != 0, dis: f[o.mos + 1] != 0, balBit: false,
+    tcap: rd(f, o.tcap, "u32") / 1000, soh: rd(f, o.soh, "u8"), err: rd(f, o.err, "u16"), wire: cells.map((_, i) => rd(f, o.wire + 2 * i, "u16")),
+    hi: Math.max(...cells), lo: Math.min(...cells), bad: best.err > 0.5, p: best.p
+  };
+  r.hiI = cells.indexOf(r.hi); r.loI = cells.indexOf(r.lo); r.sp = (r.hi - r.lo) * 1000;
+  r.balActive = r.balBit || Math.abs(r.bal) >= 0.05;
+  track(r); updateActualChargeDischarge(r); last = r;
+  pwrHist.push(r.pv * r.i); if (pwrHist.length > 90) pwrHist.shift();
+  $("bal-badge").textContent = r.balActive ? `BAL: ${Math.abs(r.bal).toFixed(2)}A (C${r.hiI + 1}→C${r.loI + 1})` : "BAL: Idle";
+  renderLive();
+}
+
+function track(r) {
+  const dk = dayKey(), d = D[dk] = D[dk] || { n: 0, ai: 0, ao: 0, wi: 0, wo: 0, sp: 0, hi: 0, lo: 9, pk: 0, tm: 0, jump: 0, irMax: 0 };
+  if (prev) {
+    const dt = Math.min((r.t - prev.t) / 3600000, 0.005);
+    if (r.i > 0) { const ah = r.i * dt; d.ai += ah; d.wi += ah * r.pv; ahIn += ah; whIn += ah * r.pv; }
+    else { const ah = -r.i * dt; d.ao += ah; d.wo += ah * r.pv; ahOut += ah; whOut += ah * r.pv; }
+    if (fullCycle) { fullCycle.drawn -= r.i * dt; fullCycle.n++; fullCycle.T += r.t1; fullCycle.I += r.i; }
+
+    if (prev2) {
+      const A = prev2, B = prev, di = B.i - A.i;
+      if (Math.abs(di) >= S.ir_step && B.t - A.t < 5000 && r.t - B.t < 5000 && Math.abs(r.i - B.i) <= 4) {
+        const inst = Math.abs((B.pv - A.pv) / di) / S.n * 1000;
+        if (inst > 0.02 && inst < 5) {
+          dcir = dcir ? dcir * 0.85 + inst * 0.15 : inst; irEvents++; d.irMax = Math.max(d.irMax || 0, inst);
+          const q = IR[dk] = IR[dk] || { n: 0, b: 0, a: r.cells.map(() => 0), s: [] }, tf = 1 + 0.02 * (25 - B.t1);
+          B.cells.forEach((v, j) => q.a[j] += (v - A.cells[j]) * di / tf); q.b += di * di; q.n++;
+          (q.s = q.s || []).push(B.cells.map((v, j) => +((v - A.cells[j]) / di * 1000 / tf).toFixed(3))); if (q.s.length > 60) q.s.shift();
+        }
+      }
+    }
+    if (Math.abs(r.soc - prev.soc) >= 5) d.jump++;
+  }
+  d.n++; d.sp = Math.max(d.sp, r.sp); d.hi = Math.max(d.hi, r.hi); d.lo = Math.min(d.lo, r.lo);
+  d.pk = Math.max(d.pk, Math.abs(r.i * r.pv)); d.tm = Math.max(d.tm, r.t1);
+  hiC[r.hiI] = (hiC[r.hiI] || 0) + 1; loC[r.loI] = (loC[r.loI] || 0) + 1;
+  if (r.hi >= S.ovp - 0.015 && Math.abs(r.i) < 2) fullCycle = { drawn: 0, at: r.t, n: 0, T: 0, I: 0 };
+  else if (fullCycle && r.i < -1 && r.lo <= S.uvp + 0.03 && fullCycle.drawn > S.cap * 0.3 && fullCycle.n > 0) {
+    CT.push({ t: r.t, ah: fullCycle.drawn, T: fullCycle.T / fullCycle.n, I: fullCycle.I / fullCycle.n });
+    W("jk_ct", CT); fullCycle = null;
+  }
+  if (prev) {
+    const ds = Math.min((r.t - prev.t) / 1000, 10);
+    if (ds > 0) {
+      LIFE.conn += ds; if (!LIFE.first) LIFE.first = prev.t;
+      if (r.i > 0.5) { LIFE.chg += ds; LIFE.ahIn += r.i * ds / 3600; LIFE.whIn += r.i * r.pv * ds / 3600; }
+      else if (r.i < -0.5) { LIFE.dis += ds; LIFE.ahOut += -r.i * ds / 3600; LIFE.whOut += -r.i * r.pv * ds / 3600; }
+      else LIFE.idle += ds;
+    }
+  }
+  prev2 = prev; prev = r;
+  if (r.tcap > 0 && r.tcap < 1e7) {
+    const lastT = TCAP_HIST.length ? TCAP_HIST[TCAP_HIST.length - 1].t : 0;
+    if (r.t - lastT > 300000 || !TCAP_HIST.length) {
+      TCAP_HIST.push({ t: r.t, tcap: +r.tcap.toFixed(3), pv: +r.pv.toFixed(2) });
+      const cut48 = r.t - 172800000;
+      if (TCAP_HIST.length > 600) TCAP_HIST = TCAP_HIST.filter(x => x.t >= cut48);
+    }
+  }
+  if (r.t - lastLog > 30000) {
+    lastLog = r.t;
+    LOG.push([Math.round(r.t / 1000), +r.pv.toFixed(2), +r.i.toFixed(2), r.soc, +r.rem.toFixed(1), +r.t1.toFixed(1), ...r.cells.map(x => +x.toFixed(3))]);
+    if (LOG.length > 10000) LOG.splice(0, 500);
+  }
+  if (r.t - lastSave > 60000) { lastSave = r.t; saveAll(); }
+}
+function saveAll() { W("jk_days", D); W("jk_log", LOG); W("jk_life", LIFE); W("jk_tcap_h", TCAP_HIST); const IRs = {}; Object.keys(IR).forEach(k => { if (!k.startsWith("9999")) IRs[k] = IR[k]; }); W("jk_ir2", IRs); }
+function irDay(k) { const q = IR[k]; if (!q || !q.s || q.s.length < 8) return null; return q.s[0].map((_, j) => { const v = q.s.map(x => x[j]).sort((a, b) => a - b); return v[v.length >> 1]; }); }
+const tone = (v, a, b) => v >= b ? "bd" : v >= a ? "wn" : "ok";
+
+function getLatestCellIR() {
+  const ks = Object.keys(IR).sort().slice(-3), st = ks.flatMap(k => (IR[k].s || []));
+  if (st.length < 8) return null;
+  return st[0].map((_, j) => { const v = st.map(x => x[j]).sort((a, b) => a - b); return v[v.length >> 1]; });
+}
+
+function evaluateCells(r) {
+  const avg = r.sum / S.n;
+  const irArr = getLatestCellIR();
+  const medIR = irArr ? [...irArr].sort((a, b) => a - b)[irArr.length >> 1] || 0.1 : 0;
+  return r.cells.map((v, i) => {
+    const devMv = (v - avg) * 1000;
+    const cellIR = irArr && irArr[i] > 0.02 ? irArr[i] : null;
+    const irRatio = (cellIR && medIR > 0) ? cellIR / medIR : 1;
+    const reasons = [];
+    let lvl = "ok", label = "Healthy";
+
+    if (v >= S.ovp) { lvl = "bd"; label = "Over V"; reasons.push("At OVP"); }
+    else if (v >= S.ovp - 0.003) { lvl = "wn"; label = "Near limit"; reasons.push("Near OVP"); }
+    else if (v <= S.uvp + 0.015) { lvl = "bd"; label = "Low V"; reasons.push("Near UVP"); }
+    else if (Math.abs(devMv) >= S.drift_crit) { lvl = "bd"; label = "Imbal"; reasons.push(`${devMv >= 0 ? "+" : ""}${devMv.toFixed(0)}mV`); }
+    else if (irRatio >= 1.5) { lvl = "bd"; label = "High IR"; reasons.push(`${irRatio.toFixed(1)}x IR`); }
+    else if (Math.abs(devMv) >= S.drift_warn) { lvl = "wn"; label = "Drift"; reasons.push(`${devMv >= 0 ? "+" : ""}${devMv.toFixed(0)}mV`); }
+    else if (irRatio >= 1.25) { lvl = "wn"; label = "Weak IR"; reasons.push(`${irRatio.toFixed(1)}x IR`); }
+    else if (v <= S.uvp + 0.04) { lvl = "wn"; label = "Low"; reasons.push("Low V"); }
+    if (lvl == "ok" && avg >= S.ovp - 0.03) label = r.i >= 3 ? "Charging" : (r.soc >= 90 ? "Full" : "Healthy");
+
+    let balRole = "";
+    if (r.balActive) {
+      if (i == r.hiI) balRole = "BAL -";
+      else if (i == r.loI) balRole = "BAL +";
+    }
+    return { i, v, devMv, cellIR, irRatio, lvl, label, reasons, balRole };
+  });
+}
+
+function etaText(r) {
+  if (r.i < -0.5) { const h = Math.max(0, r.rem - S.cap * 0.05) / -r.i; return `${Math.floor(h)}h ${Math.round(h % 1 * 60)}m to 5%`; }
+  if (r.i > 0.5) { const h = Math.max(0, S.cap - r.rem) / r.i; return `${Math.floor(h)}h ${Math.round(h % 1 * 60)}m to 100%`; }
+  return "Standby";
+}
+
+function drawGraph() {
+  const cv = $("pwr-cv"); if (!cv || pwrHist.length < 2) return;
+  const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
+
+  const padL = 52, padR = 10, padT = 14, padB = 18;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const mid = padT + ph / 2;
+  const rawMax = Math.max(200, ...pwrHist.map(Math.abs));
+  const peak = Math.ceil(rawMax / 100) * 100; // clean rounded limit
+
+  const xOf = i => padL + (i / (pwrHist.length - 1)) * pw;
+  const yOf = v => mid - (v / peak) * (ph / 2);
+
+  // Horizontal grid lines (+peak, +half, 0, -half, -peak)
+  ctx.font = "10px system-ui, sans-serif";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  [peak, peak / 2, 0, -peak / 2, -peak].forEach(lvl => {
+    const y = yOf(lvl);
+    ctx.strokeStyle = lvl === 0 ? "rgba(234,240,251,0.35)" : "rgba(143,163,199,0.16)";
+    ctx.lineWidth = lvl === 0 ? 1.2 : 1;
+    ctx.setLineDash(lvl === 0 ? [] : [3, 3]);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillStyle = lvl === 0 ? "#eaf0fb" : "#8fa3c7";
+    const lbl = Math.abs(lvl) >= 1000 ? (lvl / 1000).toFixed(1) + "kW" : Math.round(lvl) + "W";
+    ctx.fillText((lvl > 0 ? "+" : "") + lbl, padL - 6, y);
+  });
+  ctx.setLineDash([]);
+
+  // Filled area under curve (green above 0W for charging, red/amber below 0W for discharging)
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, padT, pw, ph / 2);
+  ctx.clip();
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), mid);
+  pwrHist.forEach((v, i) => ctx.lineTo(xOf(i), yOf(v)));
+  ctx.lineTo(xOf(pwrHist.length - 1), mid);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(52,211,153,0.18)";
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(padL, mid, pw, ph / 2);
+  ctx.clip();
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), mid);
+  pwrHist.forEach((v, i) => ctx.lineTo(xOf(i), yOf(v)));
+  ctx.lineTo(xOf(pwrHist.length - 1), mid);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(248,113,113,0.18)";
+  ctx.fill();
+  ctx.restore();
+
+  // Main power line
+  ctx.strokeStyle = "#60a5fa";
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  pwrHist.forEach((v, i) => {
+    const x = xOf(i), y = yOf(v);
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke();
+
+  // Latest dot
+  const lastV = pwrHist[pwrHist.length - 1];
+  const lx = xOf(pwrHist.length - 1), ly = yOf(lastV);
+  ctx.fillStyle = lastV > 5 ? "#34d399" : lastV < -5 ? "#f87171" : "#eaf0fb";
+  ctx.beginPath(); ctx.arc(lx, ly, 3.8, 0, Math.PI * 2); ctx.fill();
+
+  // Bottom axis caption
+  ctx.fillStyle = "#8fa3c7";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "bottom";
+  ctx.fillText("Older (" + pwrHist.length + " pts)", padL, h - 2);
+  ctx.textAlign = "right";
+  ctx.fillText("Now: " + (lastV >= 0 ? "+" : "") + Math.round(lastV) + " W", w - padR, h - 2);
+
+  // Update summary hint above chart
+  const sumEl = $("pwr-sum");
+  if (sumEl) {
+    const mxC = Math.max(0, ...pwrHist);
+    const mxD = Math.min(0, ...pwrHist);
+    const avg = pwrHist.reduce((a, b) => a + b, 0) / pwrHist.length;
+    const prevAvg = pwrHist.slice(0, Math.floor(pwrHist.length / 2)).reduce((a, b) => a + b, 0) / Math.max(1, Math.floor(pwrHist.length / 2));
+    const trend = avg > prevAvg + 15 ? "Rising" : avg < prevAvg - 15 ? "Falling" : "Steady";
+    sumEl.textContent = `Trend: ${trend} · Peak Chg +${Math.round(mxC)}W · Peak Dis ${Math.round(mxD)}W · Avg ${avg >= 0 ? "+" : ""}${Math.round(avg)}W`;
+  }
+}
+
+const ERR = ["Charge overtemperature", "Charge undertemperature", "Coprocessor communication", "Cell undervoltage", "Pack undervoltage", "Discharge overcurrent", "Discharge short circuit", "Discharge overtemperature", "Wire resistance", "MOS overtemperature", "Cell count mismatch", "Current sensor fault", "Cell overvoltage", "Pack overvoltage", "Charge overcurrent", "Charge short circuit"];
+function avgPanel(r) {
+  const dk = D[dayKey()] || { ai: 0, ao: 0, wi: 0, wo: 0, pk: 0 }, row = (a, b) => `<div class="kv"><span>${a}</span><b>${b}</b></div>`;
+  const hrs = LIFE.conn / 3600;
+  const days = Math.max(hrs / 24, 1 / 24);
+  const kWhPerHr = hrs > 0.05 ? (LIFE.whOut / 1000) / hrs : 0;
+  const ahPerHr = hrs > 0.05 ? LIFE.ahOut / hrs : 0;
+  const u24 = sum24h();
+  const kWh24 = u24.pts ? u24.whOut24 / 1000 : kWhPerHr * 24;
+  const ah24 = u24.pts ? u24.ahOut24 : ahPerHr * 24;
+  const kDay = kWhPerHr * 24, aDay = ahPerHr * 24;
+  const kInDay = hrs > 0.05 ? (LIFE.whIn / 1000) / hrs * 24 : 0;
+  const aInDay = hrs > 0.05 ? LIFE.ahIn / hrs * 24 : 0;
+  const stored = r.rem * r.pv / 1000, back = kDay > 0.05 ? stored / (kDay / 24) : null;
+  const fmtE = (k, a) => `${k >= 100 ? k.toFixed(1) : k.toFixed(2)} kWh (${a.toFixed(a >= 100 ? 0 : 1)} Ah)`;
+  const tag = hrs < 6 ? `est. from ${hrs.toFixed(1)} h` : `from ${hrs.toFixed(0)} h logged`;
+  return `<div class="panel"><div class="panel-hdr"><h2>Average consumption</h2><span class="hint">${tag}</span></div><div class="kv-list">
+    ${row("Per hour", `${(kWhPerHr * 1000).toFixed(0)} Wh (${ahPerHr.toFixed(1)} Ah)`)}
+    ${row("Per 24h", fmtE(kWh24, ah24))}
+    ${row("Per day (avg)", fmtE(kDay, aDay))}
+    ${row("Per week (proj.)", fmtE(kDay * 7, aDay * 7))}
+    ${row("Per month (30d proj.)", fmtE(kDay * 30, aDay * 30))}
+    ${row("Avg charging / day", fmtE(kInDay, aInDay))}
+    ${row("Net per day", `${kInDay - kDay >= 0 ? "+" : ""}${(kInDay - kDay).toFixed(2)} kWh`)}
+    ${row("Charging covers use", kDay > 0.05 ? (kInDay / kDay * 100).toFixed(0) + "%" : "–")}
+    ${row("Avg load when discharging", LIFE.dis > 60 ? (LIFE.whOut / (LIFE.dis / 3600)).toFixed(0) + " W" : "–")}
+    ${row("Backup at avg use", back ? back.toFixed(1) + " h" : "–")}
+    ${row("Today so far, out / in", `${(dk.wo / 1000).toFixed(2)} / ${(dk.wi / 1000).toFixed(2)} kWh`)}
+  </div></div>`;
+}
+function bmsLimitsPanel(r) {
+  const n = S.n;
+  const pack = v => (v * n).toFixed(2) + " V";
+  const row = (a, b, cls = "") => `<div class="kv"><span>${a}</span><b class="${cls}">${b}</b></div>`;
+  const chgLimA = S.max_chg_a || 50;
+  const dsgLimA = S.max_dsg_a || 80;
+  const chgPct = r.i > 0 ? Math.min(150, (r.i / chgLimA) * 100) : 0;
+  const dsgPct = r.i < 0 ? Math.min(150, (-r.i / dsgLimA) * 100) : 0;
+  const chgCls = chgPct >= 100 ? "bd" : chgPct >= 80 ? "wn" : "ok";
+  const dsgCls = dsgPct >= 100 ? "bd" : dsgPct >= 80 ? "wn" : "ok";
+  const notes = [];
+  if ((S.bal_delta || 0.009) <= 0.01) notes.push("Tight 9mV balance delta may chatter balancer near top");
+  if ((S.top_bal || 3.30) < 3.40) notes.push("Top balance starts at 3.30V (below 3.40V SOC-100%)");
+  if ((S.uvp || 3.19) > 3.00) notes.push("Conservative 3.19V UVP leaves usable LFP reserve in cells");
+  if (r.hi >= (S.ovp || 3.45) - 0.02) notes.push("Approaching Cell OVP cutoff");
+  if (r.lo <= (S.uvp || 3.19) + 0.02) notes.push("Approaching Cell UVP cutoff");
+  return `<div class="panel full-w"><div class="panel-hdr"><h2>BMS Limits, Pack Ceilings &amp; Safety Cautions</h2><span class="hint">${n}S LFP · ${S.cap} Ah · CAN Pylon</span></div><div class="kv-list">
+    ${row("Full pack OVP / RCV / SOC-100%", `${pack(S.ovp)} / ${pack(S.rcv || 3.42)} / ${pack(S.soc100 || 3.40)}`)}
+    ${row("Highest cell charge limits", `OVP ${S.ovp.toFixed(3)} V · RCV ${(S.rcv || 3.42).toFixed(3)} V · OVPR ${(S.ovpr || 3.36).toFixed(3)} V`)}
+    ${row("Float / Re-bulk charge", `RFV ${(S.rfv || 3.38).toFixed(3)} V (${pack(S.rfv || 3.38)}) · RCV ${S.rcv_h || 4}h · Float ON`)}
+    ${row("Lowest cell discharge limits", `UVP ${S.uvp.toFixed(3)} V (${pack(S.uvp)}) · UVPR ${(S.uvpr || 3.22).toFixed(3)} V · PwrOff ${(S.pwroff || 3.15).toFixed(2)} V`)}
+    ${row("Charge current vs limit", `${r.i > 0 ? r.i.toFixed(1) : "0.0"} / ${chgLimA.toFixed(0)} A (${chgPct.toFixed(0)}%)`, chgCls)}
+    ${row("Discharge current vs limit", `${r.i < 0 ? (-r.i).toFixed(1) : "0.0"} / ${dsgLimA.toFixed(0)} A (${dsgPct.toFixed(0)}%)`, dsgCls)}
+    ${row("Balancer config", `Delta ${(S.bal_delta || 0.009).toFixed(3)} V · Top ${(S.top_bal || 3.30).toFixed(2)} V · Max ${S.bal_max_a || 1.0} A`)}
+    ${row("Temp cutoffs (Chg / Dsg / MOS)", `${S.chg_otp || 50}°C (${S.chg_utp || -10}..${S.chg_otp || 50}°C) / ${S.dsg_otp || 50}°C / ${S.cmos_otp || 55}°C`)}
+    ${row("Short circuit protection", `${S.scp_us || 50} µs delay · ${S.scpr_s || 500} s recovery`)}
+    ${row("Volt / Curr calibration", `V: ${(52.083).toFixed(3)} V · I: ${(-29.546).toFixed(3)} A (factory)`)}
+  </div>${notes.length ? `<div class="alert-strip">${notes.join(" · ")}</div>` : ""}</div>`;
+}
+
+function bmsPanel(r) {
+  const row = (a, b) => `<div class="kv"><span>${a}</span><b>${b}</b></div>`, act = ERR.filter((_, i) => r.err & (1 << i));
+  const wires = r.wire.some(x => x > 0) ? r.wire.map((x, i) => `C${i + 1} ${x}`).join(" · ") : "all 0";
+  return `<div class="panel full-w"><div class="panel-hdr"><h2>All BMS readings</h2><span class="hint">alarm, SOH and wire offsets: compare with the JK app</span></div><div class="kv-list">
+    ${row("Pack voltage / cell sum", `${r.pv.toFixed(2)} / ${r.sum.toFixed(2)} V`)}
+    ${row("Average cell / spread", `${(r.sum / r.cells.length).toFixed(3)} V / ${r.sp.toFixed(0)} mV`)}
+    ${row("Highest / lowest cell", `C${r.hiI + 1} ${r.hi.toFixed(3)} / C${r.loI + 1} ${r.lo.toFixed(3)} V`)}
+    ${row("Current / power", `${r.i.toFixed(2)} A / ${(r.pv * r.i).toFixed(0)} W`)}
+    ${row("Charge / discharge switch", `${r.chg ? "ON" : "OFF"} / ${r.dis ? "ON" : "OFF"}`)}
+    ${row("Balancer current", r.balActive ? Math.abs(r.bal).toFixed(2) + " A" : "idle")}
+    ${row("Temperature T1 / T2 / MOS", `${r.t1.toFixed(1)} / ${r.t2.toFixed(1)} / ${r.tmos.toFixed(1)} °C`)}
+    ${row("Charge level", `${r.soc}% (${r.rem.toFixed(1)} of ${r.nom.toFixed(0)} Ah)`)}
+    ${row("Cycles / BMS runtime", `${r.cyc} / ${Math.floor(r.run / 86400)} d ${Math.floor(r.run % 86400 / 3600)} h`)}
+    ${row("State of health (BMS)", r.soh >= 1 && r.soh <= 100 ? r.soh + "%" : "–")}
+    ${row("Lifetime throughput (BMS)", r.tcap > 0 && r.tcap < 1e7 ? (r.tcap >= 1000 ? (r.tcap / 1000).toFixed(1) + " kAh" : r.tcap.toFixed(0) + " Ah") : "–")}
+    ${row("Alarms", act.length ? `<span class="bd">${act.join(", ")}</span>` : `<span class="ok">None</span>`)}
+    ${row("Sense wire resistance (mΩ)", wires)}
+  </div></div>`;
+}
+
+function aboutPanel(r) {
+  const h = t => t >= 3600 ? Math.floor(t / 3600).toLocaleString() + " h" : Math.floor(t / 60) + " min";
+  const dd = t => Math.floor(t / 86400) + " d " + Math.floor(t % 86400 / 3600) + " h";
+  const age = ID.date ? Math.max(0, Math.floor((Date.now() - new Date(ID.date).getTime()) / 864e5)) : null;
+  const eq = LIFE.ahOut / S.cap, cyc = Math.max(r.cyc, Math.floor(eq)), rated = ID.cycles || 6000;
+  const maker = [ID.brand, ID.model].filter(Boolean).join(" ") || "Not set (add in Settings)";
+  const row = (a, b) => `<div class="kv"><span>${a}</span><b>${b}</b></div>`;
+  return `<div class="panel"><div class="panel-hdr"><h2>Cells and usage</h2><span class="hint">${cyc} of ${rated} cycles</span></div><div class="kv-list">
+    ${row("Cell maker / model", maker)}${ID.batch ? row("Batch / serial", ID.batch) : ""}
+    ${row("In service", age == null ? "Set install date in Settings" : age + " days")}
+    ${row("BMS powered-on time", `${h(r.run)} (${dd(r.run)})`)}
+    ${row("Cycle life used", (cyc / rated * 100).toFixed(1) + "%")}
+    ${row("Logged by this page", `${h(LIFE.conn)} since ${LIFE.first ? new Date(LIFE.first).toLocaleDateString() : "now"}`)}
+    ${row("Discharging / charging / idle", `${h(LIFE.dis)} / ${h(LIFE.chg)} / ${h(LIFE.idle)}`)}
+    ${row("Energy out / in (logged)", `${(LIFE.whOut / 1000).toFixed(1)} / ${(LIFE.whIn / 1000).toFixed(1)} kWh`)}
+    ${row("Full cycles (logged)", eq.toFixed(1))}
+  </div></div>` + (INFO ? `<div class="panel"><div class="panel-hdr"><h2>BMS device</h2><span class="hint">${INFO.vendor || "JK BMS"}</span></div><div class="kv-list">
+    ${row("Name", INFO.name || "–")}${row("Hardware / software", (INFO.hw || "–") + " / " + (INFO.sw || "–"))}
+    ${row("Manufactured", INFO.made || "–")}${row("Serial", INFO.serial || "–")}${row("Power-on count", INFO.pwron)}
+  </div></div>` : "");
+}
+
+function renderLive() {
+  const r = last, n = S.n, avg = r.sum / n, ovM = (S.ovp - r.hi) * 1000, uvM = (r.lo - S.uvp) * 1000, ahP = r.rem / S.cap * 100;
+  const pwr = r.pv * r.i, eta = etaText(r), cs = evaluateCells(r), dk = D[dayKey()] || { ai: 0, ao: 0, wi: 0, wo: 0, pk: 0 };
+  const bad = cs.filter(c => c.lvl == "bd").length, weak = cs.filter(c => c.lvl == "wn").length;
+  const totH = Object.values(hiC).reduce((a, b) => a + b, 0) || 1, totL = Object.values(loC).reduce((a, b) => a + b, 0) || 1;
+  const rank = []; [...r.cells.keys()].sort((a, b) => r.cells[b] - r.cells[a]).forEach((i, k) => rank[i] = k + 1);
+  const ks = Object.keys(IR).sort().filter(k => irDay(k)), mIR = k => { const c = irDay(k); return c.reduce((t, x) => t + x, 0) / c.length; };
+  const irNow = ks.length ? mIR(ks[ks.length - 1]) : dcir, irChg = ks.length > 1 ? (mIR(ks[ks.length - 1]) / mIR(ks[0]) - 1) * 100 : null;
+  const irN = Object.keys(IR).sort().slice(-3).reduce((t, k) => t + (IR[k].s || []).length, 0), ct = Array.isArray(CT) && CT.length ? CT[CT.length - 1] : null, soh = ct ? ct.ah / S.cap * 100 : null;
+  const tMax = Math.max(r.t1, r.t2, r.tmos || 0), socGap = r.soc - ahP;
+
+  const warns = [];
+  if (r.bad) warns.push("Cell sum does not match pack voltage. Check the layout in Settings.");
+  if (avg >= S.ovp - 0.03 && Math.abs(r.i) < 3 && r.soc < 90) warns.push(`Cells are at full-charge voltage (${avg.toFixed(3)} V) with little current, but the BMS shows ${r.soc}%. The percentage may be wrong`);
+  if (ovM < 3) warns.push(`Overvoltage cutoff only ${ovM.toFixed(0)} mV away`);
+  if (uvM < 40) warns.push(`Undervoltage cutoff only ${uvM.toFixed(0)} mV away`);
+  if (tMax >= S.high_temp) warns.push(`High temperature ${tMax.toFixed(1)} °C`);
+  if (r.soc <= S.low_soc) warns.push(`Low charge ${r.soc}%`);
+  if (Math.abs(socGap) >= 8) warns.push(`BMS shows ${r.soc}% but remaining Ah is ${ahP.toFixed(0)}%`);
+  if (bad) warns.push(`${bad} cell(s) need attention`);
+  const sev = r.bad || ovM <= 0 || uvM <= 0 || r.sp >= S.drift_crit || tMax >= S.high_temp || bad ? "bd" : (warns.length || weak) ? "wn" : "ok";
+  const label = { ok: "Healthy", wn: "Worth watching", bd: "Needs attention" }[sev];
+  const state = r.i > 0.5 ? "Charging" : r.i < -0.5 ? "Discharging" : "Idle";
+  const mn = Math.min(...r.cells) - 0.006, mx = Math.max(...r.cells) + 0.006;
+  const sg = x => (x >= 0 ? "+" : "") + x.toFixed(1);
+  const tile = (l, v, s, c) => `<div class="hl ${c || ""}"><span>${l}</span><b>${v}</b><em>${s}</em></div>`;
+
+  $("tab-live").innerHTML = `
+  <div class="panel full-w hero2 ${sev}">
+    <svg class="ring" viewBox="0 0 120 120">
+      <circle cx="60" cy="60" r="52" class="rb"/>
+      <circle cx="60" cy="60" r="52" class="rf" style="stroke:${{ ok: "var(--good)", wn: "var(--warn)", bd: "var(--bad)" }[sev] || "var(--good)"};stroke-dasharray:${Math.max(0, Math.min(100, r.soc)) * 3.267} 400"/>
+      <text x="60" y="59" text-anchor="middle" class="rt">${r.soc}%</text>
+      <text x="60" y="75" text-anchor="middle" class="rs">${r.rem.toFixed(0)} / ${r.nom.toFixed(0)} Ah left</text>
+      <text x="60" y="87" text-anchor="middle" class="rs" style="fill:var(--mut)">${(100 - r.soc)}% used</text>
+    </svg>
+    <div class="hero-main">
+      <div class="pill ${sev}">${label}</div> <span class="pill ${r.i > 0.5 ? "ok" : r.i < -0.5 ? "wn" : "idle"}">${state}</span>
+      <div class="big2">${r.pv.toFixed(2)} V <small>${r.i.toFixed(1)} A &middot; ${pwr.toFixed(0)} W</small></div>
+      <div class="sub2">${eta} &middot; ${(r.rem * r.pv / 1000).toFixed(2)} kWh stored</div>
+      <div class="mos-row"><span class="mos-pill ${r.chg ? "on" : "off"}">Charge ${r.chg ? "ON" : "OFF"}</span><span class="mos-pill ${r.dis ? "on" : "off"}">Discharge ${r.dis ? "ON" : "OFF"}</span><span class="mos-pill ${r.balActive ? "bal" : ""}">Balancer ${r.balActive ? Math.abs(r.bal).toFixed(2) + " A" : "idle"}</span></div>
+    </div>
+    ${warns.length ? `<div class="alert-strip ${sev == "bd" ? "crit" : ""}" style="width:100%">${warns.join(" &middot; ")}</div>` : ""}
+  </div>
+
+  <div class="panel full-w"><div class="panel-hdr"><h2>Battery health</h2><span class="hint">${n}S pack &middot; ${r.p}S layout</span></div>
+    <div class="hls">
+      ${tile("Cell balance", r.sp.toFixed(0) + " mV", `avg ${avg.toFixed(3)} V`, tone(r.sp, S.drift_warn, S.drift_crit))}
+      ${tile("To overvoltage", ovM.toFixed(0) + " mV", `cutoff ${S.ovp.toFixed(2)} V`, ovM < 3 ? "wn" : "ok")}
+      ${tile("To undervoltage", uvM.toFixed(0) + " mV", `cutoff ${S.uvp.toFixed(2)} V`, uvM < 40 ? "wn" : "ok")}
+      ${tile("Temp T1/T2/MOS", tMax.toFixed(1) + " °C", `${r.t1.toFixed(1)}/${r.t2.toFixed(1)}/${(r.tmos || 0).toFixed(1)}`, tMax >= S.high_temp ? "bd" : tMax >= S.high_temp - 10 ? "wn" : "ok")}
+      ${tile("Capacity (SoH)", soh ? soh.toFixed(0) + "%" : "pending", soh ? `${ct.ah.toFixed(0)} Ah delivered` : "needs full to low run", soh ? (soh < 80 ? "bd" : soh < 90 ? "wn" : "ok") : "")}
+      ${tile("Cell resistance", irNow ? irNow.toFixed(2) + " mΩ" : "–", irChg != null ? `${irChg >= 0 ? "+" : ""}${irChg.toFixed(0)}% since first day · ${irN} steps` : `${irN} of 8 clear load steps`, irChg != null ? (irChg > 50 ? "bd" : irChg > 20 ? "wn" : "ok") : "")}
+      ${tile("Charge accuracy", (socGap >= 0 ? "+" : "") + socGap.toFixed(0) + "%", `BMS ${r.soc}% vs Ah ${ahP.toFixed(0)}%`, Math.abs(socGap) >= 8 ? "wn" : "ok")}
+      ${tile("Cell status", `${n - weak - bad}/${n} OK`, `${weak} drifting &middot; ${bad} alert`, bad ? "bd" : weak ? "wn" : "ok")}
+      ${(() => { const u = sum24h(); const w = u.pts ? u.whOut24 : dk.wo; const sub = u.src == "bms_tcap" ? `${u.ahOut24.toFixed(1)} Ah · BMS counter (${u.spanH.toFixed(1)}h)` : (u.pts ? `${u.ahOut24.toFixed(0)} Ah · in ${(u.whIn24 / 1000).toFixed(2)} kWh` : "from today log"); return tile("Used (24h)", w >= 1000 ? (w / 1000).toFixed(2) + " kWh" : w.toFixed(0) + " Wh", sub, ""); })()}
+    </div></div>
+
+  <div class="panel full-w"><div class="panel-hdr"><h2>Cell map</h2><span class="hint">avg and prev in mV &middot; &#9660; giving &#9650; receiving &middot; mΩ needs 8 load steps</span></div>
+    <div class="cmap">${cs.map(c => {
+      const pct = Math.max(6, Math.min(100, (c.v - mn) / (mx - mn) * 100)), nb = c.i > 0 ? (c.v - r.cells[c.i - 1]) * 1000 : null;
+      return `<div class="cc ${c.lvl}${c.balRole ? " bl" : ""}">
+        <div class="cc-h"><b>C${c.i + 1}</b><span>#${rank[c.i]}</span>${c.balRole ? `<span class="bt">${c.balRole == "BAL -" ? "&#9660;" : "&#9650;"}</span>` : ""}</div>
+        <div class="cc-v">${c.v.toFixed(3)}</div>
+        <div class="cc-bar"><i style="width:${pct}%"></i></div>
+        <div class="cc-r"><span>avg</span><b>${sg(c.devMv)}</b></div>
+        <div class="cc-r"><span>prev</span><b>${nb == null ? "–" : sg(nb)}</b></div>
+        <div class="cc-r"><span>mΩ</span><b>${c.cellIR ? c.cellIR.toFixed(2) : "–"}</b></div>
+        <div class="cc-r"><span>hi/lo</span><b>${Math.round((hiC[c.i] || 0) / totH * 100)}/${Math.round((loC[c.i] || 0) / totL * 100)}%</b></div>
+        <div class="cc-t">${c.label}</div></div>`;
+    }).join("")}</div></div>
+
+  <div class="panel"><div class="panel-hdr"><h2>Charge and discharge</h2><span class="hint">${state}</span></div><div class="kv-list">
+    <div class="kv"><span>Power now</span><b>${pwr.toFixed(0)} W (${r.i.toFixed(1)} A)</b></div>
+    <div class="kv"><span>Time estimate</span><b>${eta}</b></div>
+    <div class="kv"><span>Today in / out</span><b>${dk.ai.toFixed(1)} / ${dk.ao.toFixed(1)} Ah</b></div>
+    <div class="kv"><span>Today energy in / out</span><b>${(dk.wi / 1000).toFixed(2)} / ${(dk.wo / 1000).toFixed(2)} kWh</b></div>
+    <div class="kv"><span>Round-trip efficiency today</span><b>${dk.wi > 50 ? (dk.wo / dk.wi * 100).toFixed(0) + "%" : "–"}</b></div>
+    <div class="kv"><span>Peak power today</span><b>${dk.pk.toFixed(0)} W</b></div>
+    <div class="kv"><span>This session in / out</span><b>${ahIn.toFixed(1)} / ${ahOut.toFixed(1)} Ah</b></div>
+    <div class="kv"><span>Used in last 24h (out / in)</span><b>${(() => { const u = sum24h(); return u.pts ? `${u.whOut24.toFixed(0)} / ${u.whIn24.toFixed(0)} Wh (${(u.whOut24 / 1000).toFixed(2)} kWh)` : `${dk.wo.toFixed(0)} / ${dk.wi.toFixed(0)} Wh (today)`; })()}</b></div>
+    <div class="kv"><span>Drawn since last full charge</span><b>${fullCycle ? fullCycle.drawn.toFixed(1) + " Ah" : "no full charge yet"}</b></div>
+  </div></div>
+
+  <div class="panel"><div class="panel-hdr"><h2>Balancer and system</h2><span class="hint">${r.cyc} cycles</span></div><div class="kv-list">
+    <div class="kv"><span>Balancer</span><b class="${r.balActive ? "ok" : ""}">${r.balActive ? `Active ${Math.abs(r.bal).toFixed(2)} A` : "Idle"}</b></div>
+    <div class="kv"><span>Direction</span><b>${r.balActive ? `C${r.hiI + 1} (${r.hi.toFixed(3)}) to C${r.loI + 1} (${r.lo.toFixed(3)})` : "No transfer"}</b></div>
+    <div class="kv"><span>Highest / lowest cell</span><b>C${r.hiI + 1} ${r.hi.toFixed(3)} V / C${r.loI + 1} ${r.lo.toFixed(3)} V</b></div>
+    <div class="kv"><span>Pack voltage / cell sum</span><b>${r.pv.toFixed(2)} / ${r.sum.toFixed(2)} V</b></div>
+    <div class="kv"><span>Remaining capacity</span><b>${r.rem.toFixed(1)} Ah of ${r.nom.toFixed(0)} Ah</b></div>
+    <div class="kv"><span>BMS uptime</span><b>${Math.floor(r.run / 86400)} d ${Math.floor(r.run % 86400 / 3600)} h</b></div>
+  </div></div>
+
+  ${actualPanel(r)}
+  ${aboutPanel(r)}
+  ${avgPanel(r)}
+  ${bmsLimitsPanel(r)}
+  ${bmsPanel(r)}
+
+  <div class="panel full-w"><div class="panel-hdr"><h2>Power trend</h2><span class="hint" id="pwr-sum">charging up (+W), discharging down (-W)</span></div><canvas id="pwr-cv"></canvas></div>`;
+  drawGraph();
+  bindActualButtons();
+  notifyCheck(r, warns, sev, eta);
+}
+
+function renderIR() {
+  const list = Object.keys(IR).sort().filter(k => irDay(k)).map(k => { const c = irDay(k); return { k, c, m: c.reduce((a, b) => a + b, 0) / c.length, n: IR[k].s.length }; });
+  const latest = list[list.length - 1];
+  let html = "";
+
+  if (last) {
+    const states = evaluateCells(last);
+    const badList = states.filter(c => c.lvl != "ok");
+    html += `<div class="panel full-w">
+      <div class="panel-hdr"><h2>Per-Cell Health Diagnosis (${S.n} Cells)</h2><span class="hint">${badList.length ? badList.length + " cell(s) flagged" : "All cells healthy"}</span></div>
+      <div class="health-cards">${
+        states.map(c => `<div class="hcard ${c.lvl}">
+          <div class="hcard-top"><span>Cell #${c.i + 1} ${c.balRole ? `(${c.balRole})` : ""}</span><span class="${c.lvl}">${c.label}</span></div>
+          <div class="hcard-mid"><span>${c.v.toFixed(3)} V (${c.devMv >= 0 ? "+" : ""}${c.devMv.toFixed(0)}mV)</span><span>${c.cellIR ? c.cellIR.toFixed(2) + " mΩ" : "IR –"}</span></div>
+          <div style="font-size:.69rem;margin-top:3px" class="${c.reasons.length ? c.lvl : ""}">${c.reasons.length ? c.reasons.join(", ") : "<span style='color:var(--mut)'>Balanced &amp; nominal</span>"}</div>
+        </div>`).join("")
+      }</div>
+    </div>`;
+  }
+
+  if (latest) {
+    const med = [...latest.c].sort((a, b) => a - b)[latest.c.length >> 1] || 0.1;
+    const mxIR = Math.max(1, ...latest.c);
+    html += `<div class="panel full-w"><div class="panel-hdr"><h2>Per-Cell IR Bars (${latest.k.slice(5)})</h2><span class="hint">Avg ${latest.m.toFixed(3)} mΩ · ${latest.n} steps (median)</span></div>
+      <div class="col-chart">${
+        latest.c.map((x0, i) => { const x = Math.max(0, x0);
+          const pct = Math.max(8, Math.min(100, (x / mxIR) * 100));
+          const col = x / med > 1.5 ? "var(--bad)" : x / med > 1.25 ? "var(--warn)" : "var(--good)";
+          return `<div class="col-wrap">
+            <span class="col-v">${x.toFixed(2)}</span>
+            <div class="col-track"><div class="col-fill" style="height:${pct}%;background:${col}"></div></div>
+            <span class="col-id">C${i + 1}</span>
+            <span class="st-tag ${x / med > 1.5 ? "bd" : x / med > 1.25 ? "wn" : "ok"}">${(x / med).toFixed(1)}x</span>
+          </div>`;
+        }).join("")
+      }</div></div>`;
+  } else {
+    html += `<div class="panel"><div class="panel-hdr"><h2>Live Cell IR</h2><span class="hint">Step ≥ ${S.ir_step}A</span></div><p style="margin:0;font-size:.8rem;color:var(--mut)">Switch a load ≥ ${S.ir_step}A on/off while connected. Values appear only after 8 clear steps.</p></div>`;
+  }
+
+  html += `<div class="panel"><div class="panel-hdr"><h2>Capacity Tests</h2><span class="hint">${CT.length} cycles</span></div>` +
+    (CT.length ? `<table><tr><th>Date</th><th>Ah</th><th>SoH</th><th>Avg A</th><th>°C</th></tr>` +
+      CT.slice(-10).reverse().map(t => `<tr><td>${new Date(t.t).toISOString().slice(5, 10)}</td><td>${t.ah.toFixed(1)}</td><td>${(t.ah / S.cap * 100).toFixed(0)}%</td><td>${(-t.I).toFixed(1)}</td><td>${t.T.toFixed(0)}</td></tr>`).join("") + "</table>" :
+      `<p style="margin:0;font-size:.8rem;color:var(--mut)">Logs automatically after a full charge down to ${(S.uvp + 0.03).toFixed(2)}V/cell.</p>`) + "</div>";
+  $("tab-ir").innerHTML = html;
+}
+
+function renderDays() {
+  const ks = Object.keys(D).sort().reverse();
+  $("days-tbl").innerHTML = "<tr><th>Date</th><th>Ah I/O</th><th>kWh I/O</th><th>Max Δ</th><th>Peak W</th><th>Max IR</th><th>°C</th></tr>" +
+    (ks.map(k => {
+      const d = D[k];
+      return `<tr><td>${k.slice(5)}</td><td>${d.ai.toFixed(0)}/${d.ao.toFixed(0)}</td><td>${(d.wi / 1000).toFixed(1)}/${(d.wo / 1000).toFixed(1)}</td><td>${d.sp.toFixed(0)}mV</td><td>${d.pk.toFixed(0)}</td><td>${d.irMax ? d.irMax.toFixed(2) + "mΩ" : "–"}</td><td>${d.tm.toFixed(0)}</td></tr>`;
+    }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--mut)">No daily records yet.</td></tr>`);
+  if ($("log-tbl")) {
+    $("log-count").textContent = `${LOG.length} samples`;
+    $("log-tbl").innerHTML = "<tr><th>Date</th><th>Time</th><th>Pack V</th><th>Current</th><th>SOC</th><th>Rem Ah</th><th>°C</th></tr>" +
+      (LOG.slice(-30).reverse().map(r => {
+        const dt = new Date(r[0] * 1000);
+        return `<tr><td>${dt.toISOString().slice(0, 10)}</td><td>${dt.toTimeString().slice(0, 8)}</td><td>${r[1]}</td><td>${r[2]} A</td><td>${r[3]}%</td><td>${r[4]}</td><td>${r[5]}</td></tr>`;
+      }).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--mut)">No log samples yet.</td></tr>`);
+  }
+}
+
+$("btn-calc-ir").onclick = () => {
+  const v1 = +$("ir_v1").value, v2 = +$("ir_v2").value, di = +$("ir_di").value, cells = Math.max(1, S.n);
+  if (!v1 || !v2 || !di) { $("ir-calc-out").textContent = "Enter valid V1, V2, and current step ΔI (e.g. 45)."; return; }
+  const dv = Math.abs(v1 - v2), packMohm = (dv / Math.abs(di)) * 1000, cellMohm = packMohm / cells;
+  $("ir-calc-out").textContent = `ΔV = ${dv.toFixed(3)} V | ΔI = ${Math.abs(di).toFixed(1)} A\nPack IR = ${packMohm.toFixed(2)} mΩ\nEst. Per-Cell IR (${cells}S) = ${cellMohm.toFixed(2)} mΩ/cell`;
+};
+
+async function fetchWithTimeout(url, opts = {}, ms = 6500) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...opts, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildProxyRoutes(tk, ci, txt) {
+  const q = encodeURIComponent;
+  const tgGetUrl = `https://api.telegram.org/bot${tk}/sendMessage?chat_id=${q(ci)}&text=${q(txt)}`;
+  const customBase = (N.tg_proxy || "").trim().replace(/\/+$/, "");
+  const preset = N.proxy_preset || "direct";
+  const routes = [];
+
+  if (customBase && (preset == "smart_pk" || preset == "custom_cf")) {
+    routes.push({
+      id: "cf_post",
+      label: "Custom CF Worker (POST)",
+      run: async () => {
+        const res = await fetchWithTimeout(`${customBase}/bot${tk}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: ci, text: txt })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) throw new Error(`HTTP ${res.status}: ${data.description || "Worker error"}`);
+        return `msg_id ${data.result?.message_id || "OK"}`;
+      }
+    });
+  }
+
+  if (preset == "corsproxy") {
+    routes.push({
+      id: "corsproxy_get",
+      label: "Edge Relay 1 (corsproxy.io)",
+      run: async () => {
+        const res = await fetchWithTimeout(`https://corsproxy.io/?url=${q(tgGetUrl)}`, { method: "GET" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) throw new Error(`HTTP ${res.status}: ${data.description || "Relay 1 blocked/failed"}`);
+        return `msg_id ${data.result?.message_id || "OK"}`;
+      }
+    });
+  }
+
+  if (preset == "allorigins") {
+    routes.push({
+      id: "allorigins_get",
+      label: "Edge Relay 2 (allorigins)",
+      run: async () => {
+        const res = await fetchWithTimeout(`https://api.allorigins.win/get?url=${q(tgGetUrl)}`, { method: "GET" });
+        const wrap = await res.json().catch(() => ({}));
+        const data = wrap.contents ? JSON.parse(wrap.contents) : {};
+        if (!res.ok || data.ok === false) throw new Error(`HTTP ${res.status}: ${data.description || "Relay 2 failed"}`);
+        return `msg_id ${data.result?.message_id || "OK"}`;
+      }
+    });
+  }
+
+  if (preset == "smart_pk" || preset == "direct") {
+    routes.push({
+      id: "direct_post",
+      label: "Direct Telegram API",
+      run: async () => {
+        const res = await fetchWithTimeout(`https://api.telegram.org/bot${tk}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: ci, text: txt })
+        }, 4500);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) throw new Error(`HTTP ${res.status}: ${data.description || "Direct blocked"}`);
+        return `msg_id ${data.result?.message_id || "OK"}`;
+      }
+    });
+  }
+
+  if (lastWorkingRoute) {
+    const idx = routes.findIndex(r => r.id == lastWorkingRoute);
+    if (idx > 0) {
+      const [fav] = routes.splice(idx, 1);
+      routes.unshift(fav);
+    }
+  }
+  return routes;
+}
+
+async function sendTelegram(txt) {
+  const tk = (N.tk || "").trim();
+  const ci = (N.ci || "").trim();
+
+  if (!tk || !ci) {
+    setTgDiag("Missing Telegram Bot Token or Chat ID.");
+    throw new Error("Missing Telegram credentials");
+  }
+
+  const routes = buildProxyRoutes(tk, ci, txt);
+  if (!routes.length) {
+    setTgDiag("Enter your Cloudflare Worker URL or select Smart PK Auto-Router.");
+    throw new Error("No proxy route configured");
+  }
+
+  let lastErr = null;
+  for (const rt of routes) {
+    try {
+      const info = await rt.run();
+      lastWorkingRoute = rt.id;
+      setTgDiag(`SENT via ${rt.label} -> ${info}`);
+      return true;
+    } catch (err) {
+      lastErr = err;
+      setTgDiag(`${rt.label} failed (${err.name == "AbortError" ? "Timeout/ISP Block" : err.message})`);
+    }
+  }
+
+  setTgDiag("All Telegram routes blocked on this ISP. Click 'Copy 1-Click CF Worker' to deploy a free permanent proxy on workers.dev (or enable WhatsApp failover).");
+  throw lastErr || new Error("All proxy routes failed");
+}
+
+function sendMsg(txt) {
+  const q = encodeURIComponent;
+  const waOk = N.ph && N.key;
+  const wa = () => fetch(`https://api.callmebot.com/whatsapp.php?phone=${q(N.ph)}&text=${q(txt)}&apikey=${q(N.key)}`, { mode: "no-cors" });
+
+  if (N.m == "tg") return sendTelegram(txt);
+  if (N.m == "wa") return waOk ? wa() : Promise.reject(new Error("Missing WhatsApp phone/key"));
+  if (N.m == "both") {
+    return sendTelegram(txt).catch(async err => {
+      if (waOk) {
+        setTgDiag("Failing over to WhatsApp (CallMeBot)...");
+        await wa();
+        return true;
+      }
+      throw err;
+    });
+  }
+  return Promise.reject(new Error("Alerts off"));
+}
+
+function fmtReport(r, etaStr, tag) {
+  const ts = new Date(r.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const states = evaluateCells(r);
+  const weak = states.filter(c => c.lvl != "ok").map(c => `C${c.i + 1}(${c.label})`).join(",");
+  const u24 = sum24h(); const used24Line = u24.pts ? `\nUsed 24h: ${u24.whOut24.toFixed(0)} Wh (${(u24.whOut24 / 1000).toFixed(2)} kWh) | In: ${(u24.whIn24 / 1000).toFixed(2)} kWh` : ""; return `BMS ${tag} (${ts})\nSOC: ${r.soc}% (${r.rem.toFixed(1)} Ah / ${(r.rem * r.pv / 1000).toFixed(2)} kWh)\nPack: ${r.pv.toFixed(2)}V | ${r.i.toFixed(1)}A | ${(r.pv * r.i).toFixed(0)}W${used24Line}\nCells: ${r.lo.toFixed(3)}-${r.hi.toFixed(3)}V (Δ ${r.sp.toFixed(0)}mV)\nBalancer: ${r.balActive ? Math.abs(r.bal).toFixed(2) + "A C" + (r.hiI + 1) + "->C" + (r.loI + 1) : "Idle"}\nHealth: ${weak || "All Healthy"} | ${etaStr}` + (dcir ? `\nIR: ${dcir.toFixed(2)} mΩ` : "");
+}
+
+let aodRx = 0, phoneBat = null;
+function aodClock() {
+  $("aod-time").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const b = phoneBat, el = $("aod-bat");
+  el.textContent = b ? `Phone ${Math.round(b.level * 100)}%${b.charging ? " ⚡" : ""}` : "";
+  el.style.color = b && b.level < 0.2 && !b.charging ? "#e0aa4a" : "";
+}
+if (navigator.getBattery) navigator.getBattery().then(b => { phoneBat = b; ["levelchange", "chargingchange"].forEach(e => b.addEventListener(e, aodClock)); aodClock(); }).catch(() => {});
+setInterval(aodClock, 10000); aodClock();
+function aodUpdate(r, sev, eta) {
+  aodRx = Date.now();
+  const e = $("dim-screen");
+  e.style.setProperty("--aodc", { ok: "#3fbf8f", wn: "#e0aa4a", bd: "#f87171" }[sev]);
+  $("dim-soc").textContent = r.soc + "%";
+  $("aod-state").textContent = (r.i > 0.5 ? "Charging" : r.i < -0.5 ? "Discharging" : "Idle") + (sev == "ok" ? "" : sev == "wn" ? " · watch" : " · ALERT");
+  $("aod-main").innerHTML = `${r.pv.toFixed(2)} V<br>${r.i.toFixed(1)} A · ${(r.pv * r.i).toFixed(0)} W`;
+  $("aod-cells").innerHTML = `${r.hi.toFixed(3)} / ${r.lo.toFixed(3)} V<br>Balancer <b style="color:${r.balActive ? "#3fbf8f" : "#8a9a96"}">${r.balActive ? "ON" : "OFF"}</b> · ${Math.max(r.t1, r.t2).toFixed(0)} °C · ${eta}`;
+}
+setInterval(() => {
+  const e = $("dim-screen"); if (e.style.display != "flex" || !aodRx) return;
+  const age = (Date.now() - aodRx) / 1000;
+  if (age > 15) { $("aod-state").textContent = `NO DATA for ${Math.floor(age)} s`; e.style.setProperty("--aodc", "#f87171"); }
+}, 1000);
+setInterval(() => { $("aod-in").style.transform = `translate(${Math.round(Math.random() * 24 - 12)}px, ${Math.round(Math.random() * 40 - 20)}px)`; }, 60000);
+
+function notifyCheck(r, warns, sev, etaStr) {
+  aodUpdate(r, sev, etaStr);
+  const now = Date.now();
+  if (!lastSent) { lastSent = now; if (N.m != "none") sendMsg(fmtReport(r, etaStr, "monitoring started")).catch(() => {}); }
+  updateRepTimer();
+  if (N.m == "none") return;
+  const bad = sev == "bd" || r.soc <= S.low_soc;
+  const sig = warns.join("|") + (r.soc <= S.low_soc ? "low" : "");
+  if (bad && (sig != alertSig || now - lastAlert > 9e5)) {
+    alertSig = sig; lastAlert = now; lastSent = now;
+    sendMsg("ALERT\n" + warns.join("\n") + "\n\n" + fmtReport(r, etaStr, "alert")).catch(() => {});
+  } else if (!bad && alertSig) {
+    alertSig = "";
+    sendMsg("OK\n\n" + fmtReport(r, etaStr, "normal")).catch(() => {});
+  } else if (now - lastSent >= N.iv * 6e4) {
+    lastSent = now;
+    sendMsg(fmtReport(r, etaStr, `${N.iv}m`)).catch(() => {});
+  }
+}
+
+async function keepAwake(on) {
+  try {
+    if (on) wakeLock = await navigator.wakeLock.request("screen");
+    else { wakeLock && wakeLock.release(); wakeLock = null; }
+  } catch (_) {}
+}
+let silentAudio = null;
+function startPulse() {
+  try {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        g.gain.value = 1e-5; o.connect(g); g.connect(audioCtx.destination); o.start();
+      }
+    }
+    if (audioCtx && audioCtx.state == "suspended") audioCtx.resume().catch(() => {});
+    if (!silentAudio) {
+      // 1-second silent WAV data URI for HTMLAudioElement media-session keepalive
+      const wav = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+      silentAudio = new Audio(wav);
+      silentAudio.loop = true;
+      silentAudio.volume = 0.01;
+    }
+    silentAudio.play().catch(() => {});
+  } catch (_) {}
+}
+function stopPulse() {
+  try { if (audioCtx && audioCtx.state == "running") audioCtx.suspend().catch(() => {}); } catch (_) {}
+  try { if (silentAudio) silentAudio.pause(); } catch (_) {}
+}
+function applyBg() {
+  if (N.bg != "0") startPulse(); else stopPulse();
+  if ($("btn-awake").dataset.on == "1") keepAwake(true);
+}
+
+setInterval(() => {
+  updateRepTimer();
+  if (!last) return;
+  const now = Date.now();
+  if (dev && dev.gatt && !dev.gatt.connected && !retryTm) {
+    onLost();
+  } else if (ch && (now - lastRxAt > 12000)) {
+    sendCmd(0x96);
+  }
+  if (now - lastSave > 60000) {
+    lastSave = now;
+    saveAll();
+  }
+  if (N.m != "none" && lastSent && (now - lastSent) >= N.iv * 6e4) {
+    lastSent = now;
+    if (now - last.t < 60000) sendMsg(fmtReport(last, etaText(last), `${N.iv}m`)).catch(() => {});
+    else sendMsg(`No data from the BMS for ${Math.round((now - last.t) / 60000)} min. Check Bluetooth and Chrome.`).catch(() => {});
+  }
+}, 10000);
+
+$("btn-awake").onclick = () => {
+  const on = $("btn-awake").dataset.on != "1";
+  $("btn-awake").dataset.on = on ? "1" : "0";
+  $("btn-awake").textContent = "Keep Awake: " + (on ? "On" : "Off");
+  keepAwake(on);
+};
+function flushSleepLog(reason) {
+  saveAll();
+  if (last && (Date.now() - lastLog > 10000)) {
+    const r = last;
+    lastLog = r.t;
+    LOG.push([Math.round(r.t / 1000), +r.pv.toFixed(2), +r.i.toFixed(2), r.soc, +r.rem.toFixed(1), +r.t1.toFixed(1), ...r.cells.map(x => +x.toFixed(3))]);
+    if (LOG.length > 10000) LOG.splice(0, 500);
+    W("jk_log", LOG);
+  }
+  if (N.bg != "0") startPulse();
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    if ($("btn-awake").dataset.on == "1") keepAwake(true);
+    applyBg();
+    if (dev && dev.gatt && !dev.gatt.connected && !retryTm) retryBms();
+    else if (ch && Date.now() - lastRxAt > 8000) { sendCmd(0x97); setTimeout(() => sendCmd(0x96), 400); }
+  } else {
+    flushSleepLog("hidden");
+  }
+});
+window.addEventListener("pagehide", () => flushSleepLog("pagehide"));
+window.addEventListener("freeze", () => flushSleepLog("freeze"));
+$("btn-dim").onclick = () => {
+  $("dim-screen").style.display = "flex"; keepAwake(true); aodClock();
+  try { document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); } catch (_) {}
+};
+$("dim-screen").onclick = () => {
+  $("dim-screen").style.display = "none"; if ($("btn-awake").dataset.on != "1") keepAwake(false);
+  try { document.fullscreenElement && document.exitFullscreen(); } catch (_) {}
+};
+
+$("btn-test").onclick = () => {
+  $("rep-msg").textContent = "Routing...";
+  sendMsg("JK BMS Pro PK Proxy test alert.")
+    .then(() => { $("rep-msg").textContent = "Sent OK"; })
+    .catch(err => { $("rep-msg").textContent = "Failed: " + (err.message || "See log"); });
+};
+$("btn-now").onclick = () => {
+  if (!last) { $("rep-msg").textContent = "Connect to the BMS first"; return; }
+  lastSent = Date.now();
+  $("rep-msg").textContent = "Routing...";
+  sendMsg(fmtReport(last, etaText(last), "now"))
+    .then(() => { $("rep-msg").textContent = "Report Sent"; updateRepTimer(); })
+    .catch(err => { $("rep-msg").textContent = "Failed: " + (err.message || "See log"); });
+};
+
+const fmtDT = tsSec => {
+  const d = new Date(tsSec * 1000);
+  const date = d.toISOString().slice(0, 10);
+  const time = d.toTimeString().slice(0, 8);
+  return `${date},${time}`;
+};
+
+$("btn-csv").onclick = () => {
+  saveAll();
+  if (!LOG.length) { $("top-sub").textContent = "No log samples saved yet."; return; }
+  const h = "date,time,ts,pack_V,cur_A,soc,rem_Ah,temp_C," + Array.from({ length: S.n }, (_, i) => "c" + (i + 1)).join(",");
+  const rows = LOG.map(r => fmtDT(r[0]) + "," + r.join(","));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([h + "\n" + rows.join("\n")], { type: "text/csv" }));
+  a.download = `jk-bms-${dayKey()}.csv`; a.click();
+};
+$("btn-exp").onclick = () => {
+  saveAll();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ cfg: S, notif: N, days: D, ir: IR, ct: CT, log: LOG })], { type: "application/json" }));
+  a.download = `jk-bms-pro-backup-${dayKey()}.json`; a.click();
+};
+$("btn-imp").onclick = () => $("imp-file").click();
+$("imp-file").onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const fr = new FileReader();
+  fr.onload = () => {
+    try {
+      const p = JSON.parse(fr.result);
+      if (p.cfg) { Object.assign(S, p.cfg); W("jk_cfg_v4", S); }
+      if (p.notif) { Object.assign(N, p.notif); W("jk_nt_v4", N); }
+      if (p.days) { D = p.days; W("jk_days", D); }
+      if (p.ir) { IR = p.ir; W("jk_ir2", IR); }
+      if (p.ct) { CT = p.ct; W("jk_ct", CT); }
+      if (p.log) { LOG = p.log; W("jk_log", LOG); }
+      location.reload();
+    } catch (_) {}
+  };
+  fr.readAsText(f);
+};
+$("btn-clr-days").onclick = () => { if (confirm("Clear daily log?")) { D = {}; W("jk_days", D); renderDays(); } };
+$("btn-clr-log").onclick = () => { if (confirm("Clear log samples?")) { LOG = []; W("jk_log", LOG); $("diag-info").textContent = `0 pts · ${irEvents} ir steps`; } };
+
+/* Independent Actual Charge/Discharge Engine (does not rely on BMS SOC/rem/tcap) */
+const ACT_KEY = "jk_actual_v15";
+const ACT_CFG_KEY = "jk_actual_cfg_v15";
+
+const ACT_CFG = Object.assign({
+  peukert: 1.04,       // LFP near-unity Peukert exponent
+  coulombEff: 0.985,   // charge-to-discharge Ah efficiency
+  calMode: "auto",     // auto | full_ocv | empty_ocv | manual
+  manualSoc: null,
+  lastCalAt: 0,
+  lastCalReason: "Un-anchored (integrating from pack/cell model)"
+}, L(ACT_CFG_KEY) || {});
+
+const ACT = Object.assign({
+  init: false,
+  socPct: null,        // 0..100 independent estimate
+  remAh: null,         // independent remaining Ah
+  capEstAh: null,      // independent learned usable Ah
+  ahIn: 0,             // actual Ah charged (trapezoidal ∫ I dt)
+  ahOut: 0,            // actual Ah discharged (trapezoidal ∫ |I| dt)
+  whIn: 0,             // actual Wh charged (∫ V*I dt)
+  whOut: 0,            // actual Wh discharged (∫ V*|I| dt)
+  netAh: 0,            // ahIn - ahOut
+  netWh: 0,            // whIn - whOut
+  lastT: 0,
+  lastI: 0,
+  lastV: 0,
+  samples: 0,
+  restSecs: 0,
+  ocvSocPct: null,
+  driftVsBmsPct: null,
+  status: "Waiting for BMS current/voltage",
+  lastCalLabel: "Not anchored yet"
+}, L(ACT_KEY) || {});
+
+function saveActual() {
+  W(ACT_KEY, ACT);
+  W(ACT_CFG_KEY, ACT_CFG);
+}
+
+// Piecewise LFP cell OCV -> SOC (%) curve (conservative resting reference)
+function lfpCellOcvToSoc(vCell) {
+  const pts = [
+    [2.80, 0], [3.00, 5], [3.15, 10], [3.20, 15], [3.25, 25],
+    [3.28, 40], [3.30, 60], [3.32, 80], [3.35, 90], [3.40, 97], [3.45, 100]
+  ];
+  if (vCell <= pts[0][0]) return 0;
+  if (vCell >= pts[pts.length - 1][0]) return 100;
+  for (let i = 1; i < pts.length; i++) {
+    const [v0, s0] = pts[i - 1], [v1, s1] = pts[i];
+    if (vCell <= v1) return s0 + ((vCell - v0) / (v1 - v0)) * (s1 - s0);
+  }
+  return 50;
+}
+
+function updateActualChargeDischarge(r) {
+  const nomCap = Math.max(1, +S.cap || 300);
+  const nCells = Math.max(1, +S.n || 16);
+  if (!ACT.capEstAh) ACT.capEstAh = nomCap;
+
+  const avgCellV = r.sum / nCells;
+  const ocvSoc = lfpCellOcvToSoc(avgCellV);
+  ACT.ocvSocPct = ocvSoc;
+
+  if (!ACT.init) {
+    ACT.init = true;
+    ACT.lastT = r.t;
+    ACT.lastI = r.i;
+    ACT.lastV = r.pv;
+    const seedSoc = (ACT_CFG.manualSoc != null && !Number.isNaN(+ACT_CFG.manualSoc))
+      ? Math.max(0, Math.min(100, +ACT_CFG.manualSoc))
+      : ((r.soc >= 1 && r.soc <= 100) ? r.soc : ocvSoc);
+    ACT.socPct = seedSoc;
+    ACT.remAh = (seedSoc / 100) * ACT.capEstAh;
+    ACT.lastCalLabel = (ACT_CFG.manualSoc != null) ? "Manual seed" : "Seeded once (awaiting OCV anchor)";
+    saveActual();
+    return;
+  }
+
+  const dtSec = Math.max(0, Math.min((r.t - ACT.lastT) / 1000, 30));
+  if (dtSec > 0) {
+    // Trapezoidal integration of actual current & power (independent of BMS SOC/rem/tcap)
+    const iAvg = (ACT.lastI + r.i) / 2;
+    const vAvg = (ACT.lastV + r.pv) / 2;
+    const dtHr = dtSec / 3600;
+
+    if (iAvg >= 0) {
+      const dAhIn = iAvg * dtHr;
+      const dWhIn = vAvg * dAhIn;
+      ACT.ahIn += dAhIn;
+      ACT.whIn += dWhIn;
+      ACT.netAh += dAhIn;
+      ACT.netWh += dWhIn;
+      ACT.remAh += dAhIn * ACT_CFG.coulombEff;
+      ACT.restSecs = 0;
+      ACT.status = "Charging (trapezoidal ∫I·dt)";
+    } else {
+      const absI = Math.abs(iAvg);
+      // Peukert-adjusted effective discharge for heavy loads
+      const peukertFactor = Math.pow(Math.max(absI, 0.1) / Math.max(nomCap * 0.05, 1), ACT_CFG.peukert - 1);
+      const effFactor = Math.min(1.25, Math.max(1.0, peukertFactor));
+      const dAhOut = absI * dtHr;
+      const dWhOut = vAvg * dAhOut;
+      ACT.ahOut += dAhOut;
+      ACT.whOut += dWhOut;
+      ACT.netAh -= dAhOut;
+      ACT.netWh -= dWhOut;
+      ACT.remAh -= dAhOut * effFactor;
+      if (absI < 1.0) ACT.restSecs += dtSec; else ACT.restSecs = 0;
+      ACT.status = absI < 1.0 ? "Resting / light load" : "Discharging (∫I·dt + Peukert)";
+    }
+
+    // Independent voltage-endpoint anchors (no BMS SOC trust)
+    if (r.hi >= S.ovp - 0.01 && Math.abs(r.i) < 6) {
+      ACT.remAh = ACT.capEstAh;
+      ACT.socPct = 100;
+      ACT.lastCalLabel = "Anchored 100% @ OVP";
+      ACT_CFG.lastCalAt = r.t;
+    } else if (r.lo <= S.uvp + 0.01 && r.i <= 0) {
+      ACT.remAh = 0;
+      ACT.socPct = 0;
+      ACT.lastCalLabel = "Anchored 0% @ UVP";
+      ACT_CFG.lastCalAt = r.t;
+    } else if (ACT.restSecs >= 900 && Math.abs(r.i) < 0.5) {
+      // Gentle 2% blend toward resting OCV after 15 min rest
+      const targetRem = (ocvSoc / 100) * ACT.capEstAh;
+      ACT.remAh = ACT.remAh * 0.98 + targetRem * 0.02;
+      ACT.lastCalLabel = "Soft OCV trim (15m rest)";
+    }
+
+    ACT.remAh = Math.max(0, Math.min(ACT.capEstAh, ACT.remAh));
+    ACT.socPct = (ACT.remAh / ACT.capEstAh) * 100;
+    ACT.driftVsBmsPct = ACT.socPct - r.soc;
+    ACT.samples++;
+    ACT.lastT = r.t;
+    ACT.lastI = r.i;
+    ACT.lastV = r.pv;
+
+    if (ACT.samples % 10 === 0) saveActual();
+  }
+}
+
+function actualPanel(r) {
+  const row = (a, b, cls = "") => `<div class="kv"><span>${a}</span><b class="${cls}">${b}</b></div>`;
+  const soc = ACT.socPct != null ? ACT.socPct.toFixed(1) + "%" : "–";
+  const rem = ACT.remAh != null ? ACT.remAh.toFixed(1) + " Ah" : "–";
+  const cap = (ACT.capEstAh || S.cap).toFixed(0) + " Ah";
+  const drift = ACT.driftVsBmsPct != null ? ((ACT.driftVsBmsPct >= 0 ? "+" : "") + ACT.driftVsBmsPct.toFixed(1) + "% vs BMS") : "–";
+  const driftCls = ACT.driftVsBmsPct != null && Math.abs(ACT.driftVsBmsPct) >= 8 ? "wn" : "ok";
+  const eff = ACT.whIn > 50 ? (ACT.whOut / ACT.whIn * 100).toFixed(1) + "%" : "–";
+  return `<div class="panel"><div class="panel-hdr"><h2>Actual Charge &amp; Discharge (Own Engine)</h2><span class="hint">No BMS SOC trust</span></div><div class="kv-list">
+    ${row("Actual SOC / Rem", `${soc} (${rem} / ${cap})`)}
+    ${row("Actual Charged (∫I·dt)", `${ACT.ahIn.toFixed(2)} Ah · ${(ACT.whIn / 1000).toFixed(2)} kWh`, "ok")}
+    ${row("Actual Discharged (∫|I|·dt)", `${ACT.ahOut.toFixed(2)} Ah · ${(ACT.whOut / 1000).toFixed(2)} kWh`, "wn")}
+    ${row("Net Balance (In − Out)", `${ACT.netAh >= 0 ? "+" : ""}${ACT.netAh.toFixed(2)} Ah · ${ACT.netWh >= 0 ? "+" : ""}${(ACT.netWh / 1000).toFixed(2)} kWh`)}
+    ${row("Wh Round-Trip Eff.", eff)}
+    ${row("OCV Reference (rest)", ACT.ocvSocPct != null ? ACT.ocvSocPct.toFixed(0) + "% (15m rest trim)" : "–")}
+    ${row("Drift vs BMS SOC", drift, driftCls)}
+    ${row("Anchor / Status", `${ACT.lastCalLabel} · ${ACT.status}`)}
+  </div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+    <button id="btn-act-full" style="padding:4px 8px;font-size:.72rem">Anchor 100% Full</button>
+    <button id="btn-act-empty" style="padding:4px 8px;font-size:.72rem">Anchor 0% Empty</button>
+    <button id="btn-act-reset" class="warn-btn" style="padding:4px 8px;font-size:.72rem">Reset Counters</button>
+  </div></div>`;
+}
+
+function bindActualButtons() {
+  const f = $("btn-act-full"), e = $("btn-act-empty"), rst = $("btn-act-reset");
+  if (f) f.onclick = () => {
+    const cap = ACT.capEstAh || S.cap;
+    ACT.remAh = cap; ACT.socPct = 100; ACT.lastCalLabel = "Manual 100% anchor";
+    saveActual(); if (last) renderLive();
+  };
+  if (e) e.onclick = () => {
+    const cap = ACT.capEstAh || S.cap;
+    ACT.remAh = 0; ACT.socPct = 0; ACT.lastCalLabel = "Manual 0% anchor";
+    saveActual(); if (last) renderLive();
+  };
+  if (rst) rst.onclick = () => {
+    if (!confirm("Reset independent actual charge/discharge counters?")) return;
+    ACT.ahIn = 0; ACT.ahOut = 0; ACT.whIn = 0; ACT.whOut = 0; ACT.netAh = 0; ACT.netWh = 0;
+    ACT.samples = 0; ACT.restSecs = 0; ACT.init = false; ACT.lastCalLabel = "Reset";
+    saveActual(); if (last) renderLive();
+  };
+}
+
+</script>
+</body>
+</html>

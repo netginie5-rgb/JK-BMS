@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#0B1118"/>
+  <rect x="28" y="28" width="456" height="456" rx="84" fill="#111923" stroke="#1F2B3B" stroke-width="6"/>
+  <!-- Battery shell -->
+  <rect x="116" y="160" width="256" height="192" rx="28" fill="none" stroke="#E6ECF2" stroke-width="20"/>
+  <!-- Positive terminal -->
+  <rect x="372" y="216" width="30" height="80" rx="10" fill="#E6ECF2"/>
+  <!-- 4 precision cell bars -->
+  <rect x="148" y="192" width="38" height="128" rx="8" fill="#14B8A6"/>
+  <rect x="198" y="192" width="38" height="128" rx="8" fill="#14B8A6"/>
+  <rect x="248" y="192" width="38" height="128" rx="8" fill="#10B981"/>
+  <rect x="298" y="220" width="38" height="100" rx="8" fill="#14B8A6" opacity="0.45"/>
+</svg>

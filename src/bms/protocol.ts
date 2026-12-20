@@ -1,0 +1,505 @@
+import {
+  BMS_ERR_FLAGS,
+  type BmsDeviceInfo,
+  type BmsReading,
+  type BmsSettings,
+  type CellEvaluation,
+  FRAME_OFFSETS,
+  type IrDayRecord,
+  type ProtectionWarning,
+  type Severity,
+  type TcapSample,
+  type Usage24h,
+} from './types';
+
+function readVal(f: Uint8Array, offset: number, type: 'u8' | 'u16' | 's16' | 'u32' | 's32'): number {
+  const dv = new DataView(f.buffer, f.byteOffset, f.byteLength);
+  if (type === 'u16') return dv.getUint16(offset, true);
+  if (type === 's16') return dv.getInt16(offset, true);
+  if (type === 'u32') return dv.getUint32(offset, true);
+  if (type === 's32') return dv.getInt32(offset, true);
+  return f[offset] ?? 0;
+}
+
+function readAscii(f: Uint8Array, offset: number, len: number): string {
+  let out = '';
+  for (let i = offset; i < offset + len && i < f.length; i++) {
+    const c = f[i];
+    if (c === 0) break;
+    if (c > 31 && c < 127) out += String.fromCharCode(c);
+  }
+  return out.trim();
+}
+
+/**
+ * Strictly read-only JK BMS command builder.
+ * Only 0x97 (device info query) and 0x96 (cell telemetry query) are ever sent.
+ */
+export function buildReadOnlyCommand(cmd: 0x96 | 0x97): Uint8Array {
+  const b = new Uint8Array(20);
+  b.set([0xaa, 0x55, 0x90, 0xeb, cmd, 0]);
+  let sum = 0;
+  for (let i = 0; i < 19; i++) sum += b[i];
+  b[19] = sum & 0xff;
+  return b;
+}
+
+export function parseDeviceInfoFrame(f: Uint8Array): BmsDeviceInfo {
+  return {
+    vendor: readAscii(f, 6, 16),
+    hw: readAscii(f, 22, 8),
+    sw: readAscii(f, 30, 8),
+    pwron: readVal(f, 42, 'u32'),
+    name: readAscii(f, 46, 16),
+    made: readAscii(f, 78, 8),
+    serial: readAscii(f, 86, 11),
+  };
+}
+
+export function decodeTelemetryFrame(f: Uint8Array, settings: BmsSettings): BmsReading {
+  const n = Math.max(1, Math.min(32, settings.n));
+  const cells: number[] = [];
+  for (let i = 0; i < n; i++) {
+    cells.push(readVal(f, 6 + 2 * i, 'u16') / 1000);
+  }
+  const sum = cells.reduce((a, b) => a + b, 0);
+
+  const candidates: Array<'32' | '24'> = settings.prof === 'auto' ? ['32', '24'] : [settings.prof];
+  let best: { p: '32' | '24'; pv: number; err: number } | null = null;
+  for (const p of candidates) {
+    const o = FRAME_OFFSETS[p];
+    const pv = readVal(f, o.pv, 'u32') / 1000;
+    const err = Math.abs(pv - sum);
+    if (!best || err < best.err) {
+      best = { p, pv, err };
+    }
+  }
+  const chosen = best!;
+  const o = FRAME_OFFSETS[chosen.p];
+  const sign = settings.flip === '1' ? -1 : 1;
+  const cur = (readVal(f, o.cur, 's32') / 1000) * sign;
+  const bal = readVal(f, o.bal, 's16') / 1000;
+  const hi = Math.max(...cells);
+  const lo = Math.min(...cells);
+  const hiI = cells.indexOf(hi);
+  const loI = cells.indexOf(lo);
+
+  return {
+    t: Date.now(),
+    cells,
+    sum,
+    pv: chosen.pv,
+    i: cur,
+    soc: readVal(f, o.soc, 'u8'),
+    rem: readVal(f, o.rem, 'u32') / 1000,
+    nom: readVal(f, o.nom, 'u32') / 1000,
+    t1: readVal(f, o.t1, 's16') / 10,
+    t2: readVal(f, o.t2, 's16') / 10,
+    tmos: readVal(f, o.tmos, 's16') / 10,
+    bal,
+    cyc: readVal(f, o.cyc, 'u32'),
+    run: readVal(f, o.run, 'u32'),
+    chg: f[o.mos] !== 0,
+    dis: f[o.mos + 1] !== 0,
+    balActive: Math.abs(bal) >= 0.05,
+    tcap: readVal(f, o.tcap, 'u32') / 1000,
+    soh: readVal(f, o.soh, 'u8'),
+    err: readVal(f, o.err, 'u16'),
+    wire: cells.map((_, idx) => readVal(f, o.wire + 2 * idx, 'u16')),
+    hi,
+    lo,
+    hiI,
+    loI,
+    sp: (hi - lo) * 1000,
+    bad: chosen.err > 0.5,
+    p: chosen.p,
+  };
+}
+
+export function lfpCellOcvToSoc(vCell: number): number {
+  const pts: Array<[number, number]> = [
+    [2.8, 0],
+    [3.0, 5],
+    [3.15, 10],
+    [3.2, 15],
+    [3.25, 25],
+    [3.28, 40],
+    [3.3, 60],
+    [3.32, 80],
+    [3.35, 90],
+    [3.4, 97],
+    [3.45, 100],
+  ];
+  if (vCell <= pts[0][0]) return 0;
+  if (vCell >= pts[pts.length - 1][0]) return 100;
+  for (let i = 1; i < pts.length; i++) {
+    const [v0, s0] = pts[i - 1];
+    const [v1, s1] = pts[i];
+    if (vCell <= v1) return s0 + ((vCell - v0) / (v1 - v0)) * (s1 - s0);
+  }
+  return 50;
+}
+
+export function computeIrDayMedian(ir: Record<string, IrDayRecord>, key: string): number[] | null {
+  const q = ir[key];
+  if (!q || !q.s || q.s.length < 8) return null;
+  return q.s[0].map((_, j) => {
+    const sorted = q.s.map((x) => x[j]).sort((a, b) => a - b);
+    return sorted[sorted.length >> 1];
+  });
+}
+
+export function getLatestCellIR(ir: Record<string, IrDayRecord>): number[] | null {
+  const ks = Object.keys(ir).sort().slice(-3);
+  const stacked = ks.flatMap((k) => ir[k].s || []);
+  if (stacked.length < 8) return null;
+  return stacked[0].map((_, j) => {
+    const sorted = stacked.map((x) => x[j]).sort((a, b) => a - b);
+    return sorted[sorted.length >> 1];
+  });
+}
+
+export function evaluateCells(
+  r: BmsReading,
+  settings: BmsSettings,
+  ir: Record<string, IrDayRecord>,
+  hiCounts: Record<number, number>,
+  loCounts: Record<number, number>,
+): CellEvaluation[] {
+  const avg = r.sum / Math.max(1, r.cells.length);
+  const irArr = getLatestCellIR(ir);
+  const medIR = irArr ? [...irArr].sort((a, b) => a - b)[irArr.length >> 1] || 0.1 : 0;
+
+  const ranks: number[] = [];
+  [...r.cells.keys()]
+    .sort((a, b) => r.cells[b] - r.cells[a])
+    .forEach((cellIdx, pos) => {
+      ranks[cellIdx] = pos + 1;
+    });
+
+  const totH = Object.values(hiCounts).reduce((a, b) => a + b, 0) || 1;
+  const totL = Object.values(loCounts).reduce((a, b) => a + b, 0) || 1;
+
+  return r.cells.map((v, i) => {
+    const devMv = (v - avg) * 1000;
+    const cellIR = irArr && irArr[i] > 0.02 ? irArr[i] : null;
+    const irRatio = cellIR && medIR > 0 ? cellIR / medIR : 1;
+    const reasons: string[] = [];
+    let lvl: Severity = 'ok';
+    let label = 'Healthy';
+
+    if (v >= settings.ovp) {
+      lvl = 'bd';
+      label = 'Over V';
+      reasons.push('At OVP');
+    } else if (v >= settings.ovp - 0.003) {
+      lvl = 'wn';
+      label = 'Near limit';
+      reasons.push('Near OVP');
+    } else if (v <= settings.uvp + 0.015) {
+      lvl = 'bd';
+      label = 'Low V';
+      reasons.push('Near UVP');
+    } else if (Math.abs(devMv) >= settings.drift_crit) {
+      lvl = 'bd';
+      label = 'Imbalance';
+      reasons.push(`${devMv >= 0 ? '+' : ''}${devMv.toFixed(0)} mV`);
+    } else if (irRatio >= 1.5) {
+      lvl = 'bd';
+      label = 'High IR';
+      reasons.push(`${irRatio.toFixed(1)}x IR`);
+    } else if (Math.abs(devMv) >= settings.drift_warn) {
+      lvl = 'wn';
+      label = 'Drift';
+      reasons.push(`${devMv >= 0 ? '+' : ''}${devMv.toFixed(0)} mV`);
+    } else if (irRatio >= 1.25) {
+      lvl = 'wn';
+      label = 'Weak IR';
+      reasons.push(`${irRatio.toFixed(1)}x IR`);
+    } else if (v <= settings.uvp + 0.04) {
+      lvl = 'wn';
+      label = 'Low';
+      reasons.push('Low V');
+    }
+
+    if (lvl === 'ok' && avg >= settings.ovp - 0.03) {
+      label = r.i >= 3 ? 'Charging' : r.soc >= 90 ? 'Full' : 'Healthy';
+    }
+
+    let balRole: '' | 'BAL -' | 'BAL +' = '';
+    if (r.balActive) {
+      if (i === r.hiI) balRole = 'BAL -';
+      else if (i === r.loI) balRole = 'BAL +';
+    }
+
+    return {
+      i,
+      v,
+      devMv,
+      neighborMv: i > 0 ? (v - r.cells[i - 1]) * 1000 : null,
+      cellIR,
+      irRatio,
+      lvl,
+      label,
+      reasons,
+      balRole,
+      rank: ranks[i] || i + 1,
+      hiPct: Math.round(((hiCounts[i] || 0) / totH) * 100),
+      loPct: Math.round(((loCounts[i] || 0) / totL) * 100),
+    };
+  });
+}
+
+export function getActiveAlarms(errMask: number): string[] {
+  return BMS_ERR_FLAGS.filter((_, idx) => (errMask & (1 << idx)) !== 0);
+}
+
+export function evaluateProtectionWarnings(
+  r: BmsReading,
+  settings: BmsSettings,
+  cells: CellEvaluation[],
+): { warnings: ProtectionWarning[]; severity: Severity } {
+  const warnings: ProtectionWarning[] = [];
+  const avg = r.sum / Math.max(1, r.cells.length);
+  const ovM = (settings.ovp - r.hi) * 1000;
+  const uvM = (r.lo - settings.uvp) * 1000;
+  const ahP = (r.rem / Math.max(1, settings.cap)) * 100;
+  const socGap = r.soc - ahP;
+  const tMax = Math.max(r.t1, r.t2, r.tmos || 0);
+
+  // Hardware BMS alarm bits
+  const activeAlarms = getActiveAlarms(r.err);
+  activeAlarms.forEach((alarm, idx) => {
+    warnings.push({
+      id: `hw_${idx}`,
+      code: 'BMS_ALARM',
+      severity: 'bd',
+      title: `BMS alarm: ${alarm}`,
+      detail: 'Reported directly by the JK BMS protection register.',
+    });
+  });
+
+  if (r.bad) {
+    warnings.push({
+      id: 'sum_mismatch',
+      code: 'LAYOUT',
+      severity: 'bd',
+      title: 'Cell sum mismatch',
+      detail: `Sum ${r.sum.toFixed(2)} V differs from pack ${r.pv.toFixed(2)} V. Check frame layout in Settings.`,
+    });
+  }
+
+  if (ovM <= 0) {
+    warnings.push({
+      id: 'ovp_hit',
+      code: 'OVP',
+      severity: 'bd',
+      title: 'Cell overvoltage limit reached',
+      detail: `Cell C${r.hiI + 1} is at ${r.hi.toFixed(3)} V (limit ${settings.ovp.toFixed(3)} V).`,
+    });
+  } else if (ovM < 3) {
+    warnings.push({
+      id: 'ovp_near',
+      code: 'OVP',
+      severity: 'wn',
+      title: `Overvoltage cutoff ${ovM.toFixed(0)} mV away`,
+      detail: `Highest cell C${r.hiI + 1} is ${r.hi.toFixed(3)} V.`,
+    });
+  }
+
+  if (uvM <= 0) {
+    warnings.push({
+      id: 'uvp_hit',
+      code: 'UVP',
+      severity: 'bd',
+      title: 'Cell undervoltage limit reached',
+      detail: `Cell C${r.loI + 1} is at ${r.lo.toFixed(3)} V (limit ${settings.uvp.toFixed(3)} V).`,
+    });
+  } else if (uvM < 40) {
+    warnings.push({
+      id: 'uvp_near',
+      code: 'UVP',
+      severity: 'wn',
+      title: `Undervoltage cutoff ${uvM.toFixed(0)} mV away`,
+      detail: `Lowest cell C${r.loI + 1} is ${r.lo.toFixed(3)} V.`,
+    });
+  }
+
+  if (tMax >= settings.high_temp) {
+    warnings.push({
+      id: 'temp_high',
+      code: 'TEMP',
+      severity: 'bd',
+      title: `High temperature ${tMax.toFixed(1)} °C`,
+      detail: `T1 ${r.t1.toFixed(1)} °C · T2 ${r.t2.toFixed(1)} °C · MOS ${r.tmos.toFixed(1)} °C (limit ${settings.high_temp} °C).`,
+    });
+  } else if (tMax >= settings.high_temp - 8) {
+    warnings.push({
+      id: 'temp_watch',
+      code: 'TEMP',
+      severity: 'wn',
+      title: `Elevated temperature ${tMax.toFixed(1)} °C`,
+      detail: `Approaching configured alert threshold of ${settings.high_temp} °C.`,
+    });
+  }
+
+  if (r.i > settings.max_chg_a) {
+    warnings.push({
+      id: 'chg_oc',
+      code: 'CHG_I',
+      severity: 'bd',
+      title: `Charge current above limit`,
+      detail: `${r.i.toFixed(1)} A exceeds configured max ${settings.max_chg_a.toFixed(0)} A.`,
+    });
+  }
+
+  if (r.i < -settings.max_dsg_a) {
+    warnings.push({
+      id: 'dsg_oc',
+      code: 'DSG_I',
+      severity: 'bd',
+      title: `Discharge current above limit`,
+      detail: `${(-r.i).toFixed(1)} A exceeds configured max ${settings.max_dsg_a.toFixed(0)} A.`,
+    });
+  }
+
+  if (r.sp >= settings.drift_crit) {
+    warnings.push({
+      id: 'drift_crit',
+      code: 'DRIFT',
+      severity: 'bd',
+      title: `High cell imbalance (${r.sp.toFixed(0)} mV)`,
+      detail: `Spread between C${r.hiI + 1} (${r.hi.toFixed(3)} V) and C${r.loI + 1} (${r.lo.toFixed(3)} V).`,
+    });
+  } else if (r.sp >= settings.drift_warn) {
+    warnings.push({
+      id: 'drift_warn',
+      code: 'DRIFT',
+      severity: 'wn',
+      title: `Cell drift detected (${r.sp.toFixed(0)} mV)`,
+      detail: `Above watch threshold of ${settings.drift_warn} mV.`,
+    });
+  }
+
+  if (r.soc <= settings.low_soc) {
+    warnings.push({
+      id: 'soc_low',
+      code: 'SOC',
+      severity: 'bd',
+      title: `Low battery charge (${r.soc}%)`,
+      detail: `${r.rem.toFixed(1)} Ah remaining (alert threshold ${settings.low_soc}%).`,
+    });
+  }
+
+  if (avg >= settings.ovp - 0.03 && Math.abs(r.i) < 3 && r.soc < 90) {
+    warnings.push({
+      id: 'soc_top_mismatch',
+      code: 'CAL',
+      severity: 'wn',
+      title: 'Possible SOC calibration drift',
+      detail: `Cells sit near full-charge voltage (${avg.toFixed(3)} V) at low current while BMS reads ${r.soc}%.`,
+    });
+  }
+
+  if (Math.abs(socGap) >= 8) {
+    warnings.push({
+      id: 'soc_ah_gap',
+      code: 'CAL',
+      severity: 'wn',
+      title: `SOC vs remaining Ah mismatch`,
+      detail: `BMS reports ${r.soc}% while remaining capacity equals ${ahP.toFixed(0)}% of ${settings.cap} Ah.`,
+    });
+  }
+
+  const badCells = cells.filter((c) => c.lvl === 'bd').length;
+  const weakCells = cells.filter((c) => c.lvl === 'wn').length;
+  if (badCells > 0) {
+    warnings.push({
+      id: 'cells_bad',
+      code: 'CELL',
+      severity: 'bd',
+      title: `${badCells} cell(s) need attention`,
+      detail: cells
+        .filter((c) => c.lvl === 'bd')
+        .map((c) => `C${c.i + 1} (${c.label})`)
+        .join(', '),
+    });
+  }
+
+  const hasCrit = warnings.some((w) => w.severity === 'bd');
+  const hasWarn = warnings.some((w) => w.severity === 'wn') || weakCells > 0;
+  const severity: Severity = hasCrit ? 'bd' : hasWarn ? 'wn' : 'ok';
+  return { warnings, severity };
+}
+
+export function computeEtaText(r: BmsReading, cap: number): string {
+  if (r.i < -0.5) {
+    const h = Math.max(0, r.rem - cap * 0.05) / -r.i;
+    return `${Math.floor(h)}h ${Math.round((h % 1) * 60)}m to 5%`;
+  }
+  if (r.i > 0.5) {
+    const h = Math.max(0, cap - r.rem) / r.i;
+    return `${Math.floor(h)}h ${Math.round((h % 1) * 60)}m to 100%`;
+  }
+  return 'Standby';
+}
+
+export function computeUsage24h(
+  tcapHist: TcapSample[],
+  log: number[][],
+  last: BmsReading | null,
+): Usage24h {
+  const cut = Date.now() - 86400000;
+  if (tcapHist.length >= 2 && last && last.tcap > 0 && last.tcap < 1e7) {
+    const recent = tcapHist.filter((x) => x.t >= cut);
+    if (recent.length >= 2) {
+      const oldest = recent[0];
+      const dAh = last.tcap - oldest.tcap;
+      if (dAh >= 0) {
+        const avgV = (last.pv + oldest.pv) / 2;
+        return {
+          whOut24: dAh * avgV,
+          whIn24: 0,
+          ahOut24: dAh,
+          ahIn24: 0,
+          pts: recent.length,
+          src: 'bms_tcap',
+          spanH: (last.t - oldest.t) / 3600000,
+        };
+      }
+    }
+  }
+
+  let whOut24 = 0;
+  let whIn24 = 0;
+  let ahOut24 = 0;
+  let ahIn24 = 0;
+  let pts = 0;
+  for (let i = 1; i < log.length; i++) {
+    const a = log[i - 1];
+    const b = log[i];
+    const t0 = a[0] * 1000;
+    const t1 = b[0] * 1000;
+    if (t1 < cut) continue;
+    const s = Math.max(t0, cut);
+    if (t1 <= s) continue;
+    const h = Math.min((t1 - s) / 3600000, 0.25);
+    const v = +b[1] || 0;
+    const cur = +b[2] || 0;
+    if (cur < 0) {
+      const ah = -cur * h;
+      ahOut24 += ah;
+      whOut24 += ah * v;
+    } else if (cur > 0) {
+      const ah = cur * h;
+      ahIn24 += ah;
+      whIn24 += ah * v;
+    }
+    pts++;
+  }
+  return { whOut24, whIn24, ahOut24, ahIn24, pts, src: 'log' };
+}
+
+export function formatHexPreview(frame: Uint8Array): string {
+  return [...frame].map((b) => b.toString(16).padStart(2, '0')).join(' ');
+}

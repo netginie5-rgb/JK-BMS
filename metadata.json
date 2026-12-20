@@ -1,0 +1,6 @@
+{
+  "name": "JK BMS Monitor",
+  "description": "Read-only JK BMS lithium battery monitor with live cell telemetry, IR health diagnostics, protection warnings, push notifications, and offline PWA/APK readiness.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
