@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bluetooth, PlugZap, Settings2, Unplug, Wifi } from 'lucide-react';
 import {
+  buildReadDeviceIdRtu,
+  buildReadDeviceIdTcp,
   buildReadInputRegistersRtu,
   buildReadInputRegistersTcp,
   bytesToHex,
@@ -8,6 +10,7 @@ import {
   decodeEpeverRegisters,
   EPEVER_STORAGE_KEY,
   fmtOpt,
+  inferProfileFromModel,
   parseRtuResponse,
   parseTcpResponse,
   probeBatchesFor,
@@ -118,10 +121,11 @@ export function EpeverView({ onToast }: EpeverViewProps) {
   const pollIdxRef = useRef(0);
   const probeStepRef = useRef(0);
   const probingRef = useRef(true);
+  const sentDeviceIdRef = useRef(false);
   const activeProfileRef = useRef<'upower' | 'tracer'>('upower');
   const activeSlaveRef = useRef(1);
   const activeWireRef = useRef<'RTU-TCP' | 'Modbus-TCP' | 'RTU-BLE'>('RTU-TCP');
-  const awaitingRef = useRef<{ slaveId: number; startAddr: number; isProbe: boolean; profile: 'upower' | 'tracer' } | null>(null);
+  const awaitingRef = useRef<{ slaveId: number; startAddr: number; isProbe: boolean; profile: 'upower' | 'tracer'; isDeviceId?: boolean } | null>(null);
 
   const btSupported = typeof navigator !== 'undefined' && 'bluetooth' in navigator;
 
@@ -158,9 +162,25 @@ export function EpeverView({ onToast }: EpeverViewProps) {
 
   const nextQuerySpec = () => {
     if (probingRef.current) {
+      const slaves = cfg.slavePref > 0 ? [cfg.slavePref] : CANDIDATE_SLAVES;
+      if (!sentDeviceIdRef.current && probeStepRef.current < slaves.length) {
+        const s = slaves[probeStepRef.current];
+        probeStepRef.current += 1;
+        return {
+          slaveId: s,
+          startAddr: 0,
+          qty: 0,
+          isProbe: true,
+          profile: activeProfileRef.current,
+          isDeviceId: true,
+        };
+      }
+      if (!sentDeviceIdRef.current) {
+        sentDeviceIdRef.current = true;
+        probeStepRef.current = 0;
+      }
       const profs: Array<'upower' | 'tracer'> =
         cfg.profilePref === 'upower' ? ['upower'] : cfg.profilePref === 'tracer' ? ['tracer'] : ['upower', 'tracer'];
-      const slaves = cfg.slavePref > 0 ? [cfg.slavePref] : CANDIDATE_SLAVES;
       const combos: Array<{ p: 'upower' | 'tracer'; s: number; startAddr: number; qty: number }> = [];
       profs.forEach((p) => {
         const pBatches = probeBatchesFor(p);
@@ -176,6 +196,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         qty: pick.qty,
         isProbe: true,
         profile: pick.p,
+        isDeviceId: false,
       };
     }
     const batches = activeProfileRef.current === 'upower' ? UPOWER_BATCHES : TRACER_BATCHES;
@@ -187,6 +208,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       qty: b.qty,
       isProbe: false,
       profile: activeProfileRef.current,
+      isDeviceId: false,
     };
   };
 
@@ -201,7 +223,22 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         : parseRtuResponse(rxBufRef.current, pending.slaveId);
     if (parsed.kind === 'incomplete') return;
     awaitingRef.current = null;
-    if (parsed.kind === 'exception') return;
+    if (parsed.kind === 'exception') {
+      if (pending.isProbe) {
+        activeSlaveRef.current = parsed.slaveId;
+        sentDeviceIdRef.current = true;
+      }
+      return;
+    }
+    if (parsed.kind === 'deviceId') {
+      probingRef.current = false;
+      activeSlaveRef.current = parsed.slaveId;
+      const inferred = inferProfileFromModel(parsed.model);
+      if (cfg.profilePref === 'auto' && inferred) activeProfileRef.current = inferred;
+      pollIdxRef.current = 0;
+      setStatusNote(`Live · ${parsed.model || (activeProfileRef.current === 'upower' ? 'UPower-Hi' : 'Tracer/IPower')}`);
+      return;
+    }
     if (pending.isProbe) {
       probingRef.current = false;
       activeProfileRef.current = pending.profile;
@@ -228,7 +265,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
     const url = cfg.wsUrl.trim();
     if (!url) {
       setShowBridgeOption(true);
-      setStatusNote('For direct WiFi auto-connect, open the Android app (v3.4.0) or enter a local bridge link below.');
+      setStatusNote('For direct WiFi auto-connect, open the Android app (v3.5.0) or enter a local bridge link below.');
       return;
     }
     if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
@@ -243,6 +280,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
     regCacheRef.current.clear();
     rxBufRef.current = [];
     probingRef.current = cfg.profilePref === 'auto' || cfg.slavePref === 0;
+    sentDeviceIdRef.current = false;
     probeStepRef.current = 0;
     pollIdxRef.current = 0;
     activeWireRef.current = cfg.wifiProto === 'modbus_tcp' || cfg.wifiPort === 502 ? 'Modbus-TCP' : 'RTU-TCP';
@@ -265,8 +303,11 @@ export function EpeverView({ onToast }: EpeverViewProps) {
           const spec = nextQuerySpec();
           awaitingRef.current = spec;
           rxBufRef.current = [];
-          const req =
-            activeWireRef.current === 'Modbus-TCP'
+          const req = spec.isDeviceId
+            ? activeWireRef.current === 'Modbus-TCP'
+              ? buildReadDeviceIdTcp(txRef.current++, spec.slaveId)
+              : buildReadDeviceIdRtu(spec.slaveId)
+            : activeWireRef.current === 'Modbus-TCP'
               ? buildReadInputRegistersTcp(txRef.current++, spec.slaveId, spec.startAddr, spec.qty)
               : buildReadInputRegistersRtu(spec.slaveId, spec.startAddr, spec.qty);
           ws.send(req);
@@ -279,7 +320,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       };
       ws.onerror = () => {
         setConnState('failed');
-        setStatusNote('Could not reach inverter. Use Android app v3.4.0 for automatic WiFi discovery.');
+        setStatusNote('Could not reach inverter. Use Android app v3.5.0 for automatic WiFi discovery.');
       };
       ws.onclose = () => {
         if (pollTimerRef.current !== null) {
@@ -329,6 +370,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       let writeC: BleCharLike | null = null;
       let ch2b10: BleCharLike | null = null;
       let ch2b14: BleCharLike | null = null;
+      let ch2b16: BleCharLike | null = null;
       let anyN: BleCharLike | null = null;
       let anyW: BleCharLike | null = null;
 
@@ -340,6 +382,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
           const isW = c.properties.write || c.properties.writeWithoutResponse;
           if (u.startsWith('00002b10') && isN) ch2b10 = c;
           if (u.startsWith('00002b14') && isW) ch2b14 = c;
+          if (u.startsWith('00002b16') && isN) ch2b16 = c;
           if (!anyN && isN && !u.startsWith('00002a')) anyN = c;
           if (!anyW && isW && !u.startsWith('00002a')) anyW = c;
         }
@@ -373,11 +416,24 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         if (!dv) return;
         handleIncoming(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength), 'Bluetooth');
       });
+      if (ch2b16 && ch2b16 !== notifyC) {
+        try {
+          await ch2b16.startNotifications();
+          ch2b16.addEventListener('characteristicvaluechanged', (ev) => {
+            const dv = ev.target?.value;
+            if (!dv) return;
+            handleIncoming(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength), 'Bluetooth');
+          });
+        } catch {
+          // Optional mirror notify
+        }
+      }
 
       activeWireRef.current = 'RTU-BLE';
       regCacheRef.current.clear();
       rxBufRef.current = [];
       probingRef.current = cfg.profilePref === 'auto' || cfg.slavePref === 0;
+      sentDeviceIdRef.current = false;
       probeStepRef.current = 0;
       pollIdxRef.current = 0;
       if (cfg.profilePref !== 'auto') activeProfileRef.current = cfg.profilePref;
@@ -392,7 +448,9 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         const spec = nextQuerySpec();
         awaitingRef.current = spec;
         rxBufRef.current = [];
-        const frame = buildReadInputRegistersRtu(spec.slaveId, spec.startAddr, spec.qty);
+        const frame = spec.isDeviceId
+          ? buildReadDeviceIdRtu(spec.slaveId)
+          : buildReadInputRegistersRtu(spec.slaveId, spec.startAddr, spec.qty);
         try {
           if (writeC.properties.writeWithoutResponse && writeC.writeValueWithoutResponse) {
             await writeC.writeValueWithoutResponse(frame);
@@ -512,7 +570,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         {cfg.transport === 'wifi' && showBridgeOption && (
           <div className="mt-3 space-y-2 border-t border-[#222d3d] pt-3">
             <p className="text-[11px] text-[#8b99ab]">
-              Browsers require a local bridge for WiFi. For 1-tap automatic WiFi connection with no setup, use the Android app v3.4.0.
+              Browsers require a local bridge for WiFi. For 1-tap automatic WiFi connection with no setup, use the Android app v3.5.0.
             </p>
             <input
               value={cfg.wsUrl}

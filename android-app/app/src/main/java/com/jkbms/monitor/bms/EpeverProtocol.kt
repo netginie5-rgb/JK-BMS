@@ -121,15 +121,30 @@ sealed class ModbusParseResult {
         val consumedBytes: Int,
     ) : ModbusParseResult()
 
+    data class DeviceId(
+        val slaveId: Int,
+        val model: String,
+        val firmware: String,
+        val consumedBytes: Int,
+        val rawBytes: ByteArray = ByteArray(0),
+    ) : ModbusParseResult()
+
     data object Incomplete : ModbusParseResult()
 }
 
 object EpeverProtocol {
     const val FC_READ_INPUT_REGS = 0x04
     const val FC_READ_EXCEPTION = 0x84
+    const val FC_DEVICE_ID = 0x2B
+    const val FC_DEVICE_ID_EXCEPTION = 0xAB
+    const val SUB_READ_DEVICE_ID = 0x0E
 
     /** Wake/init command for EPEVER WiFi 2.4G RJ45-D adapters. */
     val WIFI_WAKE_MAGIC = byteArrayOf(0x20, 0x02, 0x00, 0x00)
+
+    /** High-Flying module UDP broadcast discovery (used by Solar Guardian local discovery). */
+    const val HF_DISCOVERY_PORT = 48899
+    const val HF_DISCOVERY_MAGIC = "HF-A11ASSISTHREAD"
 
     /** Common local ports used by EPEVER WiFi sticks. */
     val COMMON_WIFI_PORTS = listOf(8899, 9999, 8088, 502)
@@ -176,6 +191,7 @@ object EpeverProtocol {
             listOf(
                 EpeverRegisterBatch(0x3100, 2),
                 EpeverRegisterBatch(0x331A, 1),
+                EpeverRegisterBatch(0x3000, 1),
             )
         }
 
@@ -192,6 +208,37 @@ object EpeverProtocol {
             }
         }
         return crc and 0xFFFF
+    }
+
+    /** Strictly READ-ONLY Modbus-RTU 0x2B/0x0E Read Device Identification (Solar Guardian handshake). */
+    fun buildReadDeviceIdRtu(slaveId: Int): ByteArray {
+        val out = ByteArray(7)
+        out[0] = (slaveId and 0xFF).toByte()
+        out[1] = FC_DEVICE_ID.toByte()
+        out[2] = SUB_READ_DEVICE_ID.toByte()
+        out[3] = 0x01 // Basic Device Identification
+        out[4] = 0x00 // Starting Object ID (VendorName)
+        val crc = crc16Modbus(out, 5)
+        out[5] = (crc and 0xFF).toByte()
+        out[6] = ((crc ushr 8) and 0xFF).toByte()
+        return out
+    }
+
+    /** Strictly READ-ONLY Modbus-TCP 0x2B/0x0E Read Device Identification. */
+    fun buildReadDeviceIdTcp(txId: Int, slaveId: Int): ByteArray {
+        val out = ByteArray(11)
+        out[0] = ((txId ushr 8) and 0xFF).toByte()
+        out[1] = (txId and 0xFF).toByte()
+        out[2] = 0x00
+        out[3] = 0x00
+        out[4] = 0x00
+        out[5] = 0x05
+        out[6] = (slaveId and 0xFF).toByte()
+        out[7] = FC_DEVICE_ID.toByte()
+        out[8] = SUB_READ_DEVICE_ID.toByte()
+        out[9] = 0x01
+        out[10] = 0x00
+        return out
     }
 
     /** Strictly READ-ONLY Modbus-RTU 0x04 request. */
@@ -229,6 +276,39 @@ object EpeverProtocol {
         return out
     }
 
+    private fun parseDeviceIdObjects(pdu: ByteArray, startIdx: Int): Pair<String, String> {
+        // pdu[startIdx] = object count
+        if (startIdx >= pdu.size) return "" to ""
+        val count = pdu[startIdx].toInt() and 0xFF
+        var pos = startIdx + 1
+        var model = ""
+        var fw = ""
+        for (i in 0 until count) {
+            if (pos + 2 > pdu.size) break
+            val objId = pdu[pos].toInt() and 0xFF
+            val len = pdu[pos + 1].toInt() and 0xFF
+            pos += 2
+            if (pos + len > pdu.size) break
+            val text = String(pdu, pos, len, Charsets.US_ASCII).trim()
+            pos += len
+            when (objId) {
+                0x01 -> model = text
+                0x02 -> fw = text
+            }
+        }
+        return model to fw
+    }
+
+    fun inferProfileFromModel(model: String): String? {
+        val m = model.uppercase(Locale.US)
+        return when {
+            m.contains("UP") || m.contains("HP") || m.contains("UPOWER") -> "upower"
+            m.contains("TRACER") || m.contains("TRIRON") || m.contains("XTRA") ||
+                m.contains("IPOWER") || m.contains("LS") || m.contains("VS") -> "tracer"
+            else -> null
+        }
+    }
+
     fun parseRtuResponse(buf: MutableList<Byte>, expectedSlave: Int? = null): ModbusParseResult {
         while (buf.size >= 5) {
             val slave = buf[0].toInt() and 0xFF
@@ -239,7 +319,7 @@ object EpeverProtocol {
                 continue
             }
 
-            if (fc == FC_READ_EXCEPTION) {
+            if (fc == FC_READ_EXCEPTION || fc == FC_DEVICE_ID_EXCEPTION) {
                 val frame = ByteArray(5) { buf[it] }
                 val gotCrc = (frame[3].toInt() and 0xFF) or ((frame[4].toInt() and 0xFF) shl 8)
                 val expCrc = crc16Modbus(frame, 3)
@@ -250,6 +330,44 @@ object EpeverProtocol {
                 }
                 buf.removeAt(0)
                 continue
+            }
+
+            if (fc == FC_DEVICE_ID && buf.size >= 10) {
+                val mei = buf[2].toInt() and 0xFF
+                if (mei == SUB_READ_DEVICE_ID) {
+                    val objCount = buf[7].toInt() and 0xFF
+                    if (objCount in 0..16) {
+                        var pos = 8
+                        var complete = true
+                        for (i in 0 until objCount) {
+                            if (pos + 2 > buf.size) {
+                                complete = false
+                                break
+                            }
+                            val len = buf[pos + 1].toInt() and 0xFF
+                            pos += 2 + len
+                            if (pos > buf.size) {
+                                complete = false
+                                break
+                            }
+                        }
+                        if (!complete || pos + 2 > buf.size) {
+                            return ModbusParseResult.Incomplete
+                        }
+                        val totalLen = pos + 2
+                        val frame = ByteArray(totalLen) { buf[it] }
+                        val gotCrc = (frame[totalLen - 2].toInt() and 0xFF) or
+                            ((frame[totalLen - 1].toInt() and 0xFF) shl 8)
+                        val expCrc = crc16Modbus(frame, totalLen - 2)
+                        if (gotCrc == expCrc) {
+                            val (model, fw) = parseDeviceIdObjects(frame, 7)
+                            repeat(totalLen) { buf.removeAt(0) }
+                            return ModbusParseResult.DeviceId(slave, model, fw, totalLen, rawBytes = frame)
+                        }
+                        buf.removeAt(0)
+                        continue
+                    }
+                }
             }
 
             if (fc != FC_READ_INPUT_REGS) {
@@ -305,10 +423,16 @@ object EpeverProtocol {
             val slave = frame[6].toInt() and 0xFF
             val fc = frame[7].toInt() and 0xFF
 
-            if (fc == FC_READ_EXCEPTION && totalLen >= 9) {
+            if ((fc == FC_READ_EXCEPTION || fc == FC_DEVICE_ID_EXCEPTION) && totalLen >= 9) {
                 val code = frame[8].toInt() and 0xFF
                 repeat(totalLen) { buf.removeAt(0) }
                 return ModbusParseResult.Exception(slave, code, totalLen)
+            }
+
+            if (fc == FC_DEVICE_ID && totalLen >= 14 && (frame[8].toInt() and 0xFF) == SUB_READ_DEVICE_ID) {
+                val (model, fw) = parseDeviceIdObjects(frame, 13)
+                repeat(totalLen) { buf.removeAt(0) }
+                return ModbusParseResult.DeviceId(slave, model, fw, totalLen, rawBytes = frame)
             }
 
             if (fc != FC_READ_INPUT_REGS) {

@@ -50,6 +50,7 @@ export interface EpeverReading {
 export type ModbusParseResult =
   | { kind: 'ok'; slaveId: number; registers: number[]; consumed: number; raw: Uint8Array }
   | { kind: 'exception'; slaveId: number; code: number; consumed: number }
+  | { kind: 'deviceId'; slaveId: number; model: string; firmware: string; consumed: number; raw: Uint8Array }
   | { kind: 'incomplete' };
 
 export const EPEVER_STORAGE_KEY = 'jk_epever_cfg_v1';
@@ -98,7 +99,55 @@ export function probeBatchesFor(profile: 'upower' | 'tracer'): EpeverRegisterBat
   return [
     { startAddr: 0x3100, qty: 2 },
     { startAddr: 0x331a, qty: 1 },
+    { startAddr: 0x3000, qty: 1 },
   ];
+}
+
+export function inferProfileFromModel(model: string): 'upower' | 'tracer' | null {
+  const m = model.toUpperCase();
+  if (m.includes('UP') || m.includes('HP') || m.includes('UPOWER')) return 'upower';
+  if (
+    m.includes('TRACER') ||
+    m.includes('TRIRON') ||
+    m.includes('XTRA') ||
+    m.includes('IPOWER') ||
+    m.includes('LS') ||
+    m.includes('VS')
+  ) {
+    return 'tracer';
+  }
+  return null;
+}
+
+/** Strictly READ-ONLY Modbus-RTU 0x2B/0x0E Read Device Identification */
+export function buildReadDeviceIdRtu(slaveId: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(7));
+  out[0] = slaveId & 0xff;
+  out[1] = 0x2b;
+  out[2] = 0x0e;
+  out[3] = 0x01;
+  out[4] = 0x00;
+  const crc = crc16Modbus(out, 5);
+  out[5] = crc & 0xff;
+  out[6] = (crc >>> 8) & 0xff;
+  return out;
+}
+
+/** Strictly READ-ONLY Modbus-TCP 0x2B/0x0E Read Device Identification */
+export function buildReadDeviceIdTcp(txId: number, slaveId: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(11));
+  out[0] = (txId >>> 8) & 0xff;
+  out[1] = txId & 0xff;
+  out[2] = 0;
+  out[3] = 0;
+  out[4] = 0;
+  out[5] = 5;
+  out[6] = slaveId & 0xff;
+  out[7] = 0x2b;
+  out[8] = 0x0e;
+  out[9] = 0x01;
+  out[10] = 0x00;
+  return out;
 }
 
 export function crc16Modbus(bytes: Uint8Array, length = bytes.length): number {
@@ -156,6 +205,27 @@ export function buildReadInputRegistersTcp(
   return out;
 }
 
+function parseDeviceIdObjects(frame: Uint8Array, countIdx: number): { model: string; firmware: string } {
+  if (countIdx >= frame.length) return { model: '', firmware: '' };
+  const count = frame[countIdx] & 0xff;
+  let pos = countIdx + 1;
+  let model = '';
+  let firmware = '';
+  const dec = new TextDecoder('ascii');
+  for (let i = 0; i < count; i++) {
+    if (pos + 2 > frame.length) break;
+    const objId = frame[pos] & 0xff;
+    const len = frame[pos + 1] & 0xff;
+    pos += 2;
+    if (pos + len > frame.length) break;
+    const text = dec.decode(frame.slice(pos, pos + len)).trim();
+    pos += len;
+    if (objId === 0x01) model = text;
+    if (objId === 0x02) firmware = text;
+  }
+  return { model, firmware };
+}
+
 export function parseRtuResponse(buf: number[], expectedSlave?: number): ModbusParseResult {
   while (buf.length >= 5) {
     const slave = buf[0] & 0xff;
@@ -164,7 +234,7 @@ export function parseRtuResponse(buf: number[], expectedSlave?: number): ModbusP
       buf.shift();
       continue;
     }
-    if (fc === 0x84) {
+    if (fc === 0x84 || fc === 0xab) {
       const frame = new Uint8Array(buf.slice(0, 5));
       const gotCrc = (frame[3] & 0xff) | ((frame[4] & 0xff) << 8);
       if (gotCrc === crc16Modbus(frame, 3)) {
@@ -173,6 +243,35 @@ export function parseRtuResponse(buf: number[], expectedSlave?: number): ModbusP
       }
       buf.shift();
       continue;
+    }
+    if (fc === 0x2b && buf.length >= 10 && (buf[2] & 0xff) === 0x0e) {
+      const count = buf[7] & 0xff;
+      if (count <= 16) {
+        let pos = 8;
+        let complete = true;
+        for (let i = 0; i < count; i++) {
+          if (pos + 2 > buf.length) {
+            complete = false;
+            break;
+          }
+          pos += 2 + (buf[pos + 1] & 0xff);
+          if (pos > buf.length) {
+            complete = false;
+            break;
+          }
+        }
+        if (!complete || pos + 2 > buf.length) return { kind: 'incomplete' };
+        const totalLen = pos + 2;
+        const frame = new Uint8Array(buf.slice(0, totalLen));
+        const gotCrc = (frame[totalLen - 2] & 0xff) | ((frame[totalLen - 1] & 0xff) << 8);
+        if (gotCrc === crc16Modbus(frame, totalLen - 2)) {
+          const { model, firmware } = parseDeviceIdObjects(frame, 7);
+          buf.splice(0, totalLen);
+          return { kind: 'deviceId', slaveId: slave, model, firmware, consumed: totalLen, raw: frame };
+        }
+        buf.shift();
+        continue;
+      }
     }
     if (fc !== 0x04) {
       buf.shift();
@@ -214,9 +313,14 @@ export function parseTcpResponse(buf: number[]): ModbusParseResult {
     const frame = new Uint8Array(buf.slice(0, totalLen));
     const slave = frame[6] & 0xff;
     const fc = frame[7] & 0xff;
-    if (fc === 0x84 && totalLen >= 9) {
+    if ((fc === 0x84 || fc === 0xab) && totalLen >= 9) {
       buf.splice(0, totalLen);
       return { kind: 'exception', slaveId: slave, code: frame[8] & 0xff, consumed: totalLen };
+    }
+    if (fc === 0x2b && totalLen >= 14 && (frame[8] & 0xff) === 0x0e) {
+      const { model, firmware } = parseDeviceIdObjects(frame, 13);
+      buf.splice(0, totalLen);
+      return { kind: 'deviceId', slaveId: slave, model, firmware, consumed: totalLen, raw: frame };
     }
     if (fc !== 0x04) {
       buf.splice(0, totalLen);
