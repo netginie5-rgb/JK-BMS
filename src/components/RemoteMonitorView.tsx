@@ -18,10 +18,13 @@ import {
   buildWatchUrl,
   deleteUserMonitor,
   isValidStreamId,
+  optNum,
   saveUserMonitor,
   subscribeBmsStream,
+  subscribeEpeverStream,
   subscribeUserMonitors,
   type RemoteBmsStream,
+  type RemoteEpeverStream,
   type SavedMonitor,
 } from '../lib/remoteSync';
 
@@ -50,6 +53,31 @@ function voltageSocPct(voltage: number, lowV: number, highV: number): number {
   return Math.max(0, Math.min(100, ((voltage - lowV) / span) * 100));
 }
 
+function fmtOpt(v: number, dec = 1, unit = '', sentinel = -1): string {
+  const n = optNum(v, sentinel);
+  return Number.isFinite(n) ? `${n.toFixed(dec)}${unit}` : '–';
+}
+
+function epeverStatusClass(status?: string): string {
+  switch ((status ?? '').toLowerCase()) {
+    case 'generating':
+    case 'normal':
+    case 'active':
+    case 'charging':
+      return 'text-[#34d399]';
+    case 'low voltage':
+    case 'high voltage':
+    case 'abnormal':
+      return 'text-[#fb923c]';
+    case 'disconnected':
+      return 'text-[#f87171]';
+    case 'idle':
+      return 'text-[#fbbf24]';
+    default:
+      return 'text-[#cbd5e1]';
+  }
+}
+
 export function RemoteMonitorView({
   initialWatchId,
   hostEnabled,
@@ -68,6 +96,7 @@ export function RemoteMonitorView({
   const [watchInput, setWatchInput] = useState(initialWatchId);
   const [activeWatchId, setActiveWatchId] = useState(initialWatchId);
   const [remote, setRemote] = useState<RemoteBmsStream | null>(null);
+  const [remoteEpever, setRemoteEpever] = useState<RemoteEpeverStream | null>(null);
   const [watchError, setWatchError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -100,15 +129,25 @@ export function RemoteMonitorView({
   useEffect(() => {
     if (!activeWatchId || !isValidStreamId(activeWatchId)) {
       setRemote(null);
+      setRemoteEpever(null);
       setWatchError(null);
       return;
     }
     setWatchError(null);
-    return subscribeBmsStream(
+    const unsubBms = subscribeBmsStream(
       activeWatchId,
       (data) => setRemote(data),
       (err) => setWatchError(err.message),
     );
+    const unsubEpever = subscribeEpeverStream(
+      activeWatchId,
+      (data) => setRemoteEpever(data),
+      () => {},
+    );
+    return () => {
+      unsubBms();
+      unsubEpever();
+    };
   }, [activeWatchId]);
 
   const handleCopy = async (text: string, kind: 'code' | 'link') => {
@@ -496,6 +535,114 @@ export function RemoteMonitorView({
           </section>
         </div>
       )}
+
+      {/* Live Remote EPEVER Inverter Telemetry */}
+      {remoteEpever && (() => {
+        const epAge = Math.max(0, Math.floor((nowMs - remoteEpever.updatedAtMs) / 1000));
+        const epStale = epAge > 25;
+        const epSoc = remoteEpever.batterySocPct >= 0 && remoteEpever.batterySocPct <= 100 ? remoteEpever.batterySocPct : null;
+        return (
+          <div className="space-y-2.5 pt-2">
+            <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#f59e0b]">
+                  Remote EPEVER Inverter · {remoteEpever.profile}
+                </span>
+                <span className={`font-mono text-[10.5px] font-semibold ${epStale ? 'text-[#fb923c]' : 'text-[#22c55e]'}`}>
+                  {epStale ? `PAUSED ${epAge}s` : `LIVE ${epAge}s`}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 items-center gap-2 rounded-lg border border-[#272d3b] bg-[#0a0b0e] p-3 text-center">
+                <div className="col-start-2 rounded-lg border border-[#f59e0b]/50 bg-[#13161c] p-2">
+                  <div className="text-[9.5px] font-bold uppercase text-[#fbbf24]">PV Solar</div>
+                  <div className="font-mono text-xs font-bold text-[#f3f4f6]">{fmtOpt(remoteEpever.pvPower, 0, ' W')}</div>
+                  <div className="font-mono text-[9.5px] text-[#8a94a6]">
+                    {fmtOpt(remoteEpever.pvVoltage, 1, 'V')} · {fmtOpt(remoteEpever.pvCurrent, 1, 'A')}
+                  </div>
+                </div>
+
+                <div className="col-start-1 row-start-2 rounded-lg border border-[#38bdf8]/50 bg-[#13161c] p-2">
+                  <div className="text-[9.5px] font-bold uppercase text-[#38bdf8]">Utility / Grid</div>
+                  <div className="font-mono text-xs font-bold text-[#f3f4f6]">{fmtOpt(remoteEpever.gridPower, 0, ' W')}</div>
+                  <div className="font-mono text-[9.5px] text-[#8a94a6]">{fmtOpt(remoteEpever.gridVoltage, 1, 'V')}</div>
+                </div>
+
+                <div className="col-start-2 row-start-2 rounded-xl border border-[#f59e0b] bg-[#191d26] p-2.5">
+                  <div className="text-[9.5px] font-bold uppercase text-[#fbbf24]">Inverter</div>
+                  <div className="truncate text-[11px] font-bold text-[#f3f4f6]">{remoteEpever.chargingStage}</div>
+                  <div className="font-mono text-[9.5px] text-[#8a94a6]">{fmtOpt(remoteEpever.inverterTempC, 0, '°C', -60)}</div>
+                </div>
+
+                <div className="col-start-3 row-start-2 rounded-lg border border-[#fb923c]/50 bg-[#13161c] p-2">
+                  <div className="text-[9.5px] font-bold uppercase text-[#fb923c]">AC Load</div>
+                  <div className="font-mono text-xs font-bold text-[#f3f4f6]">{fmtOpt(remoteEpever.loadPower, 0, ' W')}</div>
+                  <div className="font-mono text-[9.5px] text-[#8a94a6]">
+                    {fmtOpt(remoteEpever.loadVoltage, 0, 'V')} · {fmtOpt(remoteEpever.loadCurrent, 1, 'A')}
+                  </div>
+                </div>
+
+                <div className="col-start-2 row-start-3 rounded-lg border border-[#22c55e]/50 bg-[#13161c] p-2">
+                  <div className="text-[9.5px] font-bold uppercase text-[#34d399]">
+                    Battery{epSoc !== null ? ` ${epSoc}%` : ''}
+                  </div>
+                  <div className="font-mono text-xs font-bold text-[#f3f4f6]">{fmtOpt(remoteEpever.batteryVoltage, 2, ' V')}</div>
+                  <div className="font-mono text-[9.5px] text-[#8a94a6]">
+                    {fmtOpt(remoteEpever.batteryCurrent, 1, 'A', -1000)} · {fmtOpt(remoteEpever.batteryTempC, 0, '°C', -60)}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <div className="grid gap-2.5 md:grid-cols-2">
+              <div className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3 text-xs">
+                <div className="mb-2 flex justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">PV Solar Details</span>
+                  <span className={`font-semibold ${epeverStatusClass(remoteEpever.pvStatus)}`}>{remoteEpever.pvStatus}</span>
+                </div>
+                <div className="space-y-1 font-mono text-[11px]">
+                  <div className="flex justify-between"><span className="text-[#8a94a6]">Power / V / A</span><span className="text-[#f3f4f6]">{fmtOpt(remoteEpever.pvPower, 0, 'W')} · {fmtOpt(remoteEpever.pvVoltage, 1, 'V')} · {fmtOpt(remoteEpever.pvCurrent, 2, 'A')}</span></div>
+                  <div className="flex justify-between"><span className="text-[#8a94a6]">Today / Total</span><span className="text-[#34d399]">{fmtOpt(remoteEpever.pvTodayKwh, 2, ' kWh')} / {fmtOpt(remoteEpever.pvTotalKwh, 1, ' kWh')}</span></div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3 text-xs">
+                <div className="mb-2 flex justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">Utility / Grid Details</span>
+                  <span className={`font-semibold ${epeverStatusClass(remoteEpever.gridStatus)}`}>{remoteEpever.gridStatus}</span>
+                </div>
+                <div className="space-y-1 font-mono text-[11px]">
+                  <div className="flex justify-between"><span className="text-[#8a94a6]">Power / V / A</span><span className="text-[#38bdf8]">{fmtOpt(remoteEpever.gridPower, 0, 'W')} · {fmtOpt(remoteEpever.gridVoltage, 1, 'V')} · {fmtOpt(remoteEpever.gridCurrent, 2, 'A')}</span></div>
+                  <div className="flex justify-between"><span className="text-[#8a94a6]">Total Energy</span><span className="text-[#38bdf8]">{fmtOpt(remoteEpever.gridTotalKwh, 1, ' kWh')}</span></div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3 text-xs">
+                <div className="mb-2 flex justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">AC Load Details</span>
+                  <span className={`font-semibold ${epeverStatusClass(remoteEpever.loadStatus)}`}>{remoteEpever.loadStatus}</span>
+                </div>
+                <div className="space-y-1 font-mono text-[11px]">
+                  <div className="flex justify-between"><span className="text-[#8a94a6]">Power / V / A</span><span className="text-[#fb923c]">{fmtOpt(remoteEpever.loadPower, 0, 'W')} · {fmtOpt(remoteEpever.loadVoltage, 1, 'V')} · {fmtOpt(remoteEpever.loadCurrent, 2, 'A')}</span></div>
+                  <div className="flex justify-between"><span className="text-[#8a94a6]">Today / Total</span><span className="text-[#fb923c]">{fmtOpt(remoteEpever.loadTodayKwh, 2, ' kWh')} / {fmtOpt(remoteEpever.loadTotalKwh, 1, ' kWh')}</span></div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3 text-xs">
+                <div className="mb-2 flex justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">Battery & Inverter Details</span>
+                  <span className="font-semibold text-[#fbbf24]">{remoteEpever.chargingStage}</span>
+                </div>
+                <div className="space-y-1 font-mono text-[11px]">
+                  <div className="flex justify-between"><span className="text-[#8a94a6]">SOC / V / A</span><span className="text-[#34d399]">{epSoc !== null ? `${epSoc}%` : '–'} · {fmtOpt(remoteEpever.batteryVoltage, 2, 'V')} · {fmtOpt(remoteEpever.batteryCurrent, 2, 'A', -1000)}</span></div>
+                  <div className="flex justify-between"><span className="text-[#8a94a6]">Power / Min-Max V</span><span className="text-[#f3f4f6]">{fmtOpt(remoteEpever.batteryPower, 1, 'W', -100000)} · {fmtOpt(remoteEpever.todayBatMinV, 2)}/{fmtOpt(remoteEpever.todayBatMaxV, 2, 'V')}</span></div>
+                  <div className="flex justify-between"><span className="text-[#8a94a6]">Bat / Inv Temp</span><span className="text-[#f3f4f6]">{fmtOpt(remoteEpever.batteryTempC, 1, '°C', -60)} / {fmtOpt(remoteEpever.inverterTempC, 1, '°C', -60)}</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

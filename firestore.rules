@@ -136,6 +136,66 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isValidEpeverStream(data) {
+      let keys = [
+        'streamId', 'seq', 'profile', 'chargingStage',
+        'pvVoltage', 'pvCurrent', 'pvPower', 'pvTodayKwh', 'pvTotalKwh', 'pvStatus',
+        'gridVoltage', 'gridCurrent', 'gridPower', 'gridTotalKwh', 'gridStatus',
+        'loadVoltage', 'loadCurrent', 'loadPower', 'loadTodayKwh', 'loadTotalKwh', 'loadStatus',
+        'batteryVoltage', 'batteryCurrent', 'batteryPower', 'batterySocPct',
+        'batteryTempC', 'inverterTempC', 'todayBatMinV', 'todayBatMaxV',
+        'updatedAtMs', 'hostPlatform'
+      ];
+      return data.keys().hasAll(keys)
+        && data.keys().hasOnly(keys)
+        && isValidStreamId(data.streamId)
+        && isNumInRange(data.seq, 0, 1000000000000)
+        && isBoundedStr(data.profile, 32)
+        && isBoundedStr(data.chargingStage, 24)
+        && isNumInRange(data.pvVoltage, -1, 1500)
+        && isNumInRange(data.pvCurrent, -1, 500)
+        && isNumInRange(data.pvPower, -1, 200000)
+        && isNumInRange(data.pvTodayKwh, -1, 100000)
+        && isNumInRange(data.pvTotalKwh, -1, 10000000)
+        && isBoundedStr(data.pvStatus, 24)
+        && isNumInRange(data.gridVoltage, -1, 600)
+        && isNumInRange(data.gridCurrent, -1, 500)
+        && isNumInRange(data.gridPower, -1, 200000)
+        && isNumInRange(data.gridTotalKwh, -1, 10000000)
+        && isBoundedStr(data.gridStatus, 24)
+        && isNumInRange(data.loadVoltage, -1, 600)
+        && isNumInRange(data.loadCurrent, -1, 500)
+        && isNumInRange(data.loadPower, -1, 200000)
+        && isNumInRange(data.loadTodayKwh, -1, 100000)
+        && isNumInRange(data.loadTotalKwh, -1, 10000000)
+        && isBoundedStr(data.loadStatus, 24)
+        && isNumInRange(data.batteryVoltage, -1, 250)
+        && isNumInRange(data.batteryCurrent, -1000, 1000)
+        && isNumInRange(data.batteryPower, -100000, 100000)
+        && isNumInRange(data.batterySocPct, -1, 100)
+        && isNumInRange(data.batteryTempC, -60, 200)
+        && isNumInRange(data.inverterTempC, -60, 200)
+        && isNumInRange(data.todayBatMinV, -1, 250)
+        && isNumInRange(data.todayBatMaxV, -1, 250)
+        && isNumInRange(data.updatedAtMs, 0, 9999999999999)
+        && data.hostPlatform in ['android', 'web'];
+    }
+
+    // Live non-PII EPEVER inverter telemetry stream addressed by an unguessable 16-64 char ID.
+    match /epever_streams/{streamId} {
+      allow list: if false;
+      allow get: if isValidStreamId(streamId);
+      allow create: if isValidStreamId(streamId)
+        && isValidEpeverStream(incoming())
+        && incoming().streamId == streamId
+        && incoming().seq >= 1;
+      allow update: if isValidStreamId(streamId)
+        && isValidEpeverStream(incoming())
+        && incoming().streamId == existing().streamId
+        && incoming().seq >= existing().seq;
+      allow delete: if false;
+    }
+
     // Private per-user bookmarks linking a Google account to saved stream IDs.
     match /users/{userId}/monitors/{streamId} {
       allow get: if isOwner(userId) && isVerified() && isValidStreamId(streamId);

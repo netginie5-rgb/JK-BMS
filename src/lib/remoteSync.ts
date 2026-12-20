@@ -259,6 +259,73 @@ export function subscribeUserMonitors(
   );
 }
 
+export interface RemoteEpeverStream {
+  streamId: string;
+  seq: number;
+  profile: string;
+  chargingStage: string;
+  pvVoltage: number;
+  pvCurrent: number;
+  pvPower: number;
+  pvTodayKwh: number;
+  pvTotalKwh: number;
+  pvStatus: string;
+  gridVoltage: number;
+  gridCurrent: number;
+  gridPower: number;
+  gridTotalKwh: number;
+  gridStatus: string;
+  loadVoltage: number;
+  loadCurrent: number;
+  loadPower: number;
+  loadTodayKwh: number;
+  loadTotalKwh: number;
+  loadStatus: string;
+  batteryVoltage: number;
+  batteryCurrent: number;
+  batteryPower: number;
+  batterySocPct: number;
+  batteryTempC: number;
+  inverterTempC: number;
+  todayBatMinV: number;
+  todayBatMaxV: number;
+  updatedAtMs: number;
+  hostPlatform: 'android' | 'web';
+}
+
+export function optNum(v: number | null | undefined, sentinel = -1): number {
+  if (v === null || v === undefined || !Number.isFinite(v) || v <= sentinel + 0.5) {
+    return NaN;
+  }
+  return v;
+}
+
+export function subscribeEpeverStream(
+  streamId: string,
+  onData: (stream: RemoteEpeverStream | null) => void,
+  onError: (err: Error) => void,
+): Unsubscribe {
+  const cleanId = streamId.trim();
+  const path = `epever_streams/${cleanId}`;
+  return onSnapshot(
+    doc(db, 'epever_streams', cleanId),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+      } else {
+        onData(snap.data() as RemoteEpeverStream);
+      }
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    },
+  );
+}
+
 export function buildWatchUrl(streamId: string): string {
   const base = window.location.origin + window.location.pathname;
   return `${base}?watch=${encodeURIComponent(streamId.trim())}`;

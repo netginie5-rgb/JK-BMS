@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,11 +64,14 @@ fun EpeverTab(
     onSelectSlave: (Int) -> Unit,
 ) {
     val isConnected = state.connState == "Connected"
+    val isRemote = state.connState == "Remote" || state.connState == "Remote (Stale)"
     val isBusy = state.connState in listOf("Connecting", "Retrying", "Scanning") ||
         state.isScanningWifi ||
         state.isScanning
 
     val statusLabel = when {
+        state.connState == "Remote" -> "REMOTE LIVE"
+        state.connState == "Remote (Stale)" -> "REMOTE PAUSED"
         isConnected && state.lastRxAgeSec > 12L -> "WAITING"
         isConnected -> "CONNECTED"
         state.isScanningWifi || state.isScanning || state.connState == "Scanning" -> "SEARCHING…"
@@ -75,6 +79,8 @@ fun EpeverTab(
         else -> "OFFLINE"
     }
     val stColor = when {
+        state.connState == "Remote" -> InfoBlue
+        state.connState == "Remote (Stale)" -> WarnAmber
         isConnected && state.lastRxAgeSec > 12L -> WarnAmber
         isConnected -> GoodGreen
         isBusy -> WarnAmber
@@ -115,7 +121,7 @@ fun EpeverTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                if (r != null && isConnected) "$statusLabel · ${r.profile}" else statusLabel,
+                                if (r != null && (isConnected || isRemote)) "$statusLabel · ${r.profile}" else statusLabel,
                                 color = stColor,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -157,7 +163,7 @@ fun EpeverTab(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     cleanStatusMessage(state.statusNote),
-                    color = if (isConnected) InkSoft else stColor,
+                    color = if (isConnected || state.connState == "Remote") InkSoft else stColor,
                     fontSize = 10.5.sp,
                     lineHeight = 14.sp,
                     modifier = Modifier
@@ -423,9 +429,9 @@ fun EpeverTab(
                 )
                 DensePairRow(
                     "Model Family", r?.profile ?: "Waiting",
-                    "Mode", if (wifiActive) "WiFi" else "Bluetooth",
+                    "Mode", if (isRemote) "Remote" else if (wifiActive) "WiFi" else "Bluetooth",
                     c1 = InkSoft,
-                    c2 = InkSoft,
+                    c2 = if (isRemote) InfoBlue else InkSoft,
                 )
             }
         }
@@ -485,108 +491,106 @@ private fun SolarGuardianFlowDiagram(reading: EpeverReading?) {
         label = "flow_phase",
     )
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(276.dp)
             .background(SubPanelBg, RoundedCornerShape(8.dp))
-            .border(0.8.dp, BorderCol, RoundedCornerShape(8.dp)),
+            .border(0.8.dp, BorderCol, RoundedCornerShape(8.dp))
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val topBoxBottom = 64.dp.toPx()
-            val hubTop = cy - 30.dp.toPx()
-            val hubBottom = cy + 30.dp.toPx()
-            val botBoxTop = size.height - 64.dp.toPx()
-            val leftBoxRight = 98.dp.toPx()
-            val hubLeft = cx - 47.dp.toPx()
-            val hubRight = cx + 47.dp.toPx()
-            val rightBoxLeft = size.width - 98.dp.toPx()
-
-            fun drawWire(from: Offset, to: Offset, active: Boolean, col: Color) {
-                drawLine(
-                    color = if (active) col.copy(alpha = 0.55f) else BorderCol,
-                    start = from,
-                    end = to,
-                    strokeWidth = if (active) 2.5.dp.toPx() else 1.5.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-                if (active) {
-                    val dot = Offset(
-                        x = from.x + (to.x - from.x) * phase,
-                        y = from.y + (to.y - from.y) * phase,
-                    )
-                    drawCircle(color = col, radius = 4.dp.toPx(), center = dot)
-                }
-            }
-
-            // PV -> Inverter
-            drawWire(Offset(cx, topBoxBottom), Offset(cx, hubTop), pvFlowing, AccentAmber)
-            // Grid -> Inverter
-            drawWire(Offset(leftBoxRight, cy), Offset(hubLeft, cy), gridFlowing, InfoBlue)
-            // Inverter -> Load
-            drawWire(Offset(hubRight, cy), Offset(rightBoxLeft, cy), loadFlowing, WarnAmber)
-            // Inverter <-> Battery (direction follows charge/discharge)
-            if (batDischarging) {
-                drawWire(Offset(cx, botBoxTop), Offset(cx, hubBottom), true, WarnAmber)
-            } else {
-                drawWire(Offset(cx, hubBottom), Offset(cx, botBoxTop), batCharging, GoodGreen)
-            }
-        }
-
         // Top: PV Solar
         FlowNodeBox(
             label = "PV SOLAR",
             mainValue = EpeverProtocol.fmtOpt(reading?.pvPower, 0, " W"),
             subValue = "${EpeverProtocol.fmtOpt(reading?.pvVoltage, 1, "V")} · ${EpeverProtocol.fmtOpt(reading?.pvCurrent, 1, "A")}",
             accent = AccentAmber,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp),
+            modifier = Modifier.widthIn(min = 124.dp, max = 180.dp),
         )
 
-        // Left: Utility / Grid
-        FlowNodeBox(
-            label = "UTILITY / GRID",
-            mainValue = EpeverProtocol.fmtOpt(reading?.gridPower, 0, " W"),
-            subValue = EpeverProtocol.fmtOpt(reading?.gridVoltage, 1, "V"),
-            accent = InfoBlue,
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 8.dp),
+        VerticalFlowConnector(
+            active = pvFlowing,
+            color = AccentAmber,
+            phase = phase,
+            reverse = false,
         )
 
-        // Center: Inverter Hub
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .width(94.dp)
-                .background(PanelBg, RoundedCornerShape(10.dp))
-                .border(1.3.dp, if (reading != null) AccentAmber else BorderCol, RoundedCornerShape(10.dp))
-                .padding(vertical = 8.dp, horizontal = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        // Middle row: Utility / Grid  <--  Inverter  -->  AC Load
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("INVERTER", color = AccentAmber, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
-            Text(
-                reading?.profile?.take(10) ?: "EPEVER",
-                color = InkMain,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                textAlign = TextAlign.Center,
+            FlowNodeBox(
+                label = "UTILITY / GRID",
+                mainValue = EpeverProtocol.fmtOpt(reading?.gridPower, 0, " W"),
+                subValue = EpeverProtocol.fmtOpt(reading?.gridVoltage, 1, "V"),
+                accent = InfoBlue,
+                modifier = Modifier.weight(1f),
             )
-            Text(
-                EpeverProtocol.fmtOpt(reading?.inverterTempC, 0, "°C"),
-                color = InkMuted,
-                fontSize = 9.sp,
-                fontFamily = FontFamily.Monospace,
+
+            HorizontalFlowConnector(
+                active = gridFlowing,
+                color = InfoBlue,
+                phase = phase,
+                modifier = Modifier.width(18.dp).height(16.dp),
+            )
+
+            Column(
+                modifier = Modifier
+                    .weight(1.05f)
+                    .background(PanelBg, RoundedCornerShape(10.dp))
+                    .border(1.3.dp, if (reading != null) AccentAmber else BorderCol, RoundedCornerShape(10.dp))
+                    .padding(vertical = 8.dp, horizontal = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    "INVERTER",
+                    color = AccentAmber,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.4.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    reading?.profile?.take(10) ?: "EPEVER",
+                    color = InkMain,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    EpeverProtocol.fmtOpt(reading?.inverterTempC, 0, "°C"),
+                    color = InkMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                )
+            }
+
+            HorizontalFlowConnector(
+                active = loadFlowing,
+                color = WarnAmber,
+                phase = phase,
+                modifier = Modifier.width(18.dp).height(16.dp),
+            )
+
+            FlowNodeBox(
+                label = "AC LOAD",
+                mainValue = EpeverProtocol.fmtOpt(reading?.loadPower, 0, " W"),
+                subValue = "${EpeverProtocol.fmtOpt(reading?.loadVoltage, 0, "V")} · ${EpeverProtocol.fmtOpt(reading?.loadCurrent, 1, "A")}",
+                accent = WarnAmber,
+                modifier = Modifier.weight(1f),
             )
         }
 
-        // Right: AC Load
-        FlowNodeBox(
-            label = "AC LOAD",
-            mainValue = EpeverProtocol.fmtOpt(reading?.loadPower, 0, " W"),
-            subValue = "${EpeverProtocol.fmtOpt(reading?.loadVoltage, 0, "V")} · ${EpeverProtocol.fmtOpt(reading?.loadCurrent, 1, "A")}",
-            accent = WarnAmber,
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
+        VerticalFlowConnector(
+            active = batCharging || batDischarging,
+            color = if (batDischarging) WarnAmber else GoodGreen,
+            phase = phase,
+            reverse = batDischarging,
         )
 
         // Bottom: Battery
@@ -595,8 +599,58 @@ private fun SolarGuardianFlowDiagram(reading: EpeverReading?) {
             mainValue = EpeverProtocol.fmtOpt(reading?.batteryVoltage, 2, " V"),
             subValue = "${EpeverProtocol.fmtOpt(reading?.batteryCurrent, 1, "A")} · ${EpeverProtocol.fmtOpt(reading?.batteryTempC, 0, "°C")}",
             accent = GoodGreen,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+            modifier = Modifier.widthIn(min = 124.dp, max = 180.dp),
         )
+    }
+}
+
+@Composable
+private fun VerticalFlowConnector(
+    active: Boolean,
+    color: Color,
+    phase: Float,
+    reverse: Boolean,
+) {
+    Canvas(modifier = Modifier.width(16.dp).height(24.dp)) {
+        val cx = size.width / 2f
+        val startY = 2.dp.toPx()
+        val endY = size.height - 2.dp.toPx()
+        drawLine(
+            color = if (active) color.copy(alpha = 0.55f) else BorderCol,
+            start = Offset(cx, startY),
+            end = Offset(cx, endY),
+            strokeWidth = if (active) 2.4.dp.toPx() else 1.5.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        if (active) {
+            val y = if (reverse) endY - (endY - startY) * phase else startY + (endY - startY) * phase
+            drawCircle(color = color, radius = 3.8.dp.toPx(), center = Offset(cx, y))
+        }
+    }
+}
+
+@Composable
+private fun HorizontalFlowConnector(
+    active: Boolean,
+    color: Color,
+    phase: Float,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val cy = size.height / 2f
+        val startX = 1.dp.toPx()
+        val endX = size.width - 1.dp.toPx()
+        drawLine(
+            color = if (active) color.copy(alpha = 0.55f) else BorderCol,
+            start = Offset(startX, cy),
+            end = Offset(endX, cy),
+            strokeWidth = if (active) 2.4.dp.toPx() else 1.5.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        if (active) {
+            val x = startX + (endX - startX) * phase
+            drawCircle(color = color, radius = 3.6.dp.toPx(), center = Offset(x, cy))
+        }
     }
 }
 
@@ -610,22 +664,36 @@ private fun FlowNodeBox(
 ) {
     Column(
         modifier = modifier
-            .width(92.dp)
             .background(PanelBg, RoundedCornerShape(8.dp))
             .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 5.dp, vertical = 5.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(label, color = accent, fontSize = 7.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(
+            label,
+            color = accent,
+            fontSize = 7.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Text(
             mainValue,
             color = InkMain,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        Text(subValue, color = InkMuted, fontSize = 8.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+        Text(
+            subValue,
+            color = InkMuted,
+            fontSize = 8.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

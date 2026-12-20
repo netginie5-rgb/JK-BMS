@@ -286,4 +286,154 @@ object CloudSync {
             }
         }
     }
+
+    private fun epeverDocUrl(streamId: String): String =
+        "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$DATABASE_ID/documents/epever_streams/${streamId.trim()}?key=$API_KEY"
+
+    private fun optDblField(v: Double?, lo: Double, hi: Double, sentinel: Double = -1.0): JSONObject =
+        if (v == null || !v.isFinite()) dblField(sentinel, sentinel, hi) else dblField(v, lo, hi)
+
+    private fun readOptDbl(fields: JSONObject, key: String): Double? {
+        val v = readNum(fields, key, -1.0)
+        return if (v < -0.5) null else v
+    }
+
+    fun publishEpeverSnapshotAsync(
+        streamId: String,
+        seq: Long,
+        r: EpeverReading,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        if (!isValidStreamId(streamId)) {
+            onDone(false, "Invalid stream ID")
+            return
+        }
+        thread(name = "epever-cloud-push") {
+            var conn: HttpURLConnection? = null
+            try {
+                val fields = JSONObject().apply {
+                    put("streamId", strField(streamId.trim(), 64))
+                    put("seq", intField(seq, 1L, 1_000_000_000_000L))
+                    put("profile", strField(r.profile.ifBlank { "EPEVER" }, 32))
+                    put("chargingStage", strField(r.chargingStage.ifBlank { "Standby" }, 24))
+                    put("pvVoltage", optDblField(r.pvVoltage, 0.0, 1500.0))
+                    put("pvCurrent", optDblField(r.pvCurrent, 0.0, 500.0))
+                    put("pvPower", optDblField(r.pvPower, 0.0, 200000.0))
+                    put("pvTodayKwh", optDblField(r.pvTodayKwh, 0.0, 100000.0))
+                    put("pvTotalKwh", optDblField(r.pvTotalKwh, 0.0, 10000000.0))
+                    put("pvStatus", strField(r.pvStatus.ifBlank { "Standby" }, 24))
+                    put("gridVoltage", optDblField(r.gridVoltage, 0.0, 600.0))
+                    put("gridCurrent", optDblField(r.gridCurrent, 0.0, 500.0))
+                    put("gridPower", optDblField(r.gridPower, 0.0, 200000.0))
+                    put("gridTotalKwh", optDblField(r.gridTotalKwh, 0.0, 10000000.0))
+                    put("gridStatus", strField(r.gridStatus.ifBlank { "Standby" }, 24))
+                    put("loadVoltage", optDblField(r.loadVoltage, 0.0, 600.0))
+                    put("loadCurrent", optDblField(r.loadCurrent, 0.0, 500.0))
+                    put("loadPower", optDblField(r.loadPower, 0.0, 200000.0))
+                    put("loadTodayKwh", optDblField(r.loadTodayKwh, 0.0, 100000.0))
+                    put("loadTotalKwh", optDblField(r.loadTotalKwh, 0.0, 10000000.0))
+                    put("loadStatus", strField(r.loadStatus.ifBlank { "Standby" }, 24))
+                    put("batteryVoltage", optDblField(r.batteryVoltage, 0.0, 250.0))
+                    put("batteryCurrent", optDblField(r.batteryCurrent, -999.0, 1000.0, sentinel = -1000.0))
+                    put("batteryPower", optDblField(r.batteryPower, -99999.0, 100000.0, sentinel = -100000.0))
+                    put("batterySocPct", intField((r.batterySocPct ?: -1).toLong(), -1L, 100L))
+                    put("batteryTempC", optDblField(r.batteryTempC, -59.0, 200.0, sentinel = -60.0))
+                    put("inverterTempC", optDblField(r.inverterTempC, -59.0, 200.0, sentinel = -60.0))
+                    put("todayBatMinV", optDblField(r.todayBatMinV, 0.0, 250.0))
+                    put("todayBatMaxV", optDblField(r.todayBatMaxV, 0.0, 250.0))
+                    put("updatedAtMs", intField(System.currentTimeMillis(), 0L, 9_999_999_999_999L))
+                    put("hostPlatform", strField("android", 12))
+                }
+                val body = JSONObject().put("fields", fields).toString()
+                conn = (URL(epeverDocUrl(streamId)).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "PATCH"
+                    connectTimeout = 7_000
+                    readTimeout = 7_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                }
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                onDone(code in 200..299, if (code in 200..299) "Live" else "HTTP $code")
+            } catch (e: Throwable) {
+                onDone(false, e.message?.take(60) ?: "Network error")
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    fun fetchEpeverSnapshotAsync(
+        streamId: String,
+        onDone: (EpeverReading?, Long, String) -> Unit,
+    ) {
+        if (!isValidStreamId(streamId)) {
+            onDone(null, 0L, "Invalid pairing code")
+            return
+        }
+        thread(name = "epever-cloud-pull") {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(epeverDocUrl(streamId)).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 7_000
+                    readTimeout = 7_000
+                }
+                val code = conn.responseCode
+                if (code == 404) {
+                    onDone(null, 0L, "Waiting for host inverter data…")
+                    return@thread
+                }
+                if (code !in 200..299) {
+                    onDone(null, 0L, "HTTP $code")
+                    return@thread
+                }
+                val text = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                val fields = JSONObject(text).optJSONObject("fields") ?: run {
+                    onDone(null, 0L, "No remote inverter data yet.")
+                    return@thread
+                }
+                val updatedAtMs = readNum(fields, "updatedAtMs", 0.0).toLong()
+                val socRaw = readNum(fields, "batterySocPct", -1.0).toInt()
+                val batCurRaw = readNum(fields, "batteryCurrent", -1001.0)
+                val batPwrRaw = readNum(fields, "batteryPower", -100001.0)
+                val reading = EpeverReading(
+                    timestampMs = if (updatedAtMs > 0L) updatedAtMs else System.currentTimeMillis(),
+                    pvVoltage = readOptDbl(fields, "pvVoltage"),
+                    pvCurrent = readOptDbl(fields, "pvCurrent"),
+                    pvPower = readOptDbl(fields, "pvPower"),
+                    pvTodayKwh = readOptDbl(fields, "pvTodayKwh"),
+                    pvTotalKwh = readOptDbl(fields, "pvTotalKwh"),
+                    pvStatus = readStr(fields, "pvStatus", "Standby"),
+                    gridVoltage = readOptDbl(fields, "gridVoltage"),
+                    gridCurrent = readOptDbl(fields, "gridCurrent"),
+                    gridPower = readOptDbl(fields, "gridPower"),
+                    gridTotalKwh = readOptDbl(fields, "gridTotalKwh"),
+                    gridStatus = readStr(fields, "gridStatus", "Standby"),
+                    loadVoltage = readOptDbl(fields, "loadVoltage"),
+                    loadCurrent = readOptDbl(fields, "loadCurrent"),
+                    loadPower = readOptDbl(fields, "loadPower"),
+                    loadTodayKwh = readOptDbl(fields, "loadTodayKwh"),
+                    loadTotalKwh = readOptDbl(fields, "loadTotalKwh"),
+                    loadStatus = readStr(fields, "loadStatus", "Standby"),
+                    batteryVoltage = readOptDbl(fields, "batteryVoltage"),
+                    batteryCurrent = if (batCurRaw < -999.0) null else batCurRaw,
+                    batteryPower = if (batPwrRaw < -99999.0) null else batPwrRaw,
+                    batterySocPct = if (socRaw in 0..100) socRaw else null,
+                    batteryTempC = readNum(fields, "batteryTempC", -61.0).let { if (it < -59.5) null else it },
+                    inverterTempC = readNum(fields, "inverterTempC", -61.0).let { if (it < -59.5) null else it },
+                    todayBatMinV = readOptDbl(fields, "todayBatMinV"),
+                    todayBatMaxV = readOptDbl(fields, "todayBatMaxV"),
+                    chargingStage = readStr(fields, "chargingStage", "Standby"),
+                    profile = readStr(fields, "profile", "EPEVER"),
+                    transport = "Remote",
+                )
+                onDone(reading, updatedAtMs, "Remote Live")
+            } catch (e: Throwable) {
+                onDone(null, 0L, e.message?.take(60) ?: "Network error")
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
 }

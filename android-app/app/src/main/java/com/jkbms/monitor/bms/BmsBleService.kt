@@ -110,8 +110,12 @@ class BmsBleService : Service() {
     private var remoteHostSeq = 0L
     private var lastRemotePushMs = 0L
     private var lastRemotePullMs = 0L
+    private var lastEpeverPushMs = 0L
+    private var lastEpeverPullMs = 0L
     @Volatile
     private var remotePullInFlight = false
+    @Volatile
+    private var epeverPullInFlight = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -222,6 +226,39 @@ class BmsBleService : Service() {
                         _state.update { cur ->
                             if (cur.remoteMode != "viewer") cur
                             else cur.copy(remoteStatus = msg)
+                        }
+                    }
+                }
+            }
+
+            // Remote Host mode: also publish live EPEVER inverter snapshot every 5s
+            if (s.remoteMode == "host" && CloudSync.isValidStreamId(s.remoteHostId) &&
+                now - lastEpeverPushMs >= 5_000L
+            ) {
+                val epState = epever.state.value
+                val epReading = epState.reading
+                if (epState.connState == "Connected" && epReading != null) {
+                    lastEpeverPushMs = now
+                    CloudSync.publishEpeverSnapshotAsync(
+                        streamId = s.remoteHostId,
+                        seq = now,
+                        r = epReading,
+                    ) { _, _ -> }
+                }
+            }
+
+            // Remote Viewer mode: also pull remote EPEVER inverter snapshot every 5s
+            if (s.remoteMode == "viewer" && CloudSync.isValidStreamId(s.remoteWatchId) &&
+                !epeverPullInFlight && now - lastEpeverPullMs >= 5_000L
+            ) {
+                val epConn = epever.state.value.connState
+                if (epConn != "Connected" && epConn != "Connecting" && epConn != "Scanning") {
+                    lastEpeverPullMs = now
+                    epeverPullInFlight = true
+                    CloudSync.fetchEpeverSnapshotAsync(s.remoteWatchId) { epReading, updatedAtMs, _ ->
+                        epeverPullInFlight = false
+                        if (epReading != null) {
+                            epever.applyRemoteReading(epReading, updatedAtMs)
                         }
                     }
                 }
