@@ -413,24 +413,28 @@ export function useBmsEngine() {
       let irAdded = false;
 
       if (prev) {
-        const dt = Math.min((r.t - prev.t) / 3600000, 0.005);
-        if (r.i > 0) {
-          const ah = r.i * dt;
-          d.ai += ah;
-          d.wi += ah * r.pv;
-          setSessionAhIn((v) => v + ah);
-        } else {
-          const ah = -r.i * dt;
-          d.ao += ah;
-          d.wo += ah * r.pv;
-          setSessionAhOut((v) => v + ah);
-        }
-        if (fullCycleRef.current) {
-          fullCycleRef.current.drawn -= r.i * dt;
-          fullCycleRef.current.n++;
-          fullCycleRef.current.T += r.t1;
-          fullCycleRef.current.I += r.i;
-          setFullCycleDrawn(fullCycleRef.current.drawn);
+        const dt = Math.max(0, Math.min((r.t - prev.t) / 3600000, 0.005));
+        const avgI = (prev.i + r.i) / 2;
+        const avgV = (prev.pv + r.pv) / 2;
+        if (dt > 0) {
+          if (avgI > 0) {
+            const ah = avgI * dt;
+            d.ai += ah;
+            d.wi += ah * avgV;
+            setSessionAhIn((v) => v + ah);
+          } else if (avgI < 0) {
+            const ah = -avgI * dt;
+            d.ao += ah;
+            d.wo += ah * avgV;
+            setSessionAhOut((v) => v + ah);
+          }
+          if (fullCycleRef.current) {
+            fullCycleRef.current.drawn -= avgI * dt;
+            fullCycleRef.current.n++;
+            fullCycleRef.current.T += r.t1;
+            fullCycleRef.current.I += avgI;
+            setFullCycleDrawn(fullCycleRef.current.drawn);
+          }
         }
 
         if (prev2) {
@@ -514,6 +518,7 @@ export function useBmsEngine() {
         r.i < -1 &&
         r.lo <= S.uvp + 0.03 &&
         fullCycleRef.current.drawn > S.cap * 0.65 &&
+        fullCycleRef.current.drawn <= S.cap * 1.12 &&
         fullCycleRef.current.n > 0
       ) {
         const fc = fullCycleRef.current;

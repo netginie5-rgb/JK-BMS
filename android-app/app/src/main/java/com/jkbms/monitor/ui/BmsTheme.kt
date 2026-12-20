@@ -26,6 +26,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,13 +46,20 @@ val TrackBg = Color(0xFF252B37)
 val BorderCol = Color(0xFF272D3B)
 val InkMain = Color(0xFFF3F4F6)
 val InkSoft = Color(0xFFCBD5E1)
-val InkMuted = Color(0xFF8A94A6)
+val InkMuted = Color(0xFF94A3B8)
 val AccentAmber = Color(0xFFF59E0B)
 val AccentTeal = AccentAmber // Alias kept for shared screen compatibility
 val GoodGreen = Color(0xFF22C55E)
 val WarnAmber = Color(0xFFFB923C)
 val BadRed = Color(0xFFEF4444)
 val InfoBlue = Color(0xFF38BDF8)
+
+fun tightStyle(fontSizeSp: Float, lineMult: Float = 1.12f, letterSp: Float = 0f): TextStyle = TextStyle(
+    fontSize = fontSizeSp.sp,
+    lineHeight = (fontSizeSp * lineMult).sp,
+    letterSpacing = letterSp.sp,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
 
 fun sevColor(sev: Severity): Color = when (sev) {
     Severity.CRITICAL -> BadRed
@@ -76,7 +85,7 @@ fun PanelCard(
             .fillMaxWidth()
             .background(bgColor, RoundedCornerShape(9.dp))
             .border(1.dp, borderColor, RoundedCornerShape(9.dp))
-            .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 7.dp else 10.dp),
+            .padding(horizontal = if (compact) 8.dp else 11.dp, vertical = if (compact) 6.dp else 9.dp),
         content = content,
     )
 }
@@ -84,16 +93,15 @@ fun PanelCard(
 @Composable
 fun SectionHeader(title: String, meta: String = "") {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             title.uppercase(),
             color = AccentAmber,
-            fontSize = 10.sp,
+            style = tightStyle(11.5f, 1.1f, 0.2f),
             fontWeight = FontWeight.Bold,
-            letterSpacing = 0.6.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -102,7 +110,7 @@ fun SectionHeader(title: String, meta: String = "") {
             Text(
                 meta,
                 color = InkMuted,
-                fontSize = 10.sp,
+                style = tightStyle(11f, 1.1f, 0f),
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -116,14 +124,14 @@ fun KvRow(label: String, value: String, valueColor: Color = InkMain) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.5.dp),
+            .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             label,
             color = InkMuted,
-            fontSize = 10.5.sp,
+            style = tightStyle(12f, 1.12f, 0f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(end = 6.dp),
@@ -132,7 +140,7 @@ fun KvRow(label: String, value: String, valueColor: Color = InkMain) {
             value,
             color = valueColor,
             fontFamily = FontFamily.Monospace,
-            fontSize = 10.5.sp,
+            style = tightStyle(12f, 1.12f, 0f),
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -156,17 +164,18 @@ fun DensePairRow(
     c2: Color = InkMain,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 1.5.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(l1, color = InkMuted, fontSize = 10.sp, maxLines = 1)
-            Text(v1, color = c1, fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(l1, color = InkMuted, style = tightStyle(11.5f, 1.1f, 0f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(v1, color = c1, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.1f, 0f), fontWeight = FontWeight.Medium, maxLines = 1)
         }
         Box(modifier = Modifier.size(width = 0.5.dp, height = 13.dp).background(BorderCol))
-        Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(l2, color = InkMuted, fontSize = 10.sp, maxLines = 1)
-            Text(v2, color = c2, fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(l2, color = InkMuted, style = tightStyle(11.5f, 1.1f, 0f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(v2, color = c2, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.1f, 0f), fontWeight = FontWeight.Medium, maxLines = 1)
         }
     }
 }
@@ -183,30 +192,31 @@ fun MicroTile(
         modifier = modifier
             .background(SubPanelBg, RoundedCornerShape(7.dp))
             .border(0.8.dp, BorderCol, RoundedCornerShape(7.dp))
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
-        Text(label, color = InkMuted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = InkMuted, style = tightStyle(10f, 1.08f, 0f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             value,
             color = valueColor,
             fontFamily = FontFamily.Monospace,
-            fontSize = 12.5.sp,
+            style = tightStyle(13.5f, 1.08f, -0.2f),
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (sub.isNotBlank()) {
-            Text(sub, color = InkMuted.copy(alpha = 0.85f), fontSize = 8.5.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, color = InkMuted.copy(alpha = 0.9f), style = tightStyle(9.5f, 1.05f, 0f), fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
 fun LoadBar(label: String, valueText: String, pct: Double, color: Color) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, color = InkMuted, fontSize = 10.sp)
-            Text(valueText, color = color, fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 1.5.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = InkMuted, style = tightStyle(11f, 1.1f, 0f), maxLines = 1)
+            Text(valueText, color = color, fontFamily = FontFamily.Monospace, style = tightStyle(11f, 1.1f, 0f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(2.dp))
         Box(Modifier.fillMaxWidth().height(4.dp).background(TrackBg, RoundedCornerShape(2.dp))) {
@@ -247,9 +257,9 @@ fun SmallChipButton(
             .background(bg, RoundedCornerShape(6.dp))
             .border(0.9.dp, border, RoundedCornerShape(6.dp))
             .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 4.5.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        Text(text, color = fg, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(text, color = fg, style = tightStyle(11.5f, 1.05f, 0f), fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -261,9 +271,9 @@ fun SocRingGauge(
     ringColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier = modifier.size(78.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.size(92.dp), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 7.dp.toPx()
+            val strokePx = 7.5.dp.toPx()
             val inset = strokePx / 2f
             val arcSize = Size(size.width - strokePx, size.height - strokePx)
             drawArc(
@@ -286,19 +296,19 @@ fun SocRingGauge(
                 style = Stroke(width = strokePx, cap = StrokeCap.Round),
             )
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 "$socPct%",
                 color = InkMain,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 18.sp,
+                style = tightStyle(21f, 1.0f, -0.3f),
                 fontWeight = FontWeight.Bold,
             )
             Text(
                 "${remAh.toInt()}/${nomAh.toInt()}Ah",
                 color = InkMuted,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 8.sp,
+                style = tightStyle(9.5f, 1.05f, -0.1f),
                 maxLines = 1,
             )
         }

@@ -435,14 +435,30 @@ export function evaluateProtectionWarnings(
   return { warnings, severity };
 }
 
-export function computeEtaText(r: BmsReading, cap: number): string {
+export function nominalPackVoltage(cellCount: number, ovp: number): number {
+  return Math.max(1, cellCount) * (ovp >= 3.8 ? 3.7 : 3.2);
+}
+
+function formatEtaDuration(hours: number): string {
+  const totalMin = Math.round(Math.max(0, hours) * 60);
+  if (totalMin < 1) return '<1m';
+  if (totalMin < 60) return `${totalMin}m`;
+  if (totalMin < 1440) return `${Math.floor(totalMin / 60)}h ${totalMin % 60}m`;
+  return `${Math.floor(totalMin / 1440)}d ${Math.floor((totalMin % 1440) / 60)}h`;
+}
+
+export function computeEtaText(r: BmsReading, cap: number, reservePct = 5): string {
+  const { remAh, capAh } = resolveRingAh(r, cap);
+  const safeReserve = Math.max(0, Math.min(20, reservePct));
   if (r.i < -0.5) {
-    const h = Math.max(0, r.rem - cap * 0.05) / -r.i;
-    return `${Math.floor(h)}h ${Math.round((h % 1) * 60)}m to 5%`;
+    const usable = remAh - capAh * (safeReserve / 100);
+    if (usable <= 0.1) return `Low (≤${safeReserve}%)`;
+    return `${formatEtaDuration(usable / -r.i)} to ${safeReserve}%`;
   }
   if (r.i > 0.5) {
-    const h = Math.max(0, cap - r.rem) / r.i;
-    return `${Math.floor(h)}h ${Math.round((h % 1) * 60)}m to 100%`;
+    const need = capAh - remAh;
+    if (need <= 0.1 || r.soc >= 100) return 'Full';
+    return `${formatEtaDuration(need / r.i)} to 100%`;
   }
   return 'Standby';
 }
@@ -457,8 +473,9 @@ export function computeUsage24h(
     const recent = tcapHist.filter((x) => x.t >= cut);
     if (recent.length >= 2) {
       const oldest = recent[0];
+      const spanH = (last.t - oldest.t) / 3600000;
       const dAh = last.tcap - oldest.tcap;
-      if (dAh >= 0) {
+      if (spanH >= 18 && dAh >= 0) {
         const avgV = (last.pv + oldest.pv) / 2;
         return {
           whOut24: dAh * avgV,
@@ -467,7 +484,7 @@ export function computeUsage24h(
           ahIn24: 0,
           pts: recent.length,
           src: 'bms_tcap',
-          spanH: (last.t - oldest.t) / 3600000,
+          spanH,
         };
       }
     }
@@ -518,11 +535,11 @@ export function resolveSohPct(
   const latest = capTests.length ? capTests[capTests.length - 1] : null;
   if (latest && latest.ah > 0) {
     const rawPct = (latest.ah / cap) * 100;
-    if (rawPct >= 40 && rawPct <= 115) {
+    if (rawPct >= 65 && rawPct <= 110) {
       return { value: Math.max(1, Math.min(100, Math.round(rawPct))), source: 'Measured' };
     }
   }
-  if (r.p === '32' && r.soh >= 1 && r.soh <= 100) {
+  if (r.p === '32' && r.soh >= 50 && r.soh <= 100) {
     return { value: r.soh, source: 'BMS' };
   }
   const rated = Math.max(500, ratedCycles);

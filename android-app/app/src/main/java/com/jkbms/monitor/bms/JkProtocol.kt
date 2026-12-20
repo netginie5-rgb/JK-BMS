@@ -413,16 +413,44 @@ object JkProtocol {
         return list to overall
     }
 
-    fun computeEtaText(r: BmsReading, capAh: Double): String = when {
-        r.currentA < -0.5 -> {
-            val h = max(0.0, r.remAh - capAh * 0.05) / -r.currentA
-            "${floor(h).toInt()}h ${((h % 1.0) * 60.0).roundToInt()}m to 5%"
+    /**
+     * Nominal pack voltage for accurate stored kWh calculation (independent of load/charge terminal sag/surge).
+     */
+    fun nominalPackVoltage(cellCount: Int, ovp: Double): Double {
+        val n = max(1, cellCount)
+        return n * if (ovp >= 3.8) 3.7 else 3.2
+    }
+
+    /**
+     * Format duration in hours into compact readable string without ever producing "60m".
+     */
+    private fun formatEtaDuration(hours: Double): String {
+        val totalMin = (max(0.0, hours) * 60.0).roundToInt()
+        return when {
+            totalMin < 1 -> "<1m"
+            totalMin < 60 -> "${totalMin}m"
+            totalMin < 1440 -> "${totalMin / 60}h ${totalMin % 60}m"
+            else -> "${totalMin / 1440}d ${(totalMin % 1440) / 60}h"
         }
-        r.currentA > 0.5 -> {
-            val h = max(0.0, capAh - r.remAh) / r.currentA
-            "${floor(h).toInt()}h ${((h % 1.0) * 60.0).roundToInt()}m to 100%"
+    }
+
+    fun computeEtaText(r: BmsReading, capAh: Double, reservePct: Int = 5): String {
+        val (remAh, cap) = resolveRingAh(r, capAh)
+        val safeReservePct = reservePct.coerceIn(0, 20)
+        return when {
+            r.currentA < -0.5 -> {
+                val targetAh = cap * (safeReservePct / 100.0)
+                val usableAh = remAh - targetAh
+                if (usableAh <= 0.1) "Low (≤${safeReservePct}%)"
+                else "${formatEtaDuration(usableAh / -r.currentA)} to ${safeReservePct}%"
+            }
+            r.currentA > 0.5 -> {
+                val needAh = cap - remAh
+                if (needAh <= 0.1 || r.socPct >= 100) "Full"
+                else "${formatEtaDuration(needAh / r.currentA)} to 100%"
+            }
+            else -> "Standby"
         }
-        else -> "Standby"
     }
 
     fun computeUsage24h(tcapHist: List<TcapSample>, log: List<LogSample>, last: BmsReading?): Usage24h {
@@ -431,15 +459,17 @@ object JkProtocol {
             val recent = tcapHist.filter { it.timestampMs >= cut }
             if (recent.size >= 2) {
                 val oldest = recent.first()
+                val spanHrs = (last.timestampMs - oldest.timestampMs) / 3_600_000.0
                 val dAh = last.totalCapAh - oldest.tcapAh
-                if (dAh >= 0) {
+                // Only use BMS cumulative throughput delta when span covers most of a day (>= 18h)
+                if (spanHrs >= 18.0 && dAh >= 0.0) {
                     val avgV = (last.packV + oldest.packV) / 2.0
                     return Usage24h(
                         whOut24 = dAh * avgV,
                         ahOut24 = dAh,
                         pts = recent.size,
                         source = "bms_tcap",
-                        spanHours = (last.timestampMs - oldest.timestampMs) / 3_600_000.0,
+                        spanHours = spanHrs,
                     )
                 }
             }
@@ -478,8 +508,9 @@ object JkProtocol {
             "\nUsed 24h: ${fmt(usage24h.whOut24, 0)} Wh (${fmt(usage24h.whOut24 / 1000.0, 2)} kWh) | In: ${fmt(usage24h.whIn24 / 1000.0, 2)} kWh"
         } else ""
         val irLine = if (dcir != null) "\nIR: ${fmt(dcir, 2)} mΩ" else ""
+        val nomV = nominalPackVoltage(r.cells.size, 3.45)
         return "BMS $tag ($ts)\n" +
-            "SOC: ${r.socPct}% (${fmt(r.remAh, 1)} Ah / ${fmt((r.remAh * r.packV) / 1000.0, 2)} kWh)\n" +
+            "SOC: ${r.socPct}% (${fmt(r.remAh, 1)} Ah / ${fmt((r.remAh * nomV) / 1000.0, 2)} kWh)\n" +
             "Pack: ${fmt(r.packV, 2)}V | ${fmt(r.currentA, 1)}A | ${fmt(r.powerW, 0)}W$used24\n" +
             "Cells: ${fmt(r.lowV, 3)}-${fmt(r.highV, 3)}V (Δ ${fmt(r.spreadMv / 1000.0, 3)}V)\n" +
             "Balancer: ${if (r.balanceActive) "${fmt(abs(r.balanceA), 2)}A C${r.highIndex + 1}->C${r.lowIndex + 1}" else "Idle"}\n" +
@@ -503,11 +534,13 @@ object JkProtocol {
         val latest = capTests.lastOrNull()
         if (latest != null && latest.ah > 0.0) {
             val rawPct = (latest.ah / cap) * 100.0
-            if (rawPct in 40.0..115.0) {
+            // Ignore premature legacy partial-discharge records (<65%) or spurious >110% spikes
+            if (rawPct in 65.0..110.0) {
                 return rawPct.roundToInt().coerceIn(1, 100) to "Measured"
             }
         }
-        if (r.layoutUsed == "32" && r.sohPct in 1..100) {
+        // Only trust JK02_32S byte 190 when it falls in a realistic working battery range
+        if (r.layoutUsed == "32" && r.sohPct in 50..100) {
             return r.sohPct to "BMS"
         }
         val rated = max(500, ratedCycles).toDouble()

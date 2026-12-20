@@ -348,7 +348,7 @@ private fun BmsRootScreen(
                                 else if (tab == idx) AccentTeal else InkMuted,
                             )
                         },
-                        label = { Text(label, fontSize = 10.sp) },
+                        label = { Text(label, fontSize = 11.5.sp, lineHeight = 12.sp, letterSpacing = 0.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = AccentTeal,
                             selectedTextColor = AccentTeal,
@@ -374,7 +374,7 @@ private fun BmsRootScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("JK BMS PRO", color = InkMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+                    Text("JK BMS PRO", color = InkMain, fontSize = 16.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.1.sp)
                     val stColor = when {
                         state.connState == "Connected" && state.lastRxAgeSec > 12L -> WarnAmber
                         state.connState == "Connected" -> GoodGreen
@@ -393,7 +393,9 @@ private fun BmsRootScreen(
                     Text(
                         "${state.connState.uppercase()}$ageTag${if (state.deviceName.isNotBlank()) " · ${state.deviceName}" else ""} · RO",
                         color = stColor,
-                        fontSize = 10.sp,
+                        fontSize = 11.5.sp,
+                        lineHeight = 13.sp,
+                        letterSpacing = 0.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -449,7 +451,7 @@ private fun BmsRootScreen(
                 ) {
                     Box(Modifier.size(6.dp).background(bmsDot, CircleShape))
                     Spacer(Modifier.size(5.dp))
-                    Text("JK BMS", color = if (activeSource == 0) AccentAmber else InkSoft, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    Text("JK BMS", color = if (activeSource == 0) AccentAmber else InkSoft, fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 Row(
                     modifier = Modifier
@@ -463,7 +465,7 @@ private fun BmsRootScreen(
                 ) {
                     Box(Modifier.size(6.dp).background(invDot, CircleShape))
                     Spacer(Modifier.size(5.dp))
-                    Text("EPEVER (${epeverState.transport.uppercase()})", color = if (activeSource == 1) InfoBlue else InkSoft, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    Text("EPEVER (${epeverState.transport.uppercase()})", color = if (activeSource == 1) InfoBlue else InkSoft, fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
 

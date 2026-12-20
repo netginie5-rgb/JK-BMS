@@ -1023,19 +1023,23 @@ class BmsBleService : Service() {
         var capList = s.capTests
 
         if (prev != null) {
-            val dtHr = min((r.timestampMs - prev.timestampMs) / 3_600_000.0, 0.005)
-            if (r.currentA > 0) {
-                val ah = r.currentA * dtHr
-                ai += ah; wi += ah * r.packV; sessIn += ah
-            } else {
-                val ah = -r.currentA * dtHr
-                ao += ah; wo += ah * r.packV; sessOut += ah
-            }
-            fullCycleDrawn?.let { drawn ->
-                fullCycleDrawn = drawn - r.currentA * dtHr
-                fullCycleSamples++
-                fullCycleTempSum += r.temp1C
-                fullCycleCurSum += r.currentA
+            val dtHr = ((r.timestampMs - prev.timestampMs) / 3_600_000.0).coerceIn(0.0, 0.005)
+            val avgI = (prev.currentA + r.currentA) / 2.0
+            val avgV = (prev.packV + r.packV) / 2.0
+            if (dtHr > 0.0) {
+                if (avgI > 0.0) {
+                    val ah = avgI * dtHr
+                    ai += ah; wi += ah * avgV; sessIn += ah
+                } else if (avgI < 0.0) {
+                    val ah = -avgI * dtHr
+                    ao += ah; wo += ah * avgV; sessOut += ah
+                }
+                fullCycleDrawn?.let { drawn ->
+                    fullCycleDrawn = drawn - avgI * dtHr
+                    fullCycleSamples++
+                    fullCycleTempSum += r.temp1C
+                    fullCycleCurSum += avgI
+                }
             }
             if (abs(r.socPct - prev.socPct) >= 5) jump++
 
@@ -1092,7 +1096,7 @@ class BmsBleService : Service() {
         if (r.highV >= cfg.ovp - 0.015 && abs(r.currentA) < 2.0) {
             fullCycleDrawn = 0.0; fullCycleSamples = 0; fullCycleTempSum = 0.0; fullCycleCurSum = 0.0
         } else if (fullCycleDrawn != null && r.currentA < -1.0 && r.lowV <= cfg.uvp + 0.03 &&
-            (fullCycleDrawn ?: 0.0) > cfg.capacityAh * 0.65 && fullCycleSamples > 0
+            (fullCycleDrawn ?: 0.0) in (cfg.capacityAh * 0.65)..(cfg.capacityAh * 1.12) && fullCycleSamples > 0
         ) {
             val rec = CapacityTestRecord(
                 timestampMs = r.timestampMs,

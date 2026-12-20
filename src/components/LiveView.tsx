@@ -13,6 +13,7 @@ import {
   formatDriftTime,
   getActiveAlarms,
   getLatestCellIR,
+  nominalPackVoltage,
   resolveRingAh,
   resolveSohPct,
 } from '../bms/protocol';
@@ -290,7 +291,8 @@ export function LiveView(props: LiveViewProps) {
   const aDay = ahPerHr * 24;
   const kInDay = hrs > 0.05 ? (lifetime.whIn / 1000 / hrs) * 24 : 0;
   const aInDay = hrs > 0.05 ? (lifetime.ahIn / hrs) * 24 : 0;
-  const storedKwh = (ringRemAh * r.pv) / 1000;
+  const nomPackV = nominalPackVoltage(S.n, S.ovp);
+  const storedKwh = (ringRemAh * nomPackV) / 1000;
   const backupHrs = kDay > 0.05 ? storedKwh / (kDay / 24) : null;
   const fmtE = (k: number, a: number) => `${k >= 100 ? k.toFixed(1) : k.toFixed(2)} kWh (${a.toFixed(a >= 100 ? 0 : 1)} Ah)`;
 

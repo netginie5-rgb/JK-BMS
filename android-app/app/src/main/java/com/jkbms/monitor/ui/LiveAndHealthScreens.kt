@@ -185,7 +185,9 @@ fun LiveTab(
         val ahPct = (ringRemAh / max(1.0, ringCapAh)) * 100.0
         val socGap = r.socPct - ahPct
         val dk = state.days[JkProtocol.todayKey()] ?: DayRecord()
-        val storedKwh = (ringRemAh * r.packV) / 1000.0
+        val nomPackV = JkProtocol.nominalPackVoltage(s.cellCount, s.ovp)
+        val storedKwh = (ringRemAh * nomPackV) / 1000.0
+        val etaDisplay = JkProtocol.computeEtaText(r, s.capacityAh)
         val badCells = state.cells.count { it.severity == Severity.CRITICAL }
         val weakCells = state.cells.count { it.severity == Severity.WARN }
 
@@ -252,63 +254,67 @@ fun LiveTab(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     SocRingGauge(r.socPct, ringRemAh, ringCapAh, if (state.severity == Severity.OK) AccentAmber else sevCol)
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "${JkProtocol.fmt(r.packV, 2)} V",
                                 color = InkMain,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 23.sp,
+                                style = tightStyle(25f, 1.05f, -0.3f),
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
                                 "${sevLabel(state.severity)} · ${r.layoutUsed}S",
                                 color = sevCol,
-                                fontSize = 10.sp,
+                                style = tightStyle(11f, 1.05f, 0f),
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
                             )
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "${signedVal(r.currentA, 1)} A · ${signedVal(pwr, 0)} W",
                                 color = if (pwr > 5) GoodGreen else if (pwr < -5) BadRed else InkSoft,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
+                                style = tightStyle(14f, 1.08f, -0.1f),
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
                                 "${JkProtocol.fmt(storedKwh, 2)} kWh",
                                 color = AccentAmber,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
+                                style = tightStyle(12.5f, 1.08f, -0.1f),
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                         Text(
-                            "${r.stateLabel} · ${state.etaText} · CHG ${if (r.chargeOn) "ON" else "OFF"} / DSG ${if (r.dischargeOn) "ON" else "OFF"}",
-                            color = InkMuted,
-                            fontSize = 9.5.sp,
+                            "${r.stateLabel} · $etaDisplay",
+                            color = InkSoft,
+                            style = tightStyle(11.5f, 1.08f, 0f),
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("T1 ${JkProtocol.fmt(r.temp1C, 1)}°", color = InkSoft, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            Text("T2 ${JkProtocol.fmt(r.temp2C, 1)}°", color = InkSoft, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            Text("MOS ${JkProtocol.fmt(r.tempMosC, 1)}°", color = if (r.tempMosC >= s.highTempC - 8) WarnAmber else InkSoft, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            Text("CHG ${if (r.chargeOn) "ON" else "OFF"}", color = if (r.chargeOn) GoodGreen else BadRed, style = tightStyle(10.5f, 1.05f, 0f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                            Text("DSG ${if (r.dischargeOn) "ON" else "OFF"}", color = if (r.dischargeOn) GoodGreen else BadRed, style = tightStyle(10.5f, 1.05f, 0f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.weight(1f))
                             Text(
                                 if (r.balanceActive) "BAL ${JkProtocol.fmt(abs(r.balanceA), 2)}A" else "BAL Idle",
                                 color = if (r.balanceActive) InfoBlue else InkMuted,
-                                fontSize = 9.5.sp,
+                                style = tightStyle(10.5f, 1.05f, 0f),
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("T1 ${JkProtocol.fmt(r.temp1C, 1)}°", color = InkSoft, style = tightStyle(11f, 1.05f, 0f), fontFamily = FontFamily.Monospace)
+                            Text("T2 ${JkProtocol.fmt(r.temp2C, 1)}°", color = InkSoft, style = tightStyle(11f, 1.05f, 0f), fontFamily = FontFamily.Monospace)
+                            Text("MOS ${JkProtocol.fmt(r.tempMosC, 1)}°", color = if (r.tempMosC >= s.highTempC - 8) WarnAmber else InkSoft, style = tightStyle(11f, 1.05f, 0f), fontFamily = FontFamily.Monospace)
+                        }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(5.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -332,7 +338,7 @@ fun LiveTab(
                         if (state.remoteMode == "viewer") state.remoteStatus
                         else "OK:${state.framesOk}${if (state.framesBad > 0) " B:${state.framesBad}" else ""} M:${state.negotiatedMtu}",
                         color = if (state.remoteMode == "viewer") InfoBlue else InkMuted,
-                        fontSize = 9.sp,
+                        style = tightStyle(10f, 1.05f, 0f),
                         fontFamily = FontFamily.Monospace,
                     )
                 }
@@ -377,7 +383,7 @@ fun LiveTab(
                         Text(
                             "Other phone can paste this code in Remote Watch OR open the shared link in any browser.",
                             color = InkMuted,
-                            fontSize = 9.5.sp,
+                            style = tightStyle(11f, 1.08f, 0f),
                         )
                     } else {
                         Spacer(Modifier.height(4.dp))
@@ -403,7 +409,7 @@ fun LiveTab(
         // 2. 12 Micro-KPI Tiles in just 3 tight 4-column rows!
         item {
             val usedWh = if (state.usage24h.pts > 0) state.usage24h.whOut24 else dk.wo
-            val usedTxt = if (usedWh >= 1000) "${JkProtocol.fmt(usedWh / 1000.0, 2)}k" else "${JkProtocol.fmt(usedWh, 0)}Wh"
+            val usedTxt = if (usedWh >= 1000) "${JkProtocol.fmt(usedWh / 1000.0, 2)}kWh" else "${JkProtocol.fmt(usedWh, 0)}Wh"
             val row1 = listOf(
                 Triple("SPREAD", "${JkProtocol.fmt(r.spreadMv / 1000.0, 3)}V", if (r.spreadMv >= s.driftCritMv) BadRed else if (r.spreadMv >= s.driftWarnMv) WarnAmber else GoodGreen),
                 Triple("AVG CELL", "${JkProtocol.fmt(avg, 3)}V", InkMain),
@@ -455,14 +461,13 @@ fun LiveTab(
                         Text(
                             "CELL MATRIX (${r.cells.size}S)",
                             color = AccentAmber,
-                            fontSize = 10.sp,
+                            style = tightStyle(11.5f, 1.08f, 0.2f),
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp,
                         )
                         Text(
                             "Drift in V · T1 (1–$halfCells) / T2 (${min(r.cells.size, halfCells + 1)}–${r.cells.size}) · ▼dis ▲rec",
                             color = InkMuted,
-                            fontSize = 8.5.sp,
+                            style = tightStyle(10f, 1.08f, 0f),
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -500,14 +505,15 @@ fun LiveTab(
                                             .weight(1f)
                                             .background(SubPanelBg, RoundedCornerShape(6.dp))
                                             .border(0.9.dp, borderC, RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 5.dp, vertical = 4.dp),
+                                            .padding(horizontal = 5.dp, vertical = 3.5.dp),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp),
                                     ) {
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("C${c.index + 1}", color = InkSoft, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("C${c.index + 1}", color = InkSoft, style = tightStyle(10.5f, 1.05f, 0f), fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                                             Text(
                                                 "${arrow}#${c.rank}",
                                                 color = if (c.balRole == "BAL -") InfoBlue else if (c.balRole == "BAL +") GoodGreen else InkMuted,
-                                                fontSize = 8.5.sp,
+                                                style = tightStyle(9.5f, 1.05f, 0f),
                                                 fontFamily = FontFamily.Monospace,
                                             )
                                         }
@@ -515,7 +521,7 @@ fun LiveTab(
                                             JkProtocol.fmt(c.voltage, 3),
                                             color = InkMain,
                                             fontFamily = FontFamily.Monospace,
-                                            fontSize = 13.sp,
+                                            style = tightStyle(14.5f, 1.05f, -0.2f),
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                         )
@@ -527,19 +533,18 @@ fun LiveTab(
                                                     .background(if (c.severity == Severity.OK) AccentAmber else cCol, RoundedCornerShape(2.dp)),
                                             )
                                         }
-                                        Spacer(Modifier.height(2.dp))
                                         Text(
                                             "${signedVal(c.devMv / 1000.0, 3)}V",
                                             color = if (c.severity != Severity.OK) cCol else InkSoft,
-                                            fontSize = 8.5.sp,
+                                            style = tightStyle(10f, 1.05f, -0.1f),
                                             fontFamily = FontFamily.Monospace,
                                             maxLines = 1,
                                         )
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 "$probeTag ${JkProtocol.fmt(cellTemp, 1)}°",
                                                 color = tempCol,
-                                                fontSize = 8.sp,
+                                                style = tightStyle(9.5f, 1.05f, -0.1f),
                                                 fontFamily = FontFamily.Monospace,
                                                 maxLines = 1,
                                             )
@@ -547,16 +552,16 @@ fun LiveTab(
                                                 Text(
                                                     "${JkProtocol.fmt(it, 1)}mΩ",
                                                     color = InkMuted,
-                                                    fontSize = 7.5.sp,
+                                                    style = tightStyle(9f, 1.05f, -0.1f),
                                                     fontFamily = FontFamily.Monospace,
                                                     maxLines = 1,
                                                 )
                                             }
                                         }
                                         Text(
-                                            "Drift ${JkProtocol.formatDriftTime(driftSec)}",
+                                            "D ${JkProtocol.formatDriftTime(driftSec)}",
                                             color = driftTimeCol,
-                                            fontSize = 8.sp,
+                                            style = tightStyle(9.5f, 1.05f, -0.1f),
                                             fontFamily = FontFamily.Monospace,
                                             fontWeight = if (isDriftingNow) FontWeight.Bold else FontWeight.Normal,
                                             maxLines = 1,
@@ -607,7 +612,7 @@ fun LiveTab(
                     SmallChipButton("Anchor 0%") { onAnchorActual(0) }
                     SmallChipButton("Reset", danger = true) { onResetActual() }
                     Spacer(Modifier.weight(1f))
-                    Text("OCV ${a.ocvSocPct?.let { "${JkProtocol.fmt(it, 0)}%" } ?: "–"}", color = InkMuted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                    Text("OCV ${a.ocvSocPct?.let { "${JkProtocol.fmt(it, 0)}%" } ?: "–"}", color = InkMuted, style = tightStyle(11f, 1.08f, 0f), fontFamily = FontFamily.Monospace)
                 }
             }
         }
@@ -676,7 +681,7 @@ fun LiveTab(
                     } else "all 0",
                     color = InkMuted,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 9.5.sp,
+                    style = tightStyle(11f, 1.08f, 0f),
                 )
             }
         }
@@ -721,25 +726,26 @@ fun HealthTab(state: BmsUiState) {
                                         .weight(1f)
                                         .background(if (c.severity == Severity.OK) SubPanelBg else col.copy(alpha = 0.08f), RoundedCornerShape(6.dp))
                                         .border(0.9.dp, if (c.severity == Severity.OK) BorderCol else col.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
-                                        .padding(7.dp),
+                                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.5.dp),
                                 ) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("C${c.index + 1} ${c.balRole}".trim(), color = InkMain, fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                        Text(c.label, color = col, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("C${c.index + 1} ${c.balRole}".trim(), color = InkMain, fontWeight = FontWeight.Bold, style = tightStyle(12.5f, 1.08f, 0f), fontFamily = FontFamily.Monospace)
+                                        Text(c.label, color = col, style = tightStyle(10.5f, 1.08f, 0f), fontWeight = FontWeight.Bold)
                                     }
                                     val halfHealth = max(1, (state.cells.size + 1) / 2)
                                     val isP1 = c.index < halfHealth
                                     val tLabel = if (isP1) "T1" else "T2"
                                     val tVal = state.reading?.let { if (isP1) it.temp1C else it.temp2C }
                                     val dSec = state.cellDriftSec[c.index] ?: 0.0
-                                    Text("${JkProtocol.fmt(c.voltage, 3)}V (${signedVal(c.devMv / 1000.0, 3)}V)", color = InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                    Text("${JkProtocol.fmt(c.voltage, 3)}V (${signedVal(c.devMv / 1000.0, 3)}V)", color = InkSoft, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.08f, -0.1f))
                                     Text(
                                         "$tLabel ${tVal?.let { "${JkProtocol.fmt(it, 1)}°" } ?: "–"} · Drift ${JkProtocol.formatDriftTime(dSec)}",
                                         color = if (abs(c.devMv) >= state.settings.driftWarnMv) WarnAmber else InkMuted,
                                         fontFamily = FontFamily.Monospace,
-                                        fontSize = 9.sp,
+                                        style = tightStyle(10.5f, 1.08f, -0.1f),
                                     )
-                                    Text("IR ${c.cellIrMohm?.let { "${JkProtocol.fmt(it, 2)}mΩ (${JkProtocol.fmt(c.irRatio, 1)}x)" } ?: "–"}", color = InkMuted, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp)
+                                    Text("IR ${c.cellIrMohm?.let { "${JkProtocol.fmt(it, 2)}mΩ (${JkProtocol.fmt(c.irRatio, 1)}x)" } ?: "–"}", color = InkMuted, fontFamily = FontFamily.Monospace, style = tightStyle(10.5f, 1.08f, 0f))
                                 }
                             }
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -765,13 +771,13 @@ fun HealthTab(state: BmsUiState) {
                         val ratio = v / med
                         val col = if (ratio > 1.5) BadRed else if (ratio > 1.25) WarnAmber else AccentAmber
                         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("C${idx + 1}", color = InkMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.width(30.dp))
+                            Text("C${idx + 1}", color = InkMuted, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.05f, 0f), modifier = Modifier.width(34.dp))
                             Box(Modifier.weight(1f).height(7.dp).background(TrackBg, RoundedCornerShape(3.dp))) {
                                 Box(Modifier.fillMaxWidth((v / mx).coerceIn(0.06, 1.0).toFloat()).height(7.dp).background(col, RoundedCornerShape(3.dp)))
                             }
                             Spacer(Modifier.width(6.dp))
-                            Text("${JkProtocol.fmt(v, 2)}mΩ", color = InkMain, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.width(56.dp))
-                            Text("${JkProtocol.fmt(ratio, 1)}x", color = col, fontFamily = FontFamily.Monospace, fontSize = 10.sp, modifier = Modifier.width(32.dp))
+                            Text("${JkProtocol.fmt(v, 2)}mΩ", color = InkMain, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.05f, 0f), modifier = Modifier.width(62.dp))
+                            Text("${JkProtocol.fmt(ratio, 1)}x", color = col, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.05f, 0f), modifier = Modifier.width(36.dp))
                         }
                     }
                 } else {
