@@ -48,10 +48,12 @@ interface BluetoothCharacteristicLike {
   startNotifications: () => Promise<void>;
   writeValue: (data: BufferSource) => Promise<void>;
   addEventListener: (type: string, listener: (ev: Event) => void) => void;
+  removeEventListener: (type: string, listener: (ev: Event) => void) => void;
   value?: DataView;
 }
 
 interface BluetoothDeviceLike {
+  id?: string;
   name?: string;
   gatt?: {
     connected: boolean;
@@ -62,14 +64,30 @@ interface BluetoothDeviceLike {
     }>;
   };
   addEventListener: (type: string, listener: () => void) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+}
+
+interface SavedSnapshot {
+  reading: BmsReading;
+  pwrHist: number[];
+  rawHex: string;
+  lastRxAt: number;
+  deviceName: string;
+}
+
+interface SavedDevice {
+  id: string;
+  name: string;
 }
 
 function getBluetoothApi(): {
   requestDevice: (opts: { acceptAllDevices: boolean; optionalServices: number[] }) => Promise<BluetoothDeviceLike>;
+  getDevices?: () => Promise<BluetoothDeviceLike[]>;
 } | null {
   const nav = navigator as Navigator & {
     bluetooth?: {
       requestDevice: (opts: { acceptAllDevices: boolean; optionalServices: number[] }) => Promise<BluetoothDeviceLike>;
+      getDevices?: () => Promise<BluetoothDeviceLike[]>;
     };
   };
   return nav.bluetooth ?? null;
@@ -132,15 +150,28 @@ export function useBmsEngine() {
     return Array.isArray(raw) ? raw : [];
   });
 
+  const savedSnap = useMemo(() => readJson<SavedSnapshot>(STORAGE_KEYS.lastSnapshot), []);
+  const savedDevice = useMemo(() => readJson<SavedDevice>(STORAGE_KEYS.lastDevice), []);
+
   const [connState, setConnState] = useState<ConnState>('disconnected');
   const [connMessage, setConnMessage] = useState<string>(
-    'Close the official JK app first, then connect over Bluetooth.',
+    savedDevice?.name
+      ? `Last paired with ${savedDevice.name}. Tap Connect BMS to resume live stream.`
+      : 'Close the official JK app first, then connect over Bluetooth.',
   );
-  const [deviceName, setDeviceName] = useState<string>('');
-  const [lastReading, setLastReading] = useState<BmsReading | null>(null);
-  const [lastRxAt, setLastRxAt] = useState<number>(0);
-  const [rawHex, setRawHex] = useState<string>('No 300-byte BMS frame captured yet.');
-  const [pwrHist, setPwrHist] = useState<number[]>([]);
+  const [deviceName, setDeviceName] = useState<string>(
+    savedSnap?.deviceName || savedDevice?.name || '',
+  );
+  const [lastReading, setLastReading] = useState<BmsReading | null>(
+    savedSnap?.reading ?? null,
+  );
+  const [lastRxAt, setLastRxAt] = useState<number>(savedSnap?.lastRxAt ?? 0);
+  const [rawHex, setRawHex] = useState<string>(
+    savedSnap?.rawHex || 'No 300-byte BMS frame captured yet.',
+  );
+  const [pwrHist, setPwrHist] = useState<number[]>(
+    Array.isArray(savedSnap?.pwrHist) ? savedSnap.pwrHist : [],
+  );
   const [sessionAhIn, setSessionAhIn] = useState<number>(0);
   const [sessionAhOut, setSessionAhOut] = useState<number>(0);
   const [dcir, setDcir] = useState<number | null>(null);
@@ -178,6 +209,11 @@ export function useBmsEngine() {
   const chRef = useRef<BluetoothCharacteristicLike | null>(null);
   const devRef = useRef<BluetoothDeviceLike | null>(null);
   const pollTmRef = useRef<number | null>(null);
+  const lastSnapSaveRef = useRef<number>(0);
+  const pwrHistRef = useRef<number[]>(Array.isArray(savedSnap?.pwrHist) ? savedSnap.pwrHist : []);
+  const rawHexRef = useRef<string>(savedSnap?.rawHex || 'No 300-byte BMS frame captured yet.');
+  const deviceNameRef = useRef<string>(savedSnap?.deviceName || savedDevice?.name || '');
+  const autoTriedRef = useRef<boolean>(false);
   const retryTmRef = useRef<number | null>(null);
   const lostAtRef = useRef<number>(0);
   const lastRxAtRef = useRef<number>(0);
@@ -616,7 +652,21 @@ export function useBmsEngine() {
       prevRef.current = r;
       lastRef.current = r;
       setLastReading(r);
-      setPwrHist((h) => [...h.slice(-89), r.pv * r.i]);
+      const nextPwrHist = [...pwrHistRef.current.slice(-89), r.pv * r.i];
+      pwrHistRef.current = nextPwrHist;
+      setPwrHist(nextPwrHist);
+
+      // Persist last reading snapshot every 5s so page refreshes preserve live view
+      if (r.t - lastSnapSaveRef.current > 5000) {
+        lastSnapSaveRef.current = r.t;
+        writeJson(STORAGE_KEYS.lastSnapshot, {
+          reading: r,
+          pwrHist: nextPwrHist,
+          rawHex: rawHexRef.current,
+          lastRxAt: lastRxAtRef.current || r.t,
+          deviceName: deviceNameRef.current,
+        } satisfies SavedSnapshot);
+      }
 
       if (r.t - lastSaveRef.current > 60000) {
         lastSaveRef.current = r.t;
@@ -701,7 +751,9 @@ export function useBmsEngine() {
         const now = Date.now();
         lastRxAtRef.current = now;
         setLastRxAt(now);
-        setRawHex(formatHexPreview(frame));
+        const hex = formatHexPreview(frame);
+        rawHexRef.current = hex;
+        setRawHex(hex);
         if (frame[4] === 3) {
           const info = parseDeviceInfoFrame(frame);
           setDeviceInfo(info);
@@ -718,11 +770,19 @@ export function useBmsEngine() {
   const linkDevice = useCallback(
     async (device: BluetoothDeviceLike) => {
       if (!device.gatt) throw new Error('GATT server unavailable');
+      if (chRef.current) {
+        try {
+          chRef.current.removeEventListener('characteristicvaluechanged', onRx);
+        } catch {
+          // Ignore
+        }
+      }
       const server = await device.gatt.connect();
       const svc = await server.getPrimaryService(0xffe0);
       const characteristic = await svc.getCharacteristic(0xffe1);
       chRef.current = characteristic;
       await characteristic.startNotifications();
+      characteristic.removeEventListener('characteristicvaluechanged', onRx);
       characteristic.addEventListener('characteristicvaluechanged', onRx);
       lastRxAtRef.current = Date.now();
       await sendReadCmd(0x97);
@@ -794,20 +854,79 @@ export function useBmsEngine() {
       setConnState('connecting');
       setConnMessage('Selecting JK BMS Bluetooth device...');
       const dev = await bt.requestDevice({ acceptAllDevices: true, optionalServices: [0xffe0] });
+      if (devRef.current) {
+        try {
+          devRef.current.removeEventListener('gattserverdisconnected', handleLost);
+        } catch {
+          // Ignore
+        }
+      }
       devRef.current = dev;
-      setDeviceName(dev.name || 'JK BMS');
+      const dName = dev.name || 'JK BMS';
+      deviceNameRef.current = dName;
+      setDeviceName(dName);
+      if (dev.id) {
+        writeJson(STORAGE_KEYS.lastDevice, { id: dev.id, name: dName } satisfies SavedDevice);
+      }
+      dev.removeEventListener('gattserverdisconnected', handleLost);
       dev.addEventListener('gattserverdisconnected', handleLost);
       await linkDevice(dev);
       startSleepGuard();
       setConnState('connected');
-      setConnMessage(`Read-only live stream · ${dev.name || 'JK BMS'} · Step IR ≥ ${settingsRef.current.ir_step} A`);
-      showToast(`Connected to ${dev.name || 'JK BMS'}`, 'ok');
+      setConnMessage(`Read-only live stream · ${dName} · Step IR ≥ ${settingsRef.current.ir_step} A`);
+      showToast(`Connected to ${dName}`, 'ok');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setConnState('failed');
       setConnMessage(`Connect error: ${msg}`);
       showToast('Bluetooth connection cancelled or failed', 'bd');
     }
+  }, [handleLost, linkDevice, showToast, startSleepGuard]);
+
+  // Attempt automatic silent reconnect to previously paired device after page refresh
+  useEffect(() => {
+    if (autoTriedRef.current) return;
+    autoTriedRef.current = true;
+    const bt = getBluetoothApi();
+    if (!bt || typeof bt.getDevices !== 'function') return;
+
+    const stored = readJson<SavedDevice>(STORAGE_KEYS.lastDevice);
+    if (!stored?.id) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const devices = await bt.getDevices!();
+        if (cancelled) return;
+        const match = devices.find((d) => d.id === stored.id) || devices.find((d) => d.name && d.name === stored.name);
+        if (!match || !match.gatt) return;
+        devRef.current = match;
+        const dName = match.name || stored.name || 'JK BMS';
+        deviceNameRef.current = dName;
+        setDeviceName(dName);
+        setConnState('retrying');
+        setConnMessage(`Reconnecting to ${dName}...`);
+        match.removeEventListener('gattserverdisconnected', handleLost);
+        match.addEventListener('gattserverdisconnected', handleLost);
+        await linkDevice(match);
+        if (cancelled) return;
+        startSleepGuard();
+        setConnState('connected');
+        setConnMessage(`Reconnected to ${dName} (read-only)`);
+        showToast(`Reconnected to ${dName}`, 'ok');
+      } catch {
+        if (!cancelled) {
+          setConnState('disconnected');
+          setConnMessage(
+            `Browser paused Bluetooth on refresh. Tap Connect BMS to resume ${stored.name || 'JK BMS'}.`,
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [handleLost, linkDevice, showToast, startSleepGuard]);
 
   // Periodic timer for next report countdown + watchdog
@@ -855,11 +974,20 @@ export function useBmsEngine() {
     return () => window.clearInterval(id);
   }, [appendDiag, handleLost, saveAll, sendReadCmd]);
 
-  // Flush logs on hide / freeze / pagehide
+  // Flush logs & latest snapshot on hide / pagehide / beforeunload
   useEffect(() => {
     const flush = () => {
       saveAll();
       const r = lastRef.current;
+      if (r) {
+        writeJson(STORAGE_KEYS.lastSnapshot, {
+          reading: r,
+          pwrHist: pwrHistRef.current,
+          rawHex: rawHexRef.current,
+          lastRxAt: lastRxAtRef.current || r.t,
+          deviceName: deviceNameRef.current,
+        } satisfies SavedSnapshot);
+      }
       if (r && Date.now() - lastLogRef.current > 10000) {
         lastLogRef.current = r.t;
         const row = [
@@ -893,9 +1021,11 @@ export function useBmsEngine() {
     };
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', flush);
     return () => {
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('pagehide', flush);
+      window.removeEventListener('beforeunload', flush);
       if (pollTmRef.current) window.clearInterval(pollTmRef.current);
       if (retryTmRef.current) window.clearTimeout(retryTmRef.current);
     };

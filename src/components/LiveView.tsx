@@ -314,6 +314,34 @@ export function LiveView(props: LiveViewProps) {
 
   return (
     <div className="space-y-6">
+      {connState !== 'connected' && (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-xl border border-[#f59e0b]/40 bg-[#1a150b] px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="text-sm text-[#fbbf24]">
+            <span className="font-semibold">
+              {connState === 'retrying'
+                ? 'Reconnecting to BMS…'
+                : 'Showing last saved reading'}
+            </span>
+            <span className="ml-2 text-xs text-[#e6ecf2]/80">
+              {r.t ? `Saved ${new Date(r.t).toLocaleString()} · ` : ''}
+              Browsers close Bluetooth whenever a page refreshes.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onConnect}
+            disabled={connState === 'connecting'}
+            className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[#14b8a6] px-4 py-1.5 text-xs font-semibold text-[#061316] hover:bg-[#2dd4bf] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+          >
+            <Bluetooth className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{connState === 'connecting' ? 'Connecting...' : 'Reconnect BMS'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Hero Telemetry Panel */}
       <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
         <div className="flex flex-col gap-6 md:flex-row md:items-center">

@@ -24,6 +24,7 @@
     font-family: var(--font-sans);
     color-scheme: dark;
     -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: contain;
   }
 
   body {
@@ -31,6 +32,7 @@
     min-height: 100dvh;
     background-color: #090d12;
     overflow-x: hidden;
+    overscroll-behavior-y: contain;
   }
 
   button,

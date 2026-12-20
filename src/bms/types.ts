@@ -432,4 +432,6 @@ export const STORAGE_KEYS = {
   actual: 'jk_actual_v15',
   actualCfg: 'jk_actual_cfg_v15',
   alerts: 'jk_alerts_v1',
+  lastDevice: 'jk_last_device',
+  lastSnapshot: 'jk_last_snapshot',
 } as const;
