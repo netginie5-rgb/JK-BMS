@@ -103,6 +103,9 @@ data class EpeverUiState(
     val reconnectAttempt: Int = 0,
     val uuidInfo: String = "",
     val lastHex: String = "",
+    val detectedStickIp: String = "",
+    val stickModeHint: String = "", // "" | "cloud" | "server" | "dual"
+    val isListening: Boolean = false,
     val statusNote: String = "Tap Connect to find your EPEVER inverter automatically.",
 )
 
@@ -133,7 +136,9 @@ sealed class ModbusParseResult {
 }
 
 object EpeverProtocol {
+    const val FC_READ_HOLDING_REGS = 0x03
     const val FC_READ_INPUT_REGS = 0x04
+    const val FC_HOLDING_EXCEPTION = 0x83
     const val FC_READ_EXCEPTION = 0x84
     const val FC_DEVICE_ID = 0x2B
     const val FC_DEVICE_ID_EXCEPTION = 0xAB
@@ -142,12 +147,12 @@ object EpeverProtocol {
     /** Wake/init command for EPEVER WiFi 2.4G RJ45-D adapters. */
     val WIFI_WAKE_MAGIC = byteArrayOf(0x20, 0x02, 0x00, 0x00)
 
-    /** High-Flying module UDP broadcast discovery (used by Solar Guardian local discovery). */
+    /** High-Flying module UDP broadcast discovery (documented Hi-Flying protocol). */
     const val HF_DISCOVERY_PORT = 48899
     const val HF_DISCOVERY_MAGIC = "HF-A11ASSISTHREAD"
 
-    /** Common local ports used by EPEVER WiFi sticks. */
-    val COMMON_WIFI_PORTS = listOf(8899, 9999, 8088, 502)
+    /** Common local ports used by EPEVER WiFi sticks and RS485 bridges. */
+    val COMMON_WIFI_PORTS = listOf(8899, 9999, 8088, 502, 10000, 15000)
 
     // Strictly <= 8 registers per request for full BLE & WiFi compatibility.
     val UPOWER_BATCHES = listOf(
@@ -241,12 +246,13 @@ object EpeverProtocol {
         return out
     }
 
-    /** Strictly READ-ONLY Modbus-RTU 0x04 request. */
-    fun buildReadInputRegistersRtu(slaveId: Int, startAddr: Int, qty: Int): ByteArray {
+    /** Strictly READ-ONLY Modbus-RTU 0x04 / 0x03 request. */
+    fun buildReadRegistersRtu(slaveId: Int, startAddr: Int, qty: Int, fc: Int = FC_READ_INPUT_REGS): ByteArray {
         val safeQty = qty.coerceIn(1, 16)
+        val safeFc = if (fc == FC_READ_HOLDING_REGS) FC_READ_HOLDING_REGS else FC_READ_INPUT_REGS
         val out = ByteArray(8)
         out[0] = (slaveId and 0xFF).toByte()
-        out[1] = FC_READ_INPUT_REGS.toByte()
+        out[1] = safeFc.toByte()
         out[2] = ((startAddr ushr 8) and 0xFF).toByte()
         out[3] = (startAddr and 0xFF).toByte()
         out[4] = ((safeQty ushr 8) and 0xFF).toByte()
@@ -257,9 +263,14 @@ object EpeverProtocol {
         return out
     }
 
-    /** Strictly READ-ONLY Modbus-TCP 0x04 request (MBAP + PDU). */
-    fun buildReadInputRegistersTcp(txId: Int, slaveId: Int, startAddr: Int, qty: Int): ByteArray {
+    /** Strictly READ-ONLY Modbus-RTU 0x04 request. */
+    fun buildReadInputRegistersRtu(slaveId: Int, startAddr: Int, qty: Int): ByteArray =
+        buildReadRegistersRtu(slaveId, startAddr, qty, FC_READ_INPUT_REGS)
+
+    /** Strictly READ-ONLY Modbus-TCP 0x04 / 0x03 request (MBAP + PDU). */
+    fun buildReadRegistersTcp(txId: Int, slaveId: Int, startAddr: Int, qty: Int, fc: Int = FC_READ_INPUT_REGS): ByteArray {
         val safeQty = qty.coerceIn(1, 16)
+        val safeFc = if (fc == FC_READ_HOLDING_REGS) FC_READ_HOLDING_REGS else FC_READ_INPUT_REGS
         val out = ByteArray(12)
         out[0] = ((txId ushr 8) and 0xFF).toByte()
         out[1] = (txId and 0xFF).toByte()
@@ -268,13 +279,17 @@ object EpeverProtocol {
         out[4] = 0x00
         out[5] = 0x06
         out[6] = (slaveId and 0xFF).toByte()
-        out[7] = FC_READ_INPUT_REGS.toByte()
+        out[7] = safeFc.toByte()
         out[8] = ((startAddr ushr 8) and 0xFF).toByte()
         out[9] = (startAddr and 0xFF).toByte()
         out[10] = ((safeQty ushr 8) and 0xFF).toByte()
         out[11] = (safeQty and 0xFF).toByte()
         return out
     }
+
+    /** Strictly READ-ONLY Modbus-TCP 0x04 request (MBAP + PDU). */
+    fun buildReadInputRegistersTcp(txId: Int, slaveId: Int, startAddr: Int, qty: Int): ByteArray =
+        buildReadRegistersTcp(txId, slaveId, startAddr, qty, FC_READ_INPUT_REGS)
 
     private fun parseDeviceIdObjects(pdu: ByteArray, startIdx: Int): Pair<String, String> {
         // pdu[startIdx] = object count
@@ -319,7 +334,7 @@ object EpeverProtocol {
                 continue
             }
 
-            if (fc == FC_READ_EXCEPTION || fc == FC_DEVICE_ID_EXCEPTION) {
+            if (fc == FC_READ_EXCEPTION || fc == FC_HOLDING_EXCEPTION || fc == FC_DEVICE_ID_EXCEPTION) {
                 val frame = ByteArray(5) { buf[it] }
                 val gotCrc = (frame[3].toInt() and 0xFF) or ((frame[4].toInt() and 0xFF) shl 8)
                 val expCrc = crc16Modbus(frame, 3)
@@ -370,7 +385,7 @@ object EpeverProtocol {
                 }
             }
 
-            if (fc != FC_READ_INPUT_REGS) {
+            if (fc != FC_READ_INPUT_REGS && fc != FC_READ_HOLDING_REGS) {
                 buf.removeAt(0)
                 continue
             }
@@ -423,7 +438,7 @@ object EpeverProtocol {
             val slave = frame[6].toInt() and 0xFF
             val fc = frame[7].toInt() and 0xFF
 
-            if ((fc == FC_READ_EXCEPTION || fc == FC_DEVICE_ID_EXCEPTION) && totalLen >= 9) {
+            if ((fc == FC_READ_EXCEPTION || fc == FC_HOLDING_EXCEPTION || fc == FC_DEVICE_ID_EXCEPTION) && totalLen >= 9) {
                 val code = frame[8].toInt() and 0xFF
                 repeat(totalLen) { buf.removeAt(0) }
                 return ModbusParseResult.Exception(slave, code, totalLen)
@@ -435,7 +450,7 @@ object EpeverProtocol {
                 return ModbusParseResult.DeviceId(slave, model, fw, totalLen, rawBytes = frame)
             }
 
-            if (fc != FC_READ_INPUT_REGS) {
+            if (fc != FC_READ_INPUT_REGS && fc != FC_READ_HOLDING_REGS) {
                 repeat(totalLen) { buf.removeAt(0) }
                 continue
             }

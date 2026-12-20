@@ -12,8 +12,8 @@ android {
         applicationId = "com.jkbms.monitor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "3.6.0"
+        versionCode = 10
+        versionName = "3.7.0"
     }
 
     buildTypes {

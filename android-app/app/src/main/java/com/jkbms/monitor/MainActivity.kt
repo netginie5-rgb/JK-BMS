@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -207,6 +208,22 @@ class MainActivity : ComponentActivity() {
                         onEpeverDisconnect = { svc.epever.disconnect() },
                         onEpeverSelectProfile = { svc.epever.updateProfilePref(it) },
                         onEpeverSelectSlave = { svc.epever.updateSlavePref(it) },
+                        onEpeverStartWifiListener = {
+                            svc.promoteToForeground()
+                            svc.epever.startWifiListener()
+                        },
+                        onEpeverOpenStickSetup = {
+                            val url = svc.epever.getStickSetupUrl()
+                            if (url != null) {
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                } catch (_: Throwable) {
+                                    Toast.makeText(this, "Could not open setup page", Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                Toast.makeText(this, "Tap Connect first to find the WiFi stick", Toast.LENGTH_SHORT).show()
+                            }
+                        },
                     )
                 } else {
                     Box(
@@ -275,6 +292,8 @@ private fun BmsRootScreen(
     onEpeverDisconnect: () -> Unit,
     onEpeverSelectProfile: (String) -> Unit,
     onEpeverSelectSlave: (Int) -> Unit,
+    onEpeverStartWifiListener: () -> Unit,
+    onEpeverOpenStickSetup: () -> Unit,
 ) {
     var activeSource by remember { mutableIntStateOf(0) } // 0 = JK BMS | 1 = EPEVER
     var tab by remember { mutableIntStateOf(0) }
@@ -411,7 +430,8 @@ private fun BmsRootScreen(
                 }
                 val invDot = when {
                     epeverState.connState == "Connected" -> GoodGreen
-                    epeverState.connState in listOf("Retrying", "Connecting", "Scanning") -> WarnAmber
+                    epeverState.connState == "Remote" -> InfoBlue
+                    epeverState.connState in listOf("Retrying", "Connecting", "Scanning", "Listening", "Remote (Stale)") -> WarnAmber
                     epeverState.connState == "Failed" -> BadRed
                     else -> InkMuted
                 }
@@ -459,6 +479,8 @@ private fun BmsRootScreen(
                     onDisconnect = onEpeverDisconnect,
                     onSelectProfile = onEpeverSelectProfile,
                     onSelectSlave = onEpeverSelectSlave,
+                    onStartWifiListener = onEpeverStartWifiListener,
+                    onOpenStickSetup = onEpeverOpenStickSetup,
                 )
             } else {
                 when (tab) {

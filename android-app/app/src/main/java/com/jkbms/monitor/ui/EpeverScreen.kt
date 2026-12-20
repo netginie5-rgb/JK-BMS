@@ -62,10 +62,13 @@ fun EpeverTab(
     onDisconnect: () -> Unit,
     onSelectProfile: (String) -> Unit,
     onSelectSlave: (Int) -> Unit,
+    onStartWifiListener: () -> Unit = {},
+    onOpenStickSetup: () -> Unit = {},
 ) {
     val isConnected = state.connState == "Connected"
+    val isListening = state.connState == "Listening" || state.isListening
     val isRemote = state.connState == "Remote" || state.connState == "Remote (Stale)"
-    val isBusy = state.connState in listOf("Connecting", "Retrying", "Scanning") ||
+    val isBusy = state.connState in listOf("Connecting", "Retrying", "Scanning", "Listening") ||
         state.isScanningWifi ||
         state.isScanning
 
@@ -74,6 +77,7 @@ fun EpeverTab(
         state.connState == "Remote (Stale)" -> "REMOTE PAUSED"
         isConnected && state.lastRxAgeSec > 12L -> "WAITING"
         isConnected -> "CONNECTED"
+        isListening -> "LISTENING…"
         state.isScanningWifi || state.isScanning || state.connState == "Scanning" -> "SEARCHING…"
         state.connState == "Connecting" || state.connState == "Retrying" -> "CONNECTING…"
         else -> "OFFLINE"
@@ -131,9 +135,9 @@ fun EpeverTab(
                         }
                     }
 
-                    if (isConnected || state.connState == "Connecting" || state.connState == "Retrying") {
+                    if (isConnected || isListening || state.connState == "Connecting" || state.connState == "Retrying") {
                         SmallChipButton(
-                            text = "Disconnect",
+                            text = if (isListening) "Stop" else "Disconnect",
                             danger = true,
                             onClick = onDisconnect,
                         )
@@ -214,6 +218,63 @@ fun EpeverTab(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )
+                    }
+                }
+
+                // Out-of-the-box WiFi helpers (clean, plain-English — zero IP/TCP/port clutter)
+                if (wifiActive && !isConnected && !isRemote) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(
+                                    if (isListening) WarnAmber.copy(alpha = 0.2f) else SubPanelBg,
+                                    RoundedCornerShape(7.dp),
+                                )
+                                .border(
+                                    0.9.dp,
+                                    if (isListening) WarnAmber else BorderCol,
+                                    RoundedCornerShape(7.dp),
+                                )
+                                .clickable {
+                                    if (isListening) onDisconnect() else onStartWifiListener()
+                                }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (isListening) "Listening… (Tap to stop)" else "Listen Mode",
+                                color = if (isListening) WarnAmber else InkSoft,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (state.detectedStickIp.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(AccentAmber.copy(alpha = 0.14f), RoundedCornerShape(7.dp))
+                                    .border(0.9.dp, AccentAmber.copy(alpha = 0.65f), RoundedCornerShape(7.dp))
+                                    .clickable { onOpenStickSetup() }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "Open Stick Setup",
+                                    color = AccentAmber,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
 
