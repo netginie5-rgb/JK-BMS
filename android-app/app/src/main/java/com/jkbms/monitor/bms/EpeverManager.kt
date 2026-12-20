@@ -25,26 +25,31 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.ConnectException
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Independent manager for EPEVER Inverter / Charge Controller over:
- *  1. WiFi (direct TCP Socket: Modbus-RTU-over-TCP :8899 / :9999 or Modbus-TCP :502)
- *  2. Bluetooth LE (eBOX-BLE-01 / 0xFFE0 / 0xFFF0 / auto-discovered UART GATT bridge)
+ * Independent Solar Guardian-compatible manager for EPEVER Inverter / Charge Controller over:
+ *  1. WiFi (direct TCP Socket + 1-tap LAN auto-finder + 20 02 00 00 wake init + RTU-TCP/Modbus-TCP)
+ *  2. Bluetooth LE (0x2B14/0x2B10 built-in BLE, 0xFFE0/0xFFE1 eBOX-BLE-01, 0xFFF0, cross-service UART)
  *
- * Runs alongside JK BMS so both devices can be monitored simultaneously.
- * Strictly READ-ONLY: only issues Modbus function code 0x04 (Read Input Registers).
+ * Strictly READ-ONLY on inverter registers: only sends Modbus FC 0x04 (Read Input Registers).
  */
 @SuppressLint("MissingPermission")
 class EpeverManager(private val context: Context) {
 
     companion object {
-        private val PREF_NAME = "epever_cfg_v1"
+        private const val PREF_NAME = "epever_cfg_v1"
         private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val FFE0_UUID = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private val FFE1_UUID = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
@@ -55,6 +60,7 @@ class EpeverManager(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
+    private val scanExecutor = Executors.newSingleThreadExecutor()
     private val btAdapter: BluetoothAdapter? =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
@@ -62,6 +68,7 @@ class EpeverManager(private val context: Context) {
     val state: StateFlow<EpeverUiState> = _state.asStateFlow()
 
     private val wifiRunning = AtomicBoolean(false)
+    private val wifiScanning = AtomicBoolean(false)
     @Volatile
     private var wifiSocket: Socket? = null
     private val txCounter = AtomicInteger(1)
@@ -85,7 +92,6 @@ class EpeverManager(private val context: Context) {
     private var bleProbeStep = 0
     private var bleProbing = true
     private var blePollTimerActive = false
-    private var lastBleRxMs = 0L
 
     private data class PendingBleReq(
         val slaveId: Int,
@@ -147,7 +153,9 @@ class EpeverManager(private val context: Context) {
                 ""
             }
             val uuids = result.scanRecord?.serviceUuids.orEmpty().map { it.uuid.toString().lowercase() }
-            val hasUartUuid = uuids.any { it.contains("ffe0") || it.contains("fff0") }
+            val hasUartUuid = uuids.any {
+                it.contains("ffe0") || it.contains("fff0") || it.contains("2b10") || it.contains("2b14")
+            }
             val nameLow = rawName.lowercase()
             val isLikely = hasUartUuid ||
                 nameLow.contains("epever") ||
@@ -156,6 +164,8 @@ class EpeverManager(private val context: Context) {
                 nameLow.contains("upower") ||
                 nameLow.contains("ipower") ||
                 nameLow.contains("tracer") ||
+                nameLow.contains("xtra") ||
+                nameLow.contains("solar") ||
                 nameLow.contains("rj45") ||
                 nameLow.contains("ble")
 
@@ -176,7 +186,7 @@ class EpeverManager(private val context: Context) {
             _state.update {
                 it.copy(
                     isScanning = false,
-                    statusNote = "BLE scan failed (code $errorCode). Ensure Bluetooth is enabled.",
+                    statusNote = "BLE scan failed (code $errorCode). Enable Bluetooth and retry.",
                 )
             }
         }
@@ -190,8 +200,9 @@ class EpeverManager(private val context: Context) {
         return EpeverUiState(
             transport = prefs.getString("transport", "wifi") ?: "wifi",
             wifiHost = prefs.getString("wifi_host", "10.10.100.254") ?: "10.10.100.254",
-            wifiPort = prefs.getInt("wifi_port", 8899).coerceIn(1, 65535),
+            wifiPort = prefs.getInt("wifi_port", 9999).coerceIn(1, 65535),
             wifiProto = prefs.getString("wifi_proto", "auto") ?: "auto",
+            sendWakeInit = prefs.getBoolean("send_wake", true),
             bleName = prefs.getString("ble_name", "") ?: "",
             bleAddress = prefs.getString("ble_addr", "") ?: "",
             profilePref = prefs.getString("profile_pref", "auto") ?: "auto",
@@ -207,12 +218,17 @@ class EpeverManager(private val context: Context) {
             it.copy(
                 transport = clean,
                 statusNote = if (clean == "wifi") {
-                    "Enter EPEVER WiFi IP & Port (default 10.10.100.254:8899 for eBOX AP)."
+                    "Tap Auto Find WiFi to locate your EPEVER stick on LAN or AP hotspot."
                 } else {
-                    "Tap Scan BLE to find eBOX-BLE-01 or BLE-RJ45 adapter (read-only 0x04)."
+                    "Tap Scan BLE (supports XTRA/Tracer 0x2B14/0x2B10, eBOX 0xFFE0, and 0xFFF0)."
                 },
             )
         }
+    }
+
+    fun setSendWakeInit(enabled: Boolean) {
+        prefs.edit().putBoolean("send_wake", enabled).apply()
+        _state.update { it.copy(sendWakeInit = enabled) }
     }
 
     fun updateWifiConfig(host: String, port: Int, proto: String) {
@@ -257,6 +273,134 @@ class EpeverManager(private val context: Context) {
     }
 
     // -------------------------------------------------------------------------
+    // 1-Tap WiFi LAN Auto-Finder (detects phone subnet + eBOX AP 10.10.100.254)
+    // -------------------------------------------------------------------------
+
+    fun scanWifiLan() {
+        if (wifiScanning.get()) return
+        wifiScanning.set(true)
+        _state.update {
+            it.copy(
+                isScanningWifi = true,
+                foundWifiEndpoints = emptyList(),
+                wifiScanStatus = "Scanning local WiFi for ports 9999 / 8899 / 8088 / 502…",
+                statusNote = "Scanning WiFi LAN for EPEVER adapters…",
+            )
+        }
+        scanExecutor.execute {
+            val found = CopyOnWriteArrayList<DiscoveredWifiEndpoint>()
+            try {
+                val wifiNet = findWifiNetwork()
+                val prefixes = mutableSetOf<String>()
+                var localIp = ""
+
+                if (wifiNet != null) {
+                    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    val props = cm?.getLinkProperties(wifiNet)
+                    props?.linkAddresses.orEmpty().forEach { la ->
+                        val addr = la.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            val ip = addr.hostAddress ?: ""
+                            if (ip.count { c -> c == '.' } == 3) {
+                                localIp = ip
+                                prefixes.add(ip.substringBeforeLast('.'))
+                            }
+                        }
+                    }
+                }
+
+                // Always include common EPEVER AP hotspot & candidate hosts
+                val hosts = LinkedHashSet<String>()
+                hosts.add("10.10.100.254")
+                prefixes.forEach { prefix ->
+                    for (hostNum in 1..254) {
+                        val candidate = "$prefix.$hostNum"
+                        if (candidate != localIp) hosts.add(candidate)
+                    }
+                }
+                if (prefixes.isEmpty()) {
+                    for (hostNum in 1..254) {
+                        hosts.add("192.168.1.$hostNum")
+                    }
+                }
+
+                val ports = listOf(9999, 8899, 8088, 502)
+                val pool = Executors.newFixedThreadPool(32)
+                val latch = CountDownLatch(hosts.size)
+
+                for (h in hosts) {
+                    pool.execute {
+                        try {
+                            for (p in ports) {
+                                if (!wifiScanning.get()) break
+                                var sock: Socket? = null
+                                try {
+                                    sock = try {
+                                        wifiNet?.socketFactory?.createSocket() ?: Socket()
+                                    } catch (_: Throwable) {
+                                        Socket()
+                                    }
+                                    sock.connect(InetSocketAddress(h, p), 220)
+                                    val lbl = when {
+                                        h == "10.10.100.254" -> "AP Hotspot :$p"
+                                        p == 502 -> "Modbus-TCP :502"
+                                        p == 9999 -> "RJ45 TCP :9999"
+                                        p == 8088 -> "eBOX :8088"
+                                        else -> "Bridge :$p"
+                                    }
+                                    found.add(DiscoveredWifiEndpoint(h, p, lbl))
+                                } catch (_: Throwable) {
+                                } finally {
+                                    try {
+                                        sock?.close()
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                            }
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+                }
+                latch.await(9, TimeUnit.SECONDS)
+                pool.shutdownNow()
+            } catch (_: Throwable) {
+            } finally {
+                wifiScanning.set(false)
+            }
+
+            val sorted = found.sortedWith(compareBy<DiscoveredWifiEndpoint> {
+                when (it.port) {
+                    9999 -> 0
+                    8088 -> 1
+                    8899 -> 2
+                    502 -> 3
+                    else -> 4
+                }
+            }.thenBy { it.host })
+
+            _state.update {
+                val msg = if (sorted.isEmpty()) {
+                    "No open TCP port found (9999/8899/8088/502). Close Solar Guardian app or set dongle to TCP-Server mode."
+                } else {
+                    "Found ${sorted.size} endpoint(s). Tap one below to connect."
+                }
+                it.copy(
+                    isScanningWifi = false,
+                    foundWifiEndpoints = sorted.take(12),
+                    wifiScanStatus = msg,
+                    statusNote = msg,
+                )
+            }
+
+            if (sorted.size == 1 && !wifiRunning.get()) {
+                val pick = sorted[0]
+                mainHandler.post { connectWifi(pick.host, pick.port, "auto") }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Public unified connect/disconnect
     // -------------------------------------------------------------------------
 
@@ -291,12 +435,14 @@ class EpeverManager(private val context: Context) {
     }
 
     fun disconnect() {
+        wifiScanning.set(false)
         disconnectWifiInternal()
         disconnectBleInternal()
         _state.update {
             it.copy(
                 connState = "Disconnected",
                 isScanning = false,
+                isScanningWifi = false,
                 reconnectAttempt = 0,
                 statusNote = "Disconnected from EPEVER inverter.",
             )
@@ -313,7 +459,7 @@ class EpeverManager(private val context: Context) {
     }
 
     // -------------------------------------------------------------------------
-    // WiFi (Direct TCP Socket: Modbus-RTU-over-TCP & Modbus-TCP)
+    // WiFi (Direct TCP Socket: Modbus-RTU-over-TCP, Wake 20020000 & Modbus-TCP)
     // -------------------------------------------------------------------------
 
     @Suppress("DEPRECATION")
@@ -345,8 +491,28 @@ class EpeverManager(private val context: Context) {
         }
         socket.tcpNoDelay = true
         socket.soTimeout = 2_400
-        socket.connect(InetSocketAddress(host, port), 4_000)
+        socket.connect(InetSocketAddress(host, port), 3_500)
         return socket
+    }
+
+    private fun drainInput(input: InputStream) {
+        try {
+            while (input.available() > 0) {
+                val skipBuf = ByteArray(256)
+                if (input.read(skipBuf) <= 0) break
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun sendWakeFrame(input: InputStream, output: OutputStream) {
+        try {
+            output.write(EpeverProtocol.WIFI_WAKE_MAGIC)
+            output.flush()
+            Thread.sleep(220L)
+            drainInput(input)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun runWifiLoop(host: String, port: Int, protoPref: String) {
@@ -368,7 +534,6 @@ class EpeverManager(private val context: Context) {
                 val output = socket.getOutputStream()
                 attempt = 0
 
-                // Auto-detect wire protocol, profile, and slave ID
                 val wireCandidates = when (protoPref) {
                     "rtu_tcp" -> listOf("RTU-TCP")
                     "modbus_tcp" -> listOf("Modbus-TCP")
@@ -385,8 +550,8 @@ class EpeverManager(private val context: Context) {
 
                 _state.update {
                     it.copy(
-                        connState = "Connected",
-                        statusNote = "TCP connected ($host:$port). Probing read-only 0x04…",
+                        connState = "Connecting",
+                        statusNote = "TCP open on $host:$port. Probing inverter (0x04)…",
                     )
                 }
 
@@ -394,17 +559,27 @@ class EpeverManager(private val context: Context) {
                 var detectedProfile: String? = null
                 var detectedSlave: Int? = null
 
-                outer@ for (w in wireCandidates) {
-                    for (p in profileCandidates) {
-                        for (s in slaveCandidates) {
-                            if (!wifiRunning.get()) return
-                            val probe = EpeverProtocol.probeBatchFor(p)
-                            val res = queryWifiBatch(input, output, w, s, probe.startAddr, probe.qty)
-                            if (res is ModbusParseResult.Ok) {
-                                detectedWire = w
-                                detectedProfile = p
-                                detectedSlave = s
-                                break@outer
+                // Pass 1: probe normally; Pass 2 (if enabled): send 20 02 00 00 wake frame then re-probe
+                val passes = if (_state.value.sendWakeInit) listOf(false, true) else listOf(false)
+                passLoop@ for (doWake in passes) {
+                    if (doWake) {
+                        _state.update {
+                            it.copy(statusNote = "Sending EPEVER RJ45-D wake frame (20 02 00 00) on $host:$port…")
+                        }
+                        sendWakeFrame(input, output)
+                    }
+                    for (w in wireCandidates) {
+                        for (p in profileCandidates) {
+                            for (s in slaveCandidates) {
+                                if (!wifiRunning.get()) return
+                                val probe = EpeverProtocol.probeBatchFor(p)
+                                val res = queryWifiBatch(input, output, w, s, probe.startAddr, probe.qty)
+                                if (res is ModbusParseResult.Ok) {
+                                    detectedWire = w
+                                    detectedProfile = p
+                                    detectedSlave = s
+                                    break@passLoop
+                                }
                             }
                         }
                     }
@@ -415,10 +590,10 @@ class EpeverManager(private val context: Context) {
                 var activeSlave: Int = detectedSlave ?: 0
 
                 if (activeWire.isEmpty() || activeProfile.isEmpty() || activeSlave <= 0) {
-                    // Fallback: keep trying user's preferred/default instead of giving up permanently
                     _state.update {
                         it.copy(
-                            statusNote = "Connected to $host:$port, no valid 0x04 reply yet. Check Slave ID / Proto / WiFi mode.",
+                            connState = "Retrying",
+                            statusNote = "TCP open ($host:$port) but no 0x04 reply. Close Solar Guardian app, check port (9999/8088/8899/502) or Slave ID.",
                             framesBad = it.framesBad + 1L,
                         )
                     }
@@ -440,7 +615,6 @@ class EpeverManager(private val context: Context) {
                 var consecutiveMisses = 0
 
                 while (wifiRunning.get()) {
-                    // Respect live preference edits without disconnecting
                     val latestPref = _state.value.profilePref
                     if (latestPref != "auto" && latestPref != activeProfile) {
                         activeProfile = latestPref
@@ -469,13 +643,12 @@ class EpeverManager(private val context: Context) {
                                 it.copy(framesOk = it.framesOk + 1L, lastHex = lastRaw)
                             }
                         } else if (res is ModbusParseResult.Exception) {
-                            // Optional block unsupported on this FW (e.g. 0x3100 on some UPower units)
-                            // Not a link error — skip cleanly.
+                            // Optional block unsupported on this FW — ignore cleanly
                         } else {
                             _state.update { it.copy(framesBad = it.framesBad + 1L) }
                         }
                         try {
-                            Thread.sleep(120L)
+                            Thread.sleep(100L)
                         } catch (_: InterruptedException) {
                             return
                         }
@@ -504,11 +677,17 @@ class EpeverManager(private val context: Context) {
                 }
                 wifiSocket = null
                 if (!wifiRunning.get()) return
+                val reason = when (e) {
+                    is ConnectException -> "Port $port refused on $host (try Auto Find WiFi or close Solar Guardian app)"
+                    is SocketTimeoutException -> "Timeout reaching $host:$port (check AP/router IP)"
+                    else -> e.message?.take(60) ?: "TCP error"
+                }
                 val backoffMs = (attempt.coerceAtMost(5) * 2_000L)
                 _state.update {
                     it.copy(
                         connState = "Retrying",
-                        statusNote = "WiFi error (${e.message?.take(60) ?: "timeout"}). Retrying in ${backoffMs / 1000}s…",
+                        framesBad = it.framesBad + 1L,
+                        statusNote = "$reason · Retrying in ${backoffMs / 1000}s…",
                     )
                 }
                 try {
@@ -529,11 +708,7 @@ class EpeverManager(private val context: Context) {
         qty: Int,
     ): ModbusParseResult {
         return try {
-            // Drain any stale bytes before issuing a new query
-            while (input.available() > 0) {
-                val skipBuf = ByteArray(256)
-                if (input.read(skipBuf) <= 0) break
-            }
+            drainInput(input)
             val req = if (wireProto == "Modbus-TCP") {
                 EpeverProtocol.buildReadInputRegistersTcp(
                     txId = txCounter.getAndIncrement() and 0xFFFF,
@@ -549,7 +724,7 @@ class EpeverManager(private val context: Context) {
 
             val acc = mutableListOf<Byte>()
             val tmp = ByteArray(256)
-            val deadline = System.currentTimeMillis() + 2_200L
+            val deadline = System.currentTimeMillis() + 2_000L
             while (System.currentTimeMillis() < deadline && wifiRunning.get()) {
                 val read = input.read(tmp)
                 if (read < 0) return ModbusParseResult.Incomplete
@@ -570,7 +745,7 @@ class EpeverManager(private val context: Context) {
     }
 
     // -------------------------------------------------------------------------
-    // Bluetooth LE (eBOX-BLE-01 / 0xFFE0 / 0xFFF0 / auto UART GATT)
+    // Bluetooth LE (0x2B14/0x2B10 built-in, 0xFFE0/0xFFE1, 0xFFF0, cross-service)
     // -------------------------------------------------------------------------
 
     fun startBleScan() {
@@ -594,7 +769,7 @@ class EpeverManager(private val context: Context) {
                 transport = "ble",
                 isScanning = true,
                 scannedDevices = emptyList(),
-                statusNote = "Scanning for EPEVER / eBOX / BLE-RJ45 adapters…",
+                statusNote = "Scanning for EPEVER / eBOX / XTRA / BLE-RJ45 adapters…",
             )
         }
         val settings = ScanSettings.Builder()
@@ -614,9 +789,9 @@ class EpeverManager(private val context: Context) {
             else it.copy(
                 isScanning = false,
                 statusNote = if (it.scannedDevices.isEmpty()) {
-                    "No BLE adapters found. Newer RJ45 A/D dongles may be encrypted or off."
+                    "No BLE adapters found. Close Solar Guardian app and move closer."
                 } else {
-                    "Tap your EPEVER / eBOX adapter to connect (read-only)."
+                    "Tap your EPEVER adapter to connect (read-only)."
                 },
             )
         }
@@ -685,7 +860,7 @@ class EpeverManager(private val context: Context) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 bleDiscoveryStarted = false
                 bleReconnectAttempt = 0
-                _state.update { it.copy(connState = "Connecting", statusNote = "Connected. Discovering UART services…") }
+                _state.update { it.copy(connState = "Connecting", statusNote = "Connected. Discovering EPEVER GATT services…") }
                 try {
                     g.requestMtu(512)
                 } catch (_: Throwable) {
@@ -732,14 +907,30 @@ class EpeverManager(private val context: Context) {
                 return
             }
 
-            // Priority 1: 0xFFE0/0xFFE1 (eBOX-BLE-01 & generic HM-10 bridges)
             var notifyC: BluetoothGattCharacteristic? = null
             var writeC: BluetoothGattCharacteristic? = null
             var chosenSvcUuid = ""
 
-            val ffe0 = g.getService(FFE0_UUID)
-            if (ffe0 != null) {
-                val c = ffe0.getCharacteristic(FFE1_UUID)
+            // Priority 1: Built-in EPEVER BLE (XTRA G3 / Tracer / UP-Hi): TX 0x2B14, RX 0x2B10 (cross-service OK!)
+            var ch2b10: BluetoothGattCharacteristic? = null
+            var ch2b14: BluetoothGattCharacteristic? = null
+            for (svc in g.services.orEmpty()) {
+                for (ch in svc.characteristics.orEmpty()) {
+                    val u = ch.uuid.toString().lowercase()
+                    if (u.startsWith("00002b10") && isNotifiable(ch)) ch2b10 = ch
+                    if (u.startsWith("00002b14") && isWritable(ch)) ch2b14 = ch
+                }
+            }
+            if (ch2b10 != null && ch2b14 != null) {
+                notifyC = ch2b10
+                writeC = ch2b14
+                chosenSvcUuid = "EPEVER 0x2B14 / 0x2B10"
+            }
+
+            // Priority 2: 0xFFE0/0xFFE1 (eBOX-BLE-01 & generic HM-10 bridges)
+            if (notifyC == null || writeC == null) {
+                val ffe0 = g.getService(FFE0_UUID)
+                val c = ffe0?.getCharacteristic(FFE1_UUID)
                 if (c != null) {
                     notifyC = c
                     writeC = c
@@ -747,31 +938,52 @@ class EpeverManager(private val context: Context) {
                 }
             }
 
-            // Priority 2: 0xFFF0 service
+            // Priority 3: 0xFFF0 service
             if (notifyC == null || writeC == null) {
                 val fff0 = g.getService(FFF0_UUID)
                 if (fff0 != null) {
                     val chars = fff0.characteristics.orEmpty()
-                    notifyC = chars.firstOrNull { isNotifiable(it) }
-                    writeC = chars.firstOrNull { isWritable(it) }
-                    if (notifyC != null && writeC != null) {
-                        chosenSvcUuid = "0xFFF0 (${shortUuid(notifyC.uuid)}/${shortUuid(writeC.uuid)})"
+                    val nFound = chars.firstOrNull { isNotifiable(it) }
+                    val wFound = chars.firstOrNull { isWritable(it) }
+                    if (nFound != null && wFound != null) {
+                        notifyC = nFound
+                        writeC = wFound
+                        chosenSvcUuid = "0xFFF0 (${shortUuid(nFound.uuid)}/${shortUuid(wFound.uuid)})"
                     }
                 }
             }
 
-            // Priority 3: Any non-standard service containing notify + write characteristics
+            // Priority 4: Any single non-standard service containing notify + write characteristics
             if (notifyC == null || writeC == null) {
                 for (svc in g.services.orEmpty()) {
                     val chars = svc.characteristics.orEmpty()
-                    val n = chars.firstOrNull { isNotifiable(it) }
-                    val w = chars.firstOrNull { isWritable(it) }
-                    if (n != null && w != null) {
-                        notifyC = n
-                        writeC = w
-                        chosenSvcUuid = "${shortUuid(svc.uuid)} (${shortUuid(n.uuid)}/${shortUuid(w.uuid)})"
+                    val nFound = chars.firstOrNull { isNotifiable(it) }
+                    val wFound = chars.firstOrNull { isWritable(it) }
+                    if (nFound != null && wFound != null) {
+                        notifyC = nFound
+                        writeC = wFound
+                        chosenSvcUuid = "${shortUuid(svc.uuid)} (${shortUuid(nFound.uuid)}/${shortUuid(wFound.uuid)})"
                         break
                     }
+                }
+            }
+
+            // Priority 5: Cross-service fallback (skip standard GAP/GATT 0x1800/0x1801)
+            if (notifyC == null || writeC == null) {
+                var anyN: BluetoothGattCharacteristic? = null
+                var anyW: BluetoothGattCharacteristic? = null
+                for (svc in g.services.orEmpty()) {
+                    val su = shortUuid(svc.uuid)
+                    if (su == "0x1800" || su == "0x1801") continue
+                    for (ch in svc.characteristics.orEmpty()) {
+                        if (anyN == null && isNotifiable(ch)) anyN = ch
+                        if (anyW == null && isWritable(ch)) anyW = ch
+                    }
+                }
+                if (anyN != null && anyW != null) {
+                    notifyC = anyN
+                    writeC = anyW
+                    chosenSvcUuid = "Cross (${shortUuid(anyN.uuid)}/${shortUuid(anyW.uuid)})"
                 }
             }
 
@@ -930,7 +1142,6 @@ class EpeverManager(private val context: Context) {
         when (res) {
             is ModbusParseResult.Ok -> {
                 bleAwaitingReq = null
-                lastBleRxMs = System.currentTimeMillis()
                 val hex = EpeverProtocol.toHex(res.rawBytes)
                 if (pending.isProbe) {
                     bleProbing = false
@@ -990,9 +1201,11 @@ class EpeverManager(private val context: Context) {
 
     fun release() {
         mainHandler.removeCallbacksAndMessages(null)
+        wifiScanning.set(false)
         disconnect()
         try {
             executor.shutdownNow()
+            scanExecutor.shutdownNow()
         } catch (_: Throwable) {
         }
     }

@@ -11,6 +11,7 @@ import {
   parseTcpResponse,
   TRACER_BATCHES,
   UPOWER_BATCHES,
+  WIFI_WAKE_MAGIC,
   type EpeverProfilePref,
   type EpeverReading,
   type EpeverTransport,
@@ -23,6 +24,7 @@ interface SavedCfg {
   wifiHost: string;
   wifiPort: number;
   wifiProto: EpeverWireProto;
+  sendWake: boolean;
   profilePref: EpeverProfilePref;
   slavePref: number;
 }
@@ -31,8 +33,9 @@ const DEFAULT_CFG: SavedCfg = {
   transport: 'wifi',
   wsUrl: 'ws://192.168.1.50:8765',
   wifiHost: '10.10.100.254',
-  wifiPort: 8899,
+  wifiPort: 9999,
   wifiProto: 'auto',
+  sendWake: true,
   profilePref: 'auto',
   slavePref: 0,
 };
@@ -42,17 +45,19 @@ interface EpeverViewProps {
 }
 
 interface BleGattLike {
-  device: { name?: string; addEventListener: (ev: string, fn: () => void) => void; gatt?: { connect: () => Promise<BleServerLike>; disconnect: () => void; connected: boolean } };
+  device: {
+    name?: string;
+    addEventListener: (ev: string, fn: () => void) => void;
+    gatt?: { connect: () => Promise<BleServerLike>; disconnect: () => void; connected: boolean };
+  };
 }
 
 interface BleServerLike {
-  getPrimaryService: (uuid: string) => Promise<BleServiceLike>;
   getPrimaryServices: () => Promise<BleServiceLike[]>;
 }
 
 interface BleServiceLike {
   uuid: string;
-  getCharacteristic: (uuid: string) => Promise<BleCharLike>;
   getCharacteristics: () => Promise<BleCharLike[]>;
 }
 
@@ -61,8 +66,8 @@ interface BleCharLike {
   properties: { notify: boolean; indicate: boolean; write: boolean; writeWithoutResponse: boolean };
   startNotifications: () => Promise<BleCharLike>;
   addEventListener: (ev: string, fn: (e: { target?: { value?: DataView } }) => void) => void;
-  writeValueWithoutResponse?: (v: Uint8Array) => Promise<void>;
-  writeValue: (v: Uint8Array) => Promise<void>;
+  writeValueWithoutResponse?: (v: Uint8Array<ArrayBuffer>) => Promise<void>;
+  writeValue: (v: Uint8Array<ArrayBuffer>) => Promise<void>;
 }
 
 function loadCfg(): SavedCfg {
@@ -78,7 +83,9 @@ function loadCfg(): SavedCfg {
 export function EpeverView({ onToast }: EpeverViewProps) {
   const [cfg, setCfg] = useState<SavedCfg>(loadCfg);
   const [connState, setConnState] = useState<'disconnected' | 'connecting' | 'connected' | 'failed'>('disconnected');
-  const [statusNote, setStatusNote] = useState('Choose WiFi (WS bridge) or Bluetooth LE (read-only FC 0x04).');
+  const [statusNote, setStatusNote] = useState(
+    'Close official Solar Guardian app first. Use Android APK v3.3.0 for Auto Find WiFi LAN & direct TCP.',
+  );
   const [reading, setReading] = useState<EpeverReading | null>(null);
   const [framesOk, setFramesOk] = useState(0);
   const [framesBad, setFramesBad] = useState(0);
@@ -105,7 +112,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
     try {
       localStorage.setItem(EPEVER_STORAGE_KEY, JSON.stringify(cfg));
     } catch {
-      // Ignore storage error
+      // Ignore
     }
   }, [cfg]);
 
@@ -223,6 +230,9 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       wsRef.current = ws;
       ws.onopen = () => {
         setConnState('connected');
+        if (cfg.sendWake) {
+          ws.send(WIFI_WAKE_MAGIC);
+        }
         setStatusNote(`Connected to ${url}. Polling read-only 0x04…`);
         onToast('EPEVER WiFi bridge connected', 'ok');
         pollTimerRef.current = window.setInterval(() => {
@@ -245,7 +255,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       };
       ws.onerror = () => {
         setConnState('failed');
-        setStatusNote('WebSocket bridge error. For direct TCP (10.10.100.254:8899), use the native Android APK.');
+        setStatusNote('WebSocket bridge error. For direct TCP (9999/8088/8899/502), use Android APK v3.3.0.');
       };
       ws.onclose = () => {
         if (pollTimerRef.current !== null) {
@@ -267,7 +277,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
     }
     stopAll();
     setConnState('connecting');
-    setStatusNote('Select your EPEVER / eBOX-BLE-01 adapter…');
+    setStatusNote('Select your EPEVER / XTRA / eBOX-BLE-01 adapter…');
     try {
       const nav = navigator as unknown as {
         bluetooth: {
@@ -279,6 +289,8 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         optionalServices: [
           '0000ffe0-0000-1000-8000-00805f9b34fb',
           '0000fff0-0000-1000-8000-00805f9b34fb',
+          '00002b10-0000-1000-8000-00805f9b34fb',
+          '00002b14-0000-1000-8000-00805f9b34fb',
         ],
       });
       bleDeviceRef.current = dev;
@@ -288,25 +300,51 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       });
       const server = await dev.gatt!.connect();
       const svcs = await server.getPrimaryServices();
+
       let notifyC: BleCharLike | null = null;
       let writeC: BleCharLike | null = null;
       let used = '';
+      let ch2b10: BleCharLike | null = null;
+      let ch2b14: BleCharLike | null = null;
+      let anyN: BleCharLike | null = null;
+      let anyW: BleCharLike | null = null;
 
       for (const svc of svcs) {
         const chars = await svc.getCharacteristics();
-        const n = chars.find((c) => c.properties.notify || c.properties.indicate) ?? null;
-        const w = chars.find((c) => c.properties.write || c.properties.writeWithoutResponse) ?? null;
-        if (n && w) {
-          notifyC = n;
-          writeC = w;
-          used = `${svc.uuid.slice(0, 8)} (${n.uuid.slice(4, 8)}/${w.uuid.slice(4, 8)})`;
-          break;
+        for (const c of chars) {
+          const u = c.uuid.toLowerCase();
+          const isN = c.properties.notify || c.properties.indicate;
+          const isW = c.properties.write || c.properties.writeWithoutResponse;
+          if (u.startsWith('00002b10') && isN) ch2b10 = c;
+          if (u.startsWith('00002b14') && isW) ch2b14 = c;
+          if (!anyN && isN && !u.startsWith('00002a')) anyN = c;
+          if (!anyW && isW && !u.startsWith('00002a')) anyW = c;
+        }
+        if (!notifyC && !writeC) {
+          const n = chars.find((c) => c.properties.notify || c.properties.indicate) ?? null;
+          const w = chars.find((c) => c.properties.write || c.properties.writeWithoutResponse) ?? null;
+          if (n && w) {
+            notifyC = n;
+            writeC = w;
+            used = `${svc.uuid.slice(0, 8)} (${n.uuid.slice(4, 8)}/${w.uuid.slice(4, 8)})`;
+          }
         }
       }
+
+      if (ch2b10 && ch2b14) {
+        notifyC = ch2b10;
+        writeC = ch2b14;
+        used = 'EPEVER 0x2B14 / 0x2B10';
+      } else if ((!notifyC || !writeC) && anyN && anyW) {
+        notifyC = anyN;
+        writeC = anyW;
+        used = `Cross (${anyN.uuid.slice(4, 8)}/${anyW.uuid.slice(4, 8)})`;
+      }
+
       if (!notifyC || !writeC) {
         setConnState('failed');
         setUuidInfo(`Services: ${svcs.map((s) => s.uuid.slice(0, 8)).join(', ') || 'none'}`);
-        setStatusNote('No compatible UART BLE service found (may be encrypted RJ45 A/D dongle).');
+        setStatusNote('No compatible UART BLE service found. Close Solar Guardian app and retry.');
         return;
       }
 
@@ -328,7 +366,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       if (cfg.slavePref > 0) activeSlaveRef.current = cfg.slavePref;
 
       setConnState('connected');
-      setStatusNote(`BLE connected (${dev.name || 'EPEVER'}). Probing read-only 0x04…`);
+      setStatusNote(`BLE connected (${dev.name || 'EPEVER'} · ${used}). Probing read-only 0x04…`);
       onToast('EPEVER BLE connected', 'ok');
 
       pollTimerRef.current = window.setInterval(async () => {
@@ -356,10 +394,11 @@ export function EpeverView({ onToast }: EpeverViewProps) {
 
   return (
     <div className="space-y-4">
+      {/* Header + Status */}
       <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-[#e6ecf2]">EPEVER Inverter Monitor (Read-Only FC 0x04)</h2>
+            <h2 className="text-sm font-bold text-[#e6ecf2]">Solar Guardian · EPEVER Monitor (Read-Only)</h2>
             <p className="text-xs text-[#8b99ab]">{statusNote}</p>
           </div>
           <span
@@ -377,6 +416,57 @@ export function EpeverView({ onToast }: EpeverViewProps) {
           </span>
         </div>
 
+        {/* Solar Guardian Power Flow Grid */}
+        <div className="mb-4 grid grid-cols-3 items-center gap-2 rounded-xl border border-[#222d3d] bg-[#0b1018] p-3 text-center">
+          <div className="col-start-2 rounded-lg border border-[#f59e0b]/50 bg-[#111722] p-2">
+            <div className="text-[10px] font-bold uppercase text-[#fbbf24]">PV Solar</div>
+            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.pvPower, 0, ' W')}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">
+              {fmtOpt(reading?.pvVoltage, 1, 'V')} · {fmtOpt(reading?.pvCurrent, 1, 'A')}
+            </div>
+          </div>
+
+          <div className="col-start-1 row-start-2 rounded-lg border border-[#38bdf8]/50 bg-[#111722] p-2">
+            <div className="text-[10px] font-bold uppercase text-[#38bdf8]">Grid In</div>
+            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.gridPower, 0, ' W')}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">{fmtOpt(reading?.gridVoltage, 1, 'V')}</div>
+          </div>
+
+          <div className="col-start-2 row-start-2 rounded-xl border border-[#f59e0b] bg-[#161c28] p-2.5">
+            <div className="text-[10px] font-bold uppercase text-[#fbbf24]">Inverter</div>
+            <div className="text-xs font-bold text-[#e6ecf2]">{reading?.profile ?? 'EPEVER'}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">
+              {reading?.chargingStage ?? 'Standby'} · {fmtOpt(reading?.inverterTempC, 0, '°C')}
+            </div>
+          </div>
+
+          <div className="col-start-3 row-start-2 rounded-lg border border-[#fb923c]/50 bg-[#111722] p-2">
+            <div className="text-[10px] font-bold uppercase text-[#fb923c]">AC Load</div>
+            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.loadPower, 0, ' W')}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">
+              {fmtOpt(reading?.loadVoltage, 0, 'V')} · {fmtOpt(reading?.loadCurrent, 1, 'A')}
+            </div>
+          </div>
+
+          <div className="col-start-2 row-start-3 rounded-lg border border-[#10b981]/50 bg-[#111722] p-2">
+            <div className="text-[10px] font-bold uppercase text-[#34d399]">
+              Battery{reading?.batterySocPct != null ? ` ${reading.batterySocPct}%` : ''}
+            </div>
+            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.batteryVoltage, 2, ' V')}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">
+              {fmtOpt(reading?.batteryCurrent, 1, 'A')} · {fmtOpt(reading?.batteryTempC, 0, '°C')}
+            </div>
+          </div>
+        </div>
+
+        {/* Energy Yield Row */}
+        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <MiniStat label="Today PV" value={fmtOpt(reading?.todayGenKwh, 2, ' kWh')} accent="text-[#fbbf24]" />
+          <MiniStat label="Total PV" value={fmtOpt(reading?.totalGenKwh, 1, ' kWh')} accent="text-[#34d399]" />
+          <MiniStat label="Today Load" value={fmtOpt(reading?.todayConsumedKwh, 2, ' kWh')} accent="text-[#fb923c]" />
+          <MiniStat label="Total Load" value={fmtOpt(reading?.totalConsumedKwh, 1, ' kWh')} accent="text-[#38bdf8]" />
+        </div>
+
         <div className="mb-3 grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -390,7 +480,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
                 : 'border-[#222d3d] bg-[#0b1018] text-[#8b99ab]'
             }`}
           >
-            <Wifi className="h-4 w-4" /> WiFi (TCP / Bridge)
+            <Wifi className="h-4 w-4" /> WiFi (Bridge)
           </button>
           <button
             type="button"
@@ -411,7 +501,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         {cfg.transport === 'wifi' ? (
           <div className="space-y-3">
             <div className="rounded-lg border border-[#f59e0b]/30 bg-[#1a150b] px-3 py-2 text-xs text-[#fcd34d]">
-              <strong>Direct raw TCP WiFi</strong> (e.g. eBOX-WIFI-01 <code className="font-mono">10.10.100.254:8899</code> or port <code className="font-mono">502</code>) runs directly inside the <strong>native Android APK (v3.2.0)</strong> with no bridge needed. In a web browser, connect via a local WebSocket-to-TCP bridge URL below.
+              <strong>Use Android APK v3.3.0</strong> for <strong>Auto Find EPEVER on WiFi</strong> (scans 9999/8899/8088/502) and direct TCP with zero bridge. Close the official Solar Guardian app first (single TCP slot).
             </div>
             <div className="grid gap-2 sm:grid-cols-3">
               <input
@@ -430,7 +520,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
                 <option value="modbus_tcp">Modbus-TCP</option>
               </select>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {connState === 'connected' ? (
                 <button
                   type="button"
@@ -448,13 +538,21 @@ export function EpeverView({ onToast }: EpeverViewProps) {
                   <PlugZap className="h-4 w-4" /> Connect WiFi Bridge
                 </button>
               )}
+              <label className="flex items-center gap-1.5 text-xs text-[#8b99ab]">
+                <input
+                  type="checkbox"
+                  checked={cfg.sendWake}
+                  onChange={(e) => setCfg((c) => ({ ...c, sendWake: e.target.checked }))}
+                />
+                Send RJ45-D wake frame (<code className="font-mono">20020000</code>)
+              </label>
             </div>
           </div>
         ) : (
           <div className="space-y-3">
             {!btSupported && (
               <div className="rounded-lg border border-[#ef4444]/30 bg-[#1f1214] px-3 py-2 text-xs text-[#fca5a5]">
-                This browser does not support Web Bluetooth. Use Chrome/Edge on Android or Desktop, or install the native Android APK.
+                Web Bluetooth not supported here. Use Chrome/Edge or the native Android APK v3.3.0.
               </div>
             )}
             <div className="flex flex-wrap gap-2">
@@ -478,7 +576,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
               )}
             </div>
             <p className="text-[11px] text-[#8b99ab]">
-              Supports eBOX-BLE-01 and generic 0xFFE0/0xFFF0 UART bridges. Newer encrypted RJ45 A/D dongles may use proprietary UUIDs (shown in diagnostics).
+              Supports built-in EPEVER BLE (0x2B14/0x2B10), eBOX-BLE-01 (0xFFE0/0xFFE1), 0xFFF0, and cross-service UART bridges.
             </p>
           </div>
         )}
@@ -515,45 +613,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <MetricCard
-          title="PV Solar Input"
-          accent="text-[#34d399]"
-          rows={[
-            ['Voltage', fmtOpt(reading?.pvVoltage, 1, ' V')],
-            ['Current', fmtOpt(reading?.pvCurrent, 2, ' A')],
-            ['Power', fmtOpt(reading?.pvPower, 0, ' W')],
-          ]}
-        />
-        <MetricCard
-          title="Grid / Utility In"
-          accent="text-[#38bdf8]"
-          rows={[
-            ['Voltage', fmtOpt(reading?.gridVoltage, 1, ' V')],
-            ['Current', fmtOpt(reading?.gridCurrent, 2, ' A')],
-            ['Power', fmtOpt(reading?.gridPower, 0, ' W')],
-          ]}
-        />
-        <MetricCard
-          title="AC Load Output"
-          accent="text-[#fbbf24]"
-          rows={[
-            ['Voltage', fmtOpt(reading?.loadVoltage, 1, ' V')],
-            ['Current', fmtOpt(reading?.loadCurrent, 2, ' A')],
-            ['Power', fmtOpt(reading?.loadPower, 0, ' W')],
-          ]}
-        />
-        <MetricCard
-          title="Battery & Temps"
-          accent="text-[#e6ecf2]"
-          rows={[
-            ['Battery', `${fmtOpt(reading?.batteryVoltage, 2, ' V')}${reading?.batterySocPct != null ? ` (${reading.batterySocPct}%)` : ''}`],
-            ['Bat / Chg', `${fmtOpt(reading?.batteryCurrent, 2, ' A')} / ${fmtOpt(reading?.batteryPower, 0, ' W')}`],
-            ['Temps', `${fmtOpt(reading?.batteryTempC, 1, '°C')} / ${fmtOpt(reading?.inverterTempC, 1, '°C')}`],
-          ]}
-        />
-      </div>
-
+      {/* Diagnostics */}
       <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-4 text-xs">
         <div className="mb-2 flex items-center justify-between text-[#8b99ab]">
           <span className="font-bold uppercase text-[#f59e0b]">Modbus Diagnostics (FC 0x04)</span>
@@ -570,18 +630,11 @@ export function EpeverView({ onToast }: EpeverViewProps) {
   );
 }
 
-function MetricCard({ title, accent, rows }: { title: string; accent: string; rows: Array<[string, string]> }) {
+function MiniStat({ label, value, accent }: { label: string; value: string; accent: string }) {
   return (
-    <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-3.5">
-      <div className={`mb-2 text-xs font-bold uppercase ${accent}`}>{title}</div>
-      <div className="space-y-1.5">
-        {rows.map(([k, v]) => (
-          <div key={k} className="flex items-center justify-between text-xs">
-            <span className="text-[#8b99ab]">{k}</span>
-            <span className="font-mono font-semibold text-[#e6ecf2]">{v}</span>
-          </div>
-        ))}
-      </div>
+    <div className="rounded-lg border border-[#222d3d] bg-[#0b1018] p-2.5 text-center">
+      <div className="text-[10px] uppercase text-[#8b99ab]">{label}</div>
+      <div className={`font-mono text-xs font-bold ${accent}`}>{value}</div>
     </div>
   );
 }

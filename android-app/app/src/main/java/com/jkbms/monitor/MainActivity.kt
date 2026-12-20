@@ -191,6 +191,11 @@ class MainActivity : ComponentActivity() {
                             svc.promoteToForeground()
                             svc.epever.connectWifi(host, port, proto)
                         },
+                        onEpeverScanWifiLan = {
+                            svc.promoteToForeground()
+                            svc.epever.scanWifiLan()
+                        },
+                        onEpeverToggleWakeInit = { svc.epever.setSendWakeInit(it) },
                         onEpeverStartBleScan = {
                             svc.promoteToForeground()
                             svc.epever.startBleScan()
@@ -263,6 +268,8 @@ private fun BmsRootScreen(
     onShareRemoteLink: (String) -> Unit,
     onEpeverSelectTransport: (String) -> Unit,
     onEpeverConnectWifi: (String, Int, String) -> Unit,
+    onEpeverScanWifiLan: () -> Unit,
+    onEpeverToggleWakeInit: (Boolean) -> Unit,
     onEpeverStartBleScan: () -> Unit,
     onEpeverConnectBle: (String, String) -> Unit,
     onEpeverDisconnect: () -> Unit,
@@ -445,6 +452,8 @@ private fun BmsRootScreen(
                     state = epeverState,
                     onSelectTransport = onEpeverSelectTransport,
                     onConnectWifi = onEpeverConnectWifi,
+                    onScanWifiLan = onEpeverScanWifiLan,
+                    onToggleWakeInit = onEpeverToggleWakeInit,
                     onStartBleScan = requestBleAndScan,
                     onConnectBle = onEpeverConnectBle,
                     onDisconnect = onEpeverDisconnect,

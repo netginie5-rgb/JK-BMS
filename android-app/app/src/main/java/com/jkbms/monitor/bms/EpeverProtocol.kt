@@ -4,16 +4,24 @@ import java.util.Locale
 
 /**
  * Strictly READ-ONLY EPEVER Inverter / Charge Controller Modbus protocol engine.
- * Only sends Function Code 0x04 (Read Input Registers). Never writes registers.
+ * Only sends Function Code 0x04 (Read Input Registers). Never writes controller registers.
  * Supports:
- *  - Modbus-RTU (with CRC-16/MODBUS) over Bluetooth LE or transparent WiFi TCP (eBOX-WIFI-01 :8899)
+ *  - Modbus-RTU (with CRC-16/MODBUS) over Bluetooth LE or transparent WiFi TCP (ports 9999/8899/8088)
  *  - Modbus-TCP (MBAP header, no CRC) over WiFi port 502 / TCP gateways
+ *  - Optional 4-byte EPEVER WiFi RJ45-D wake/init frame (20 02 00 00) before local polling
  *  - Profiles: UPower-Hi hybrid inverter (0x3500 block) and Tracer/XTRA/IPower (0x3100 block)
+ *  - Solar Guardian energy counters (0x3300 block: daily/total PV & Load kWh, battery min/max V)
  */
 
 data class EpeverRegisterBatch(
     val startAddr: Int,
     val qty: Int,
+)
+
+data class DiscoveredWifiEndpoint(
+    val host: String,
+    val port: Int,
+    val label: String,
 )
 
 data class EpeverReading(
@@ -33,6 +41,13 @@ data class EpeverReading(
     val batterySocPct: Int? = null,
     val batteryTempC: Double? = null,
     val inverterTempC: Double? = null,
+    val todayGenKwh: Double? = null,
+    val totalGenKwh: Double? = null,
+    val todayConsumedKwh: Double? = null,
+    val totalConsumedKwh: Double? = null,
+    val todayBatMaxV: Double? = null,
+    val todayBatMinV: Double? = null,
+    val chargingStage: String = "Standby",
     val profile: String = "Unknown",
     val slaveId: Int = 1,
     val transport: String = "WiFi",
@@ -51,8 +66,12 @@ data class EpeverUiState(
     val connState: String = "Disconnected", // Disconnected | Scanning | Connecting | Connected | Retrying | Failed
     val transport: String = "wifi", // wifi | ble
     val wifiHost: String = "10.10.100.254",
-    val wifiPort: Int = 8899,
+    val wifiPort: Int = 9999,
     val wifiProto: String = "auto", // auto | rtu_tcp | modbus_tcp
+    val sendWakeInit: Boolean = true,
+    val isScanningWifi: Boolean = false,
+    val wifiScanStatus: String = "",
+    val foundWifiEndpoints: List<DiscoveredWifiEndpoint> = emptyList(),
     val bleName: String = "",
     val bleAddress: String = "",
     val isScanning: Boolean = false,
@@ -73,7 +92,7 @@ data class EpeverUiState(
     val reconnectAttempt: Int = 0,
     val uuidInfo: String = "No BLE device connected yet.",
     val lastHex: String = "No Modbus frame received yet.",
-    val statusNote: String = "Choose WiFi (eBOX-WIFI-01 / TCP) or Bluetooth LE (read-only 0x04).",
+    val statusNote: String = "Tap Auto Find WiFi or Scan BLE (read-only FC 0x04).",
 )
 
 sealed class ModbusParseResult {
@@ -98,6 +117,12 @@ object EpeverProtocol {
     const val FC_READ_INPUT_REGS = 0x04
     const val FC_READ_EXCEPTION = 0x84
 
+    /** Magic wake/init command required by some EPEVER WiFi 2.4G RJ45-D adapters after reboot. */
+    val WIFI_WAKE_MAGIC = byteArrayOf(0x20, 0x02, 0x00, 0x00)
+
+    /** Common TCP ports used by EPEVER WiFi adapters & serial-to-WiFi bridges. */
+    val COMMON_WIFI_PORTS = listOf(9999, 8899, 8088, 502, 15000, 15002)
+
     // Strictly <= 8 registers per request so responses fit cleanly in default 20-byte BLE ATT MTU too.
     val UPOWER_BATCHES = listOf(
         EpeverRegisterBatch(0x3500, 4), // Grid V, A, P_L, P_H
@@ -105,14 +130,22 @@ object EpeverProtocol {
         EpeverRegisterBatch(0x3521, 2), // AC Load Output V, A
         EpeverRegisterBatch(0x3533, 1), // Inverter Heat Sink Temp
         EpeverRegisterBatch(0x331A, 1), // Real-time Battery Voltage
-        EpeverRegisterBatch(0x3100, 4), // Optional PV V, A, P_L, P_H (if exposed)
-        EpeverRegisterBatch(0x311A, 1), // Optional Battery SOC %
+        EpeverRegisterBatch(0x3100, 4), // PV V, A, P_L, P_H (if exposed)
+        EpeverRegisterBatch(0x311A, 1), // Battery SOC %
+        EpeverRegisterBatch(0x3201, 1), // Charging equipment status
+        EpeverRegisterBatch(0x3300, 6), // Max/Min Bat V today + Consumed energy today (L/H)
+        EpeverRegisterBatch(0x330A, 4), // Total consumed (L/H) + Today generated (L/H)
+        EpeverRegisterBatch(0x3312, 2), // Total generated (L/H)
     )
 
     val TRACER_BATCHES = listOf(
         EpeverRegisterBatch(0x3100, 8), // PV V/A/P_L/P_H + Charging V/A/P_L/P_H
         EpeverRegisterBatch(0x310C, 6), // Load V/A/P_L/P_H + Bat Temp + Device Temp
         EpeverRegisterBatch(0x311A, 1), // Battery SOC %
+        EpeverRegisterBatch(0x3201, 1), // Charging equipment status
+        EpeverRegisterBatch(0x3300, 6), // Max/Min Bat V today + Consumed energy today (L/H)
+        EpeverRegisterBatch(0x330A, 4), // Total consumed (L/H) + Today generated (L/H)
+        EpeverRegisterBatch(0x3312, 2), // Total generated (L/H)
         EpeverRegisterBatch(0x331A, 1), // Real-time Battery Voltage
     )
 
@@ -162,7 +195,7 @@ object EpeverProtocol {
         out[2] = 0x00
         out[3] = 0x00
         out[4] = 0x00
-        out[5] = 0x06 // Unit ID + FC + Start(2) + Qty(2)
+        out[5] = 0x06
         out[6] = (slaveId and 0xFF).toByte()
         out[7] = FC_READ_INPUT_REGS.toByte()
         out[8] = ((startAddr ushr 8) and 0xFF).toByte()
@@ -172,10 +205,6 @@ object EpeverProtocol {
         return out
     }
 
-    /**
-     * Parses a Modbus-RTU response from a rolling byte buffer, discarding noise prefix bytes
-     * if CRC validation fails.
-     */
     fun parseRtuResponse(buf: MutableList<Byte>, expectedSlave: Int? = null): ModbusParseResult {
         while (buf.size >= 5) {
             val slave = buf[0].toInt() and 0xFF
@@ -236,7 +265,6 @@ object EpeverProtocol {
         return ModbusParseResult.Incomplete
     }
 
-    /** Parses a Modbus-TCP MBAP response from a rolling byte buffer. */
     fun parseTcpResponse(buf: MutableList<Byte>): ModbusParseResult {
         while (buf.size >= 9) {
             val txId = ((buf[0].toInt() and 0xFF) shl 8) or (buf[1].toInt() and 0xFF)
@@ -295,6 +323,17 @@ object EpeverProtocol {
         return ((hi.toLong() and 0xFFFFL) shl 16) or (lo.toLong() and 0xFFFFL)
     }
 
+    private fun decodeChargingStage(statusReg: Int?): String {
+        if (statusReg == null) return "Standby"
+        val stageBits = (statusReg ushr 2) and 0x03
+        return when (stageBits) {
+            1 -> "Float"
+            2 -> "Boost"
+            3 -> "Equalize"
+            else -> if ((statusReg and 0x01) != 0) "Running" else "Standby"
+        }
+    }
+
     fun decodeRegisters(
         regs: Map<Int, Int>,
         profile: String,
@@ -314,6 +353,14 @@ object EpeverProtocol {
         val batW = u32Lwf(regs, 0x3106)?.let { it / 100.0 }
             ?: if (batV != null && batA != null) batV * batA else null
         val batSoc = u16(regs, 0x311A)?.coerceIn(0, 100)
+
+        val todayBatMaxV = u16(regs, 0x3300)?.let { it / 100.0 }
+        val todayBatMinV = u16(regs, 0x3301)?.let { it / 100.0 }
+        val todayConsumedKwh = u32Lwf(regs, 0x3304)?.let { it / 100.0 }
+        val totalConsumedKwh = u32Lwf(regs, 0x330A)?.let { it / 100.0 }
+        val todayGenKwh = u32Lwf(regs, 0x330C)?.let { it / 100.0 }
+        val totalGenKwh = u32Lwf(regs, 0x3312)?.let { it / 100.0 }
+        val chgStage = decodeChargingStage(u16(regs, 0x3201))
 
         return if (profile == "upower") {
             val gridV = u16(regs, 0x3500)?.let { it / 100.0 }
@@ -343,6 +390,13 @@ object EpeverProtocol {
                 batterySocPct = batSoc,
                 batteryTempC = batTemp,
                 inverterTempC = invTemp,
+                todayGenKwh = todayGenKwh,
+                totalGenKwh = totalGenKwh,
+                todayConsumedKwh = todayConsumedKwh,
+                totalConsumedKwh = totalConsumedKwh,
+                todayBatMaxV = todayBatMaxV,
+                todayBatMinV = todayBatMinV,
+                chargingStage = chgStage,
                 profile = "UPower-Hi",
                 slaveId = slaveId,
                 transport = transportLabel,
@@ -371,6 +425,13 @@ object EpeverProtocol {
                 batterySocPct = batSoc,
                 batteryTempC = batTemp,
                 inverterTempC = devTemp,
+                todayGenKwh = todayGenKwh,
+                totalGenKwh = totalGenKwh,
+                todayConsumedKwh = todayConsumedKwh,
+                totalConsumedKwh = totalConsumedKwh,
+                todayBatMaxV = todayBatMaxV,
+                todayBatMinV = todayBatMinV,
+                chargingStage = chgStage,
                 profile = "Tracer/IPower",
                 slaveId = slaveId,
                 transport = transportLabel,

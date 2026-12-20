@@ -24,6 +24,11 @@ export interface EpeverReading {
   batterySocPct: number | null;
   batteryTempC: number | null;
   inverterTempC: number | null;
+  todayGenKwh: number | null;
+  totalGenKwh: number | null;
+  todayConsumedKwh: number | null;
+  totalConsumedKwh: number | null;
+  chargingStage: string;
   profile: string;
   slaveId: number;
   transport: string;
@@ -38,6 +43,10 @@ export type ModbusParseResult =
 
 export const EPEVER_STORAGE_KEY = 'jk_epever_cfg_v1';
 
+/** Magic 4-byte wake/init command for EPEVER WiFi 2.4G RJ45-D sticks */
+export const WIFI_WAKE_MAGIC = new Uint8Array(new ArrayBuffer(4));
+WIFI_WAKE_MAGIC.set([0x20, 0x02, 0x00, 0x00]);
+
 export const UPOWER_BATCHES: EpeverRegisterBatch[] = [
   { startAddr: 0x3500, qty: 4 },
   { startAddr: 0x3512, qty: 1 },
@@ -46,12 +55,20 @@ export const UPOWER_BATCHES: EpeverRegisterBatch[] = [
   { startAddr: 0x331a, qty: 1 },
   { startAddr: 0x3100, qty: 4 },
   { startAddr: 0x311a, qty: 1 },
+  { startAddr: 0x3201, qty: 1 },
+  { startAddr: 0x3300, qty: 6 },
+  { startAddr: 0x330a, qty: 4 },
+  { startAddr: 0x3312, qty: 2 },
 ];
 
 export const TRACER_BATCHES: EpeverRegisterBatch[] = [
   { startAddr: 0x3100, qty: 8 },
   { startAddr: 0x310c, qty: 6 },
   { startAddr: 0x311a, qty: 1 },
+  { startAddr: 0x3201, qty: 1 },
+  { startAddr: 0x3300, qty: 6 },
+  { startAddr: 0x330a, qty: 4 },
+  { startAddr: 0x3312, qty: 2 },
   { startAddr: 0x331a, qty: 1 },
 ];
 
@@ -209,6 +226,15 @@ function u32Lwf(map: Map<number, number>, lowAddr: number): number | null {
   return (((hi & 0xffff) << 16) | (lo & 0xffff)) >>> 0;
 }
 
+function decodeStage(statusReg: number | null): string {
+  if (statusReg === null) return 'Standby';
+  const bits = (statusReg >>> 2) & 0x03;
+  if (bits === 1) return 'Float';
+  if (bits === 2) return 'Boost';
+  if (bits === 3) return 'Equalize';
+  return (statusReg & 0x01) !== 0 ? 'Running' : 'Standby';
+}
+
 export function decodeEpeverRegisters(
   regs: Map<number, number>,
   profile: 'upower' | 'tracer',
@@ -237,6 +263,12 @@ export function decodeEpeverRegisters(
         : null;
   const socRaw = u16(regs, 0x311a);
   const batterySocPct = socRaw !== null ? Math.max(0, Math.min(100, socRaw)) : null;
+
+  const todayConsumedKwh = u32Lwf(regs, 0x3304) !== null ? u32Lwf(regs, 0x3304)! / 100 : null;
+  const totalConsumedKwh = u32Lwf(regs, 0x330a) !== null ? u32Lwf(regs, 0x330a)! / 100 : null;
+  const todayGenKwh = u32Lwf(regs, 0x330c) !== null ? u32Lwf(regs, 0x330c)! / 100 : null;
+  const totalGenKwh = u32Lwf(regs, 0x3312) !== null ? u32Lwf(regs, 0x3312)! / 100 : null;
+  const chargingStage = decodeStage(u16(regs, 0x3201));
 
   if (profile === 'upower') {
     const gridV = u16(regs, 0x3500) !== null ? u16(regs, 0x3500)! / 100 : null;
@@ -270,6 +302,11 @@ export function decodeEpeverRegisters(
       batterySocPct,
       batteryTempC: batTemp,
       inverterTempC: invTemp,
+      todayGenKwh,
+      totalGenKwh,
+      todayConsumedKwh,
+      totalConsumedKwh,
+      chargingStage,
       profile: 'UPower-Hi',
       slaveId,
       transport,
@@ -306,6 +343,11 @@ export function decodeEpeverRegisters(
     batterySocPct,
     batteryTempC: batTemp,
     inverterTempC: devTemp,
+    todayGenKwh,
+    totalGenKwh,
+    todayConsumedKwh,
+    totalConsumedKwh,
+    chargingStage,
     profile: 'Tracer/IPower',
     slaveId,
     transport,
