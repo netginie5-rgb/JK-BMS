@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bluetooth, PlugZap, Unplug, Wifi } from 'lucide-react';
+import { Bluetooth, PlugZap, Settings2, Unplug, Wifi } from 'lucide-react';
 import {
   buildReadInputRegistersRtu,
   buildReadInputRegistersTcp,
   bytesToHex,
+  CANDIDATE_SLAVES,
   decodeEpeverRegisters,
   EPEVER_STORAGE_KEY,
   fmtOpt,
   parseRtuResponse,
   parseTcpResponse,
+  probeBatchesFor,
   TRACER_BATCHES,
   UPOWER_BATCHES,
   WIFI_WAKE_MAGIC,
@@ -21,7 +23,6 @@ import {
 interface SavedCfg {
   transport: EpeverTransport;
   wsUrl: string;
-  wifiHost: string;
   wifiPort: number;
   wifiProto: EpeverWireProto;
   sendWake: boolean;
@@ -31,9 +32,8 @@ interface SavedCfg {
 
 const DEFAULT_CFG: SavedCfg = {
   transport: 'wifi',
-  wsUrl: 'ws://192.168.1.50:8765',
-  wifiHost: '10.10.100.254',
-  wifiPort: 9999,
+  wsUrl: '',
+  wifiPort: 8899,
   wifiProto: 'auto',
   sendWake: true,
   profilePref: 'auto',
@@ -80,17 +80,34 @@ function loadCfg(): SavedCfg {
   }
 }
 
+function statusClass(status?: string): string {
+  switch ((status ?? '').toLowerCase()) {
+    case 'generating':
+    case 'normal':
+    case 'active':
+    case 'charging':
+      return 'text-[#34d399]';
+    case 'low voltage':
+    case 'high voltage':
+    case 'abnormal':
+      return 'text-[#fb923c]';
+    case 'disconnected':
+      return 'text-[#f87171]';
+    case 'idle':
+      return 'text-[#fbbf24]';
+    default:
+      return 'text-[#cbd5e1]';
+  }
+}
+
 export function EpeverView({ onToast }: EpeverViewProps) {
   const [cfg, setCfg] = useState<SavedCfg>(loadCfg);
+  const [showBridgeOption, setShowBridgeOption] = useState(false);
   const [connState, setConnState] = useState<'disconnected' | 'connecting' | 'connected' | 'failed'>('disconnected');
   const [statusNote, setStatusNote] = useState(
-    'Close official Solar Guardian app first. Use Android APK v3.3.0 for Auto Find WiFi LAN & direct TCP.',
+    'Tap Connect to monitor your EPEVER inverter. Close the official Solar Guardian app first.',
   );
   const [reading, setReading] = useState<EpeverReading | null>(null);
-  const [framesOk, setFramesOk] = useState(0);
-  const [framesBad, setFramesBad] = useState(0);
-  const [lastHex, setLastHex] = useState('No Modbus frame received yet.');
-  const [uuidInfo, setUuidInfo] = useState('Not connected.');
 
   const wsRef = useRef<WebSocket | null>(null);
   const bleDeviceRef = useRef<BleGattLike['device'] | null>(null);
@@ -143,15 +160,20 @@ export function EpeverView({ onToast }: EpeverViewProps) {
     if (probingRef.current) {
       const profs: Array<'upower' | 'tracer'> =
         cfg.profilePref === 'upower' ? ['upower'] : cfg.profilePref === 'tracer' ? ['tracer'] : ['upower', 'tracer'];
-      const slaves = cfg.slavePref > 0 ? [cfg.slavePref] : [1, 3, 10];
-      const combos: Array<{ p: 'upower' | 'tracer'; s: number }> = [];
-      profs.forEach((p) => slaves.forEach((s) => combos.push({ p, s })));
+      const slaves = cfg.slavePref > 0 ? [cfg.slavePref] : CANDIDATE_SLAVES;
+      const combos: Array<{ p: 'upower' | 'tracer'; s: number; startAddr: number; qty: number }> = [];
+      profs.forEach((p) => {
+        const pBatches = probeBatchesFor(p);
+        slaves.forEach((s) => {
+          pBatches.forEach((b) => combos.push({ p, s, startAddr: b.startAddr, qty: b.qty }));
+        });
+      });
       const pick = combos[probeStepRef.current % combos.length];
       probeStepRef.current += 1;
       return {
         slaveId: pick.s,
-        startAddr: pick.p === 'upower' ? 0x3500 : 0x3100,
-        qty: 4,
+        startAddr: pick.startAddr,
+        qty: pick.qty,
         isProbe: true,
         profile: pick.p,
       };
@@ -188,11 +210,8 @@ export function EpeverView({ onToast }: EpeverViewProps) {
     }
     parsed.registers.forEach((v, idx) => regCacheRef.current.set(pending.startAddr + idx, v));
     const hex = bytesToHex(parsed.raw);
-    setFramesOk((c) => c + 1);
-    setLastHex(hex);
-    setStatusNote(
-      `Live ${transportLabel} · ${activeWireRef.current} · Slave ${activeSlaveRef.current} · ${activeProfileRef.current === 'upower' ? 'UPower-Hi' : 'Tracer/IPower'}`,
-    );
+    const modelLabel = activeProfileRef.current === 'upower' ? 'UPower-Hi' : 'Tracer/IPower';
+    setStatusNote(`Live · ${modelLabel}`);
     setReading(
       decodeEpeverRegisters(
         regCacheRef.current,
@@ -205,16 +224,22 @@ export function EpeverView({ onToast }: EpeverViewProps) {
     );
   };
 
-  const connectWsBridge = () => {
-    stopAll();
+  const connectWifi = () => {
     const url = cfg.wsUrl.trim();
-    if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
-      setConnState('failed');
-      setStatusNote('Enter a valid ws:// or wss:// WebSocket-to-TCP bridge URL.');
+    if (!url) {
+      setShowBridgeOption(true);
+      setStatusNote('For direct WiFi auto-connect, open the Android app (v3.4.0) or enter a local bridge link below.');
       return;
     }
+    if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
+      setConnState('failed');
+      setShowBridgeOption(true);
+      setStatusNote('Invalid bridge link format.');
+      return;
+    }
+    stopAll();
     setConnState('connecting');
-    setStatusNote(`Opening ${url}…`);
+    setStatusNote('Connecting to inverter…');
     regCacheRef.current.clear();
     rxBufRef.current = [];
     probingRef.current = cfg.profilePref === 'auto' || cfg.slavePref === 0;
@@ -233,11 +258,10 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         if (cfg.sendWake) {
           ws.send(WIFI_WAKE_MAGIC);
         }
-        setStatusNote(`Connected to ${url}. Polling read-only 0x04…`);
-        onToast('EPEVER WiFi bridge connected', 'ok');
+        setStatusNote('Reading inverter data…');
+        onToast('EPEVER inverter connected', 'ok');
         pollTimerRef.current = window.setInterval(() => {
           if (ws.readyState !== WebSocket.OPEN) return;
-          if (awaitingRef.current) setFramesBad((c) => c + 1);
           const spec = nextQuerySpec();
           awaitingRef.current = spec;
           rxBufRef.current = [];
@@ -255,7 +279,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       };
       ws.onerror = () => {
         setConnState('failed');
-        setStatusNote('WebSocket bridge error. For direct TCP (9999/8088/8899/502), use Android APK v3.3.0.');
+        setStatusNote('Could not reach inverter. Use Android app v3.4.0 for automatic WiFi discovery.');
       };
       ws.onclose = () => {
         if (pollTimerRef.current !== null) {
@@ -266,18 +290,18 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       };
     } catch {
       setConnState('failed');
-      setStatusNote('Could not open WebSocket bridge URL.');
+      setStatusNote('Could not connect to inverter.');
     }
   };
 
   const connectBle = async () => {
     if (!btSupported) {
-      onToast('Web Bluetooth not supported in this browser', 'bd');
+      onToast('Bluetooth is not supported in this browser', 'bd');
       return;
     }
     stopAll();
     setConnState('connecting');
-    setStatusNote('Select your EPEVER / XTRA / eBOX-BLE-01 adapter…');
+    setStatusNote('Select your EPEVER inverter…');
     try {
       const nav = navigator as unknown as {
         bluetooth: {
@@ -296,14 +320,13 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       bleDeviceRef.current = dev;
       dev.addEventListener('gattserverdisconnected', () => {
         stopAll();
-        setStatusNote('EPEVER BLE disconnected.');
+        setStatusNote('Disconnected from inverter.');
       });
       const server = await dev.gatt!.connect();
       const svcs = await server.getPrimaryServices();
 
       let notifyC: BleCharLike | null = null;
       let writeC: BleCharLike | null = null;
-      let used = '';
       let ch2b10: BleCharLike | null = null;
       let ch2b14: BleCharLike | null = null;
       let anyN: BleCharLike | null = null;
@@ -326,7 +349,6 @@ export function EpeverView({ onToast }: EpeverViewProps) {
           if (n && w) {
             notifyC = n;
             writeC = w;
-            used = `${svc.uuid.slice(0, 8)} (${n.uuid.slice(4, 8)}/${w.uuid.slice(4, 8)})`;
           }
         }
       }
@@ -334,26 +356,22 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       if (ch2b10 && ch2b14) {
         notifyC = ch2b10;
         writeC = ch2b14;
-        used = 'EPEVER 0x2B14 / 0x2B10';
       } else if ((!notifyC || !writeC) && anyN && anyW) {
         notifyC = anyN;
         writeC = anyW;
-        used = `Cross (${anyN.uuid.slice(4, 8)}/${anyW.uuid.slice(4, 8)})`;
       }
 
       if (!notifyC || !writeC) {
         setConnState('failed');
-        setUuidInfo(`Services: ${svcs.map((s) => s.uuid.slice(0, 8)).join(', ') || 'none'}`);
-        setStatusNote('No compatible UART BLE service found. Close Solar Guardian app and retry.');
+        setStatusNote('Incompatible inverter adapter. Close Solar Guardian app and retry.');
         return;
       }
 
-      setUuidInfo(used);
       await notifyC.startNotifications();
       notifyC.addEventListener('characteristicvaluechanged', (ev) => {
         const dv = ev.target?.value;
         if (!dv) return;
-        handleIncoming(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength), 'BLE');
+        handleIncoming(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength), 'Bluetooth');
       });
 
       activeWireRef.current = 'RTU-BLE';
@@ -366,12 +384,11 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       if (cfg.slavePref > 0) activeSlaveRef.current = cfg.slavePref;
 
       setConnState('connected');
-      setStatusNote(`BLE connected (${dev.name || 'EPEVER'} · ${used}). Probing read-only 0x04…`);
-      onToast('EPEVER BLE connected', 'ok');
+      setStatusNote(`Connected to ${dev.name || 'EPEVER Inverter'} · Reading data…`);
+      onToast('EPEVER Bluetooth connected', 'ok');
 
       pollTimerRef.current = window.setInterval(async () => {
         if (!dev.gatt?.connected || !writeC) return;
-        if (awaitingRef.current) setFramesBad((c) => c + 1);
         const spec = nextQuerySpec();
         awaitingRef.current = spec;
         rxBufRef.current = [];
@@ -383,91 +400,85 @@ export function EpeverView({ onToast }: EpeverViewProps) {
             await writeC.writeValue(frame);
           }
         } catch {
-          setFramesBad((c) => c + 1);
+          // Ignore transient write error
         }
       }, 1200);
-    } catch (e) {
+    } catch {
       setConnState('disconnected');
-      setStatusNote(e instanceof Error ? e.message : 'BLE connection cancelled.');
+      setStatusNote('Bluetooth connection cancelled.');
     }
   };
 
+  const soc = reading?.batterySocPct ?? null;
+  const pvActive = (reading?.pvPower ?? 0) > 2;
+  const gridActive = (reading?.gridPower ?? 0) > 2;
+  const loadActive = (reading?.loadPower ?? 0) > 2;
+  const batActive = Math.abs(reading?.batteryPower ?? 0) > 2;
+
   return (
     <div className="space-y-4">
-      {/* Header + Status */}
+      {/* Clean Header + Connection Control */}
       <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-bold text-[#e6ecf2]">Solar Guardian · EPEVER Monitor (Read-Only)</h2>
-            <p className="text-xs text-[#8b99ab]">{statusNote}</p>
-          </div>
-          <span
-            className={`rounded-md px-2.5 py-1 text-[11px] font-semibold uppercase ${
-              connState === 'connected'
-                ? 'bg-[#10b981]/15 text-[#34d399]'
-                : connState === 'connecting'
-                  ? 'bg-[#f59e0b]/15 text-[#fbbf24]'
-                  : connState === 'failed'
-                    ? 'bg-[#ef4444]/15 text-[#f87171]'
-                    : 'bg-[#1d2635] text-[#8b99ab]'
-            }`}
-          >
-            {connState}
-          </span>
-        </div>
-
-        {/* Solar Guardian Power Flow Grid */}
-        <div className="mb-4 grid grid-cols-3 items-center gap-2 rounded-xl border border-[#222d3d] bg-[#0b1018] p-3 text-center">
-          <div className="col-start-2 rounded-lg border border-[#f59e0b]/50 bg-[#111722] p-2">
-            <div className="text-[10px] font-bold uppercase text-[#fbbf24]">PV Solar</div>
-            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.pvPower, 0, ' W')}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">
-              {fmtOpt(reading?.pvVoltage, 1, 'V')} · {fmtOpt(reading?.pvCurrent, 1, 'A')}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                connState === 'connected'
+                  ? 'bg-[#34d399]'
+                  : connState === 'connecting'
+                    ? 'bg-[#fbbf24]'
+                    : connState === 'failed'
+                      ? 'bg-[#f87171]'
+                      : 'bg-[#64748b]'
+              }`}
+            />
+            <div>
+              <h2 className="text-sm font-bold text-[#e6ecf2]">EPEVER Inverter</h2>
+              <p className="text-xs text-[#8b99ab]">{statusNote}</p>
             </div>
           </div>
 
-          <div className="col-start-1 row-start-2 rounded-lg border border-[#38bdf8]/50 bg-[#111722] p-2">
-            <div className="text-[10px] font-bold uppercase text-[#38bdf8]">Grid In</div>
-            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.gridPower, 0, ' W')}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">{fmtOpt(reading?.gridVoltage, 1, 'V')}</div>
-          </div>
-
-          <div className="col-start-2 row-start-2 rounded-xl border border-[#f59e0b] bg-[#161c28] p-2.5">
-            <div className="text-[10px] font-bold uppercase text-[#fbbf24]">Inverter</div>
-            <div className="text-xs font-bold text-[#e6ecf2]">{reading?.profile ?? 'EPEVER'}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">
-              {reading?.chargingStage ?? 'Standby'} · {fmtOpt(reading?.inverterTempC, 0, '°C')}
-            </div>
-          </div>
-
-          <div className="col-start-3 row-start-2 rounded-lg border border-[#fb923c]/50 bg-[#111722] p-2">
-            <div className="text-[10px] font-bold uppercase text-[#fb923c]">AC Load</div>
-            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.loadPower, 0, ' W')}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">
-              {fmtOpt(reading?.loadVoltage, 0, 'V')} · {fmtOpt(reading?.loadCurrent, 1, 'A')}
-            </div>
-          </div>
-
-          <div className="col-start-2 row-start-3 rounded-lg border border-[#10b981]/50 bg-[#111722] p-2">
-            <div className="text-[10px] font-bold uppercase text-[#34d399]">
-              Battery{reading?.batterySocPct != null ? ` ${reading.batterySocPct}%` : ''}
-            </div>
-            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.batteryVoltage, 2, ' V')}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">
-              {fmtOpt(reading?.batteryCurrent, 1, 'A')} · {fmtOpt(reading?.batteryTempC, 0, '°C')}
-            </div>
+          <div className="flex items-center gap-2">
+            {cfg.transport === 'wifi' && (
+              <button
+                type="button"
+                onClick={() => setShowBridgeOption((v) => !v)}
+                aria-label="Connection options"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#222d3d] bg-[#0b1018] text-[#8b99ab] hover:text-[#e6ecf2] cursor-pointer"
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {connState === 'connected' || connState === 'connecting' ? (
+              <button
+                type="button"
+                onClick={stopAll}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#ef4444]/50 bg-[#ef4444]/15 px-3.5 py-1.5 text-xs font-semibold text-[#f87171] cursor-pointer"
+              >
+                <Unplug className="h-3.5 w-3.5" /> Disconnect
+              </button>
+            ) : cfg.transport === 'wifi' ? (
+              <button
+                type="button"
+                onClick={connectWifi}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#f59e0b] px-4 py-1.5 text-xs font-bold text-[#090d12] cursor-pointer"
+              >
+                <PlugZap className="h-3.5 w-3.5" /> Connect
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!btSupported}
+                onClick={connectBle}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#38bdf8] px-4 py-1.5 text-xs font-bold text-[#090d12] disabled:opacity-50 cursor-pointer"
+              >
+                <Bluetooth className="h-3.5 w-3.5" /> Scan & Connect
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Energy Yield Row */}
-        <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <MiniStat label="Today PV" value={fmtOpt(reading?.todayGenKwh, 2, ' kWh')} accent="text-[#fbbf24]" />
-          <MiniStat label="Total PV" value={fmtOpt(reading?.totalGenKwh, 1, ' kWh')} accent="text-[#34d399]" />
-          <MiniStat label="Today Load" value={fmtOpt(reading?.todayConsumedKwh, 2, ' kWh')} accent="text-[#fb923c]" />
-          <MiniStat label="Total Load" value={fmtOpt(reading?.totalConsumedKwh, 1, ' kWh')} accent="text-[#38bdf8]" />
-        </div>
-
-        <div className="mb-3 grid grid-cols-2 gap-2">
+        <div className="mt-3 grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => {
@@ -480,7 +491,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
                 : 'border-[#222d3d] bg-[#0b1018] text-[#8b99ab]'
             }`}
           >
-            <Wifi className="h-4 w-4" /> WiFi (Bridge)
+            <Wifi className="h-4 w-4" /> WiFi
           </button>
           <button
             type="button"
@@ -494,138 +505,189 @@ export function EpeverView({ onToast }: EpeverViewProps) {
                 : 'border-[#222d3d] bg-[#0b1018] text-[#8b99ab]'
             }`}
           >
-            <Bluetooth className="h-4 w-4" /> Bluetooth (BLE)
+            <Bluetooth className="h-4 w-4" /> Bluetooth
           </button>
         </div>
 
-        {cfg.transport === 'wifi' ? (
-          <div className="space-y-3">
-            <div className="rounded-lg border border-[#f59e0b]/30 bg-[#1a150b] px-3 py-2 text-xs text-[#fcd34d]">
-              <strong>Use Android APK v3.3.0</strong> for <strong>Auto Find EPEVER on WiFi</strong> (scans 9999/8899/8088/502) and direct TCP with zero bridge. Close the official Solar Guardian app first (single TCP slot).
-            </div>
-            <div className="grid gap-2 sm:grid-cols-3">
-              <input
-                value={cfg.wsUrl}
-                onChange={(e) => setCfg((c) => ({ ...c, wsUrl: e.target.value }))}
-                placeholder="ws://192.168.1.50:8765"
-                className="rounded-lg border border-[#222d3d] bg-[#0b1018] px-3 py-2 text-xs font-mono text-[#e6ecf2] sm:col-span-2"
-              />
-              <select
-                value={cfg.wifiProto}
-                onChange={(e) => setCfg((c) => ({ ...c, wifiProto: e.target.value as EpeverWireProto }))}
-                className="rounded-lg border border-[#222d3d] bg-[#0b1018] px-3 py-2 text-xs text-[#e6ecf2]"
-              >
-                <option value="auto">Auto Proto</option>
-                <option value="rtu_tcp">RTU-over-TCP</option>
-                <option value="modbus_tcp">Modbus-TCP</option>
-              </select>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {connState === 'connected' ? (
-                <button
-                  type="button"
-                  onClick={stopAll}
-                  className="inline-flex items-center gap-2 rounded-lg border border-[#ef4444]/50 bg-[#ef4444]/15 px-4 py-2 text-xs font-semibold text-[#f87171] cursor-pointer"
-                >
-                  <Unplug className="h-4 w-4" /> Disconnect
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={connectWsBridge}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#f59e0b] px-4 py-2 text-xs font-bold text-[#090d12] cursor-pointer"
-                >
-                  <PlugZap className="h-4 w-4" /> Connect WiFi Bridge
-                </button>
-              )}
-              <label className="flex items-center gap-1.5 text-xs text-[#8b99ab]">
-                <input
-                  type="checkbox"
-                  checked={cfg.sendWake}
-                  onChange={(e) => setCfg((c) => ({ ...c, sendWake: e.target.checked }))}
-                />
-                Send RJ45-D wake frame (<code className="font-mono">20020000</code>)
-              </label>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {!btSupported && (
-              <div className="rounded-lg border border-[#ef4444]/30 bg-[#1f1214] px-3 py-2 text-xs text-[#fca5a5]">
-                Web Bluetooth not supported here. Use Chrome/Edge or the native Android APK v3.3.0.
-              </div>
-            )}
-            <div className="flex flex-wrap gap-2">
-              {connState === 'connected' ? (
-                <button
-                  type="button"
-                  onClick={stopAll}
-                  className="inline-flex items-center gap-2 rounded-lg border border-[#ef4444]/50 bg-[#ef4444]/15 px-4 py-2 text-xs font-semibold text-[#f87171] cursor-pointer"
-                >
-                  <Unplug className="h-4 w-4" /> Disconnect BLE
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!btSupported}
-                  onClick={connectBle}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#38bdf8] px-4 py-2 text-xs font-bold text-[#090d12] disabled:opacity-50 cursor-pointer"
-                >
-                  <Bluetooth className="h-4 w-4" /> Pair EPEVER BLE
-                </button>
-              )}
-            </div>
+        {cfg.transport === 'wifi' && showBridgeOption && (
+          <div className="mt-3 space-y-2 border-t border-[#222d3d] pt-3">
             <p className="text-[11px] text-[#8b99ab]">
-              Supports built-in EPEVER BLE (0x2B14/0x2B10), eBOX-BLE-01 (0xFFE0/0xFFE1), 0xFFF0, and cross-service UART bridges.
+              Browsers require a local bridge for WiFi. For 1-tap automatic WiFi connection with no setup, use the Android app v3.4.0.
             </p>
+            <input
+              value={cfg.wsUrl}
+              onChange={(e) => setCfg((c) => ({ ...c, wsUrl: e.target.value }))}
+              placeholder="Optional local bridge link"
+              className="w-full rounded-lg border border-[#222d3d] bg-[#0b1018] px-3 py-2 text-xs text-[#e6ecf2]"
+            />
           </div>
         )}
+      </div>
 
-        <div className="mt-3 flex flex-wrap gap-2 border-t border-[#222d3d] pt-3">
-          {(['auto', 'upower', 'tracer'] as EpeverProfilePref[]).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setCfg((c) => ({ ...c, profilePref: p }))}
-              className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
-                cfg.profilePref === p
-                  ? 'border-[#14b8a6] bg-[#14b8a6]/15 text-[#2dd4bf]'
-                  : 'border-[#222d3d] bg-[#0b1018] text-[#8b99ab]'
-              }`}
-            >
-              {p === 'auto' ? 'Auto Profile' : p === 'upower' ? 'UPower-Hi' : 'Tracer/IPower'}
-            </button>
-          ))}
-          {[0, 1, 3, 10].map((id) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setCfg((c) => ({ ...c, slavePref: id }))}
-              className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
-                cfg.slavePref === id
-                  ? 'border-[#f59e0b] bg-[#f59e0b]/15 text-[#fbbf24]'
-                  : 'border-[#222d3d] bg-[#0b1018] text-[#8b99ab]'
-              }`}
-            >
-              {id === 0 ? 'Auto ID' : `ID ${id}`}
-            </button>
-          ))}
+      {/* Spacious Power Flow Diagram */}
+      <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#fbbf24]">Power Flow</h3>
+          <span className="text-[11px] font-medium text-[#8b99ab]">{reading?.chargingStage ?? 'Standby'}</span>
+        </div>
+
+        <div className="grid grid-cols-3 items-center gap-4 rounded-xl border border-[#222d3d] bg-[#0b1018] p-4 text-center">
+          <div className={`col-start-2 rounded-lg border bg-[#111722] p-2.5 ${pvActive ? 'border-[#f59e0b]' : 'border-[#f59e0b]/40'}`}>
+            <div className="text-[10px] font-bold uppercase text-[#fbbf24]">PV Solar</div>
+            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.pvPower, 0, ' W')}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">
+              {fmtOpt(reading?.pvVoltage, 1, 'V')} · {fmtOpt(reading?.pvCurrent, 1, 'A')}
+            </div>
+          </div>
+
+          <div className={`col-start-1 row-start-2 rounded-lg border bg-[#111722] p-2.5 ${gridActive ? 'border-[#38bdf8]' : 'border-[#38bdf8]/40'}`}>
+            <div className="text-[10px] font-bold uppercase text-[#38bdf8]">Utility / Grid</div>
+            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.gridPower, 0, ' W')}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">{fmtOpt(reading?.gridVoltage, 1, 'V')}</div>
+          </div>
+
+          <div className="col-start-2 row-start-2 rounded-xl border border-[#f59e0b] bg-[#161c28] p-3">
+            <div className="text-[10px] font-bold uppercase text-[#fbbf24]">Inverter</div>
+            <div className="text-xs font-bold text-[#e6ecf2]">{reading?.profile ?? 'EPEVER'}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">{fmtOpt(reading?.inverterTempC, 0, '°C')}</div>
+          </div>
+
+          <div className={`col-start-3 row-start-2 rounded-lg border bg-[#111722] p-2.5 ${loadActive ? 'border-[#fb923c]' : 'border-[#fb923c]/40'}`}>
+            <div className="text-[10px] font-bold uppercase text-[#fb923c]">AC Load</div>
+            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.loadPower, 0, ' W')}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">
+              {fmtOpt(reading?.loadVoltage, 0, 'V')} · {fmtOpt(reading?.loadCurrent, 1, 'A')}
+            </div>
+          </div>
+
+          <div className={`col-start-2 row-start-3 rounded-lg border bg-[#111722] p-2.5 ${batActive ? 'border-[#10b981]' : 'border-[#10b981]/40'}`}>
+            <div className="text-[10px] font-bold uppercase text-[#34d399]">
+              Battery{soc !== null ? ` ${soc}%` : ''}
+            </div>
+            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.batteryVoltage, 2, ' V')}</div>
+            <div className="font-mono text-[10px] text-[#8b99ab]">
+              {fmtOpt(reading?.batteryCurrent, 1, 'A')} · {fmtOpt(reading?.batteryTempC, 0, '°C')}
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Diagnostics */}
-      <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-4 text-xs">
-        <div className="mb-2 flex items-center justify-between text-[#8b99ab]">
-          <span className="font-bold uppercase text-[#f59e0b]">Modbus Diagnostics (FC 0x04)</span>
-          <span className="font-mono">
-            OK {framesOk} · ERR {framesBad}
-          </span>
-        </div>
-        {cfg.transport === 'ble' && <p className="mb-1 text-[#8b99ab]">GATT UUID: {uuidInfo}</p>}
-        <pre className="overflow-x-auto rounded-lg border border-[#222d3d] bg-[#0b1018] p-2.5 font-mono text-[11px] text-[#cbd5e1]">
-          {lastHex}
-        </pre>
+      {/* Energy Summary */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <MiniStat label="PV Today" value={fmtOpt(reading?.pvTodayKwh, 2, ' kWh')} accent="text-[#fbbf24]" />
+        <MiniStat label="PV Total" value={fmtOpt(reading?.pvTotalKwh, 1, ' kWh')} accent="text-[#34d399]" />
+        <MiniStat label="Load Today" value={fmtOpt(reading?.loadTodayKwh, 2, ' kWh')} accent="text-[#fb923c]" />
+        <MiniStat label="Load Total" value={fmtOpt(reading?.loadTotalKwh, 1, ' kWh')} accent="text-[#38bdf8]" />
       </div>
+
+      {/* 4 Complete Detail Cards */}
+      <div className="grid gap-3 md:grid-cols-2">
+        {/* PV Solar Details */}
+        <DetailCard title="PV Solar Details" badge={reading?.pvStatus ?? 'Standby'} badgeClass={statusClass(reading?.pvStatus)}>
+          <div className="grid grid-cols-3 gap-2">
+            <MiniStat label="Power" value={fmtOpt(reading?.pvPower, 0, ' W')} accent="text-[#fbbf24]" />
+            <MiniStat label="Voltage" value={fmtOpt(reading?.pvVoltage, 1, ' V')} accent="text-[#e6ecf2]" />
+            <MiniStat label="Current" value={fmtOpt(reading?.pvCurrent, 2, ' A')} accent="text-[#e6ecf2]" />
+          </div>
+          <div className="mt-2.5 divide-y divide-[#222d3d]/60 text-xs">
+            <DetailRow label="Status" value={reading?.pvStatus ?? 'Standby'} valueClass={statusClass(reading?.pvStatus)} />
+            <DetailRow label="Today Energy" value={fmtOpt(reading?.pvTodayKwh, 2, ' kWh')} valueClass="text-[#34d399]" />
+            <DetailRow label="Total Energy" value={fmtOpt(reading?.pvTotalKwh, 1, ' kWh')} valueClass="text-[#34d399]" />
+          </div>
+        </DetailCard>
+
+        {/* Utility / Grid Details */}
+        <DetailCard title="Utility / Grid Details" badge={reading?.gridStatus ?? 'Standby'} badgeClass={statusClass(reading?.gridStatus)}>
+          <div className="grid grid-cols-3 gap-2">
+            <MiniStat label="Power" value={fmtOpt(reading?.gridPower, 0, ' W')} accent="text-[#38bdf8]" />
+            <MiniStat label="Voltage" value={fmtOpt(reading?.gridVoltage, 1, ' V')} accent="text-[#e6ecf2]" />
+            <MiniStat label="Current" value={fmtOpt(reading?.gridCurrent, 2, ' A')} accent="text-[#e6ecf2]" />
+          </div>
+          <div className="mt-2.5 divide-y divide-[#222d3d]/60 text-xs">
+            <DetailRow label="Grid Status" value={reading?.gridStatus ?? 'Standby'} valueClass={statusClass(reading?.gridStatus)} />
+            <DetailRow label="Total Energy" value={fmtOpt(reading?.gridTotalKwh, 1, ' kWh')} valueClass="text-[#38bdf8]" />
+          </div>
+        </DetailCard>
+
+        {/* AC Load Details */}
+        <DetailCard title="AC Load Details" badge={reading?.loadStatus ?? 'Standby'} badgeClass={statusClass(reading?.loadStatus)}>
+          <div className="grid grid-cols-3 gap-2">
+            <MiniStat label="Power" value={fmtOpt(reading?.loadPower, 0, ' W')} accent="text-[#fb923c]" />
+            <MiniStat label="Voltage" value={fmtOpt(reading?.loadVoltage, 1, ' V')} accent="text-[#e6ecf2]" />
+            <MiniStat label="Current" value={fmtOpt(reading?.loadCurrent, 2, ' A')} accent="text-[#e6ecf2]" />
+          </div>
+          <div className="mt-2.5 divide-y divide-[#222d3d]/60 text-xs">
+            <DetailRow label="Load Status" value={reading?.loadStatus ?? 'Standby'} valueClass={statusClass(reading?.loadStatus)} />
+            <DetailRow label="Today Energy" value={fmtOpt(reading?.loadTodayKwh, 2, ' kWh')} valueClass="text-[#fb923c]" />
+            <DetailRow label="Total Energy" value={fmtOpt(reading?.loadTotalKwh, 1, ' kWh')} valueClass="text-[#38bdf8]" />
+          </div>
+        </DetailCard>
+
+        {/* Battery & Inverter Details */}
+        <DetailCard title="Battery & Inverter Details" badge={reading?.chargingStage ?? 'Standby'} badgeClass="text-[#fbbf24]">
+          <div className="grid grid-cols-3 gap-2">
+            <MiniStat label="SOC" value={soc !== null ? `${soc}%` : '–'} accent={soc !== null && soc < 25 ? 'text-[#f87171]' : 'text-[#34d399]'} />
+            <MiniStat label="Voltage" value={fmtOpt(reading?.batteryVoltage, 2, ' V')} accent="text-[#34d399]" />
+            <MiniStat label="Current" value={fmtOpt(reading?.batteryCurrent, 2, ' A')} accent="text-[#e6ecf2]" />
+          </div>
+          {soc !== null && (
+            <div className="mt-2.5">
+              <div className="mb-1 flex justify-between text-[11px] text-[#8b99ab]">
+                <span>Battery Charge Level</span>
+                <span className="font-mono font-semibold text-[#e6ecf2]">{soc}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[#1d2635]">
+                <div
+                  className={`h-full transition-all ${soc < 20 ? 'bg-[#ef4444]' : soc < 45 ? 'bg-[#fb923c]' : 'bg-[#22c55e]'}`}
+                  style={{ width: `${Math.max(2, Math.min(100, soc))}%` }}
+                />
+              </div>
+            </div>
+          )}
+          <div className="mt-2.5 divide-y divide-[#222d3d]/60 text-xs">
+            <DetailRow
+              label="Battery Power"
+              value={fmtOpt(reading?.batteryPower, 1, ' W')}
+              valueClass={(reading?.batteryPower ?? 0) > 5 ? 'text-[#34d399]' : (reading?.batteryPower ?? 0) < -5 ? 'text-[#fb923c]' : 'text-[#e6ecf2]'}
+            />
+            <DetailRow label="Today Min / Max V" value={`${fmtOpt(reading?.todayBatMinV, 2)} / ${fmtOpt(reading?.todayBatMaxV, 2, ' V')}`} />
+            <DetailRow label="Battery Temp" value={fmtOpt(reading?.batteryTempC, 1, '°C')} valueClass={(reading?.batteryTempC ?? 0) > 45 ? 'text-[#f87171]' : 'text-[#e6ecf2]'} />
+            <DetailRow label="Inverter Temp" value={fmtOpt(reading?.inverterTempC, 1, '°C')} valueClass={(reading?.inverterTempC ?? 0) > 65 ? 'text-[#f87171]' : 'text-[#e6ecf2]'} />
+            <DetailRow label="Model Family" value={reading?.profile ?? 'Waiting'} />
+          </div>
+        </DetailCard>
+      </div>
+    </div>
+  );
+}
+
+function DetailCard({
+  title,
+  badge,
+  badgeClass,
+  children,
+}: {
+  title: string;
+  badge: string;
+  badgeClass: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-4">
+      <div className="mb-3 flex items-center justify-between">
+        <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#fbbf24]">{title}</h3>
+        <span className={`text-[11px] font-semibold ${badgeClass}`}>{badge}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function DetailRow({ label, value, valueClass = 'text-[#e6ecf2]' }: { label: string; value: string; valueClass?: string }) {
+  return (
+    <div className="flex items-center justify-between py-1.5">
+      <span className="text-[#8b99ab]">{label}</span>
+      <span className={`font-mono font-medium ${valueClass}`}>{value}</span>
     </div>
   );
 }

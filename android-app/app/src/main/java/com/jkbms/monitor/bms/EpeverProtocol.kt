@@ -4,13 +4,15 @@ import java.util.Locale
 
 /**
  * Strictly READ-ONLY EPEVER Inverter / Charge Controller Modbus protocol engine.
- * Only sends Function Code 0x04 (Read Input Registers). Never writes controller registers.
+ * Only sends Function Code 0x04 (Read Input Registers) — never writes controller registers.
  * Supports:
- *  - Modbus-RTU (with CRC-16/MODBUS) over Bluetooth LE or transparent WiFi TCP (ports 9999/8899/8088)
- *  - Modbus-TCP (MBAP header, no CRC) over WiFi port 502 / TCP gateways
- *  - Optional 4-byte EPEVER WiFi RJ45-D wake/init frame (20 02 00 00) before local polling
- *  - Profiles: UPower-Hi hybrid inverter (0x3500 block) and Tracer/XTRA/IPower (0x3100 block)
- *  - Solar Guardian energy counters (0x3300 block: daily/total PV & Load kWh, battery min/max V)
+ *  - UPower-Hi / UP-Hi hybrid inverter registers:
+ *      Utility/Grid: 0x3500 (V, A, P, Total kWh @ 0x350F, State @ 0x3511)
+ *      AC Load:      0x3521 (V, A, Total kWh @ 0x3530, Heatsink Temp @ 0x3533)
+ *      PV Solar:     0x3549 (V, A, P, Total kWh @ 0x3557)
+ *      Battery:      0x3580 (V, A, SOC @ 0x3586, Temp @ 0x3512)
+ *  - Tracer / XTRA / IPower registers:
+ *      PV/Bat/Load:  0x3100..0x311A, Status 0x3201, Energy yield 0x3300..0x331A
  */
 
 data class EpeverRegisterBatch(
@@ -26,29 +28,38 @@ data class DiscoveredWifiEndpoint(
 
 data class EpeverReading(
     val timestampMs: Long,
+    // PV Solar
     val pvVoltage: Double? = null,
     val pvCurrent: Double? = null,
     val pvPower: Double? = null,
+    val pvTodayKwh: Double? = null,
+    val pvTotalKwh: Double? = null,
+    val pvStatus: String = "Standby",
+    // Utility / Grid
     val gridVoltage: Double? = null,
     val gridCurrent: Double? = null,
     val gridPower: Double? = null,
+    val gridTotalKwh: Double? = null,
+    val gridStatus: String = "Standby",
+    // AC Load
     val loadVoltage: Double? = null,
     val loadCurrent: Double? = null,
     val loadPower: Double? = null,
+    val loadTodayKwh: Double? = null,
+    val loadTotalKwh: Double? = null,
+    val loadStatus: String = "Standby",
+    // Battery & Inverter
     val batteryVoltage: Double? = null,
     val batteryCurrent: Double? = null,
     val batteryPower: Double? = null,
     val batterySocPct: Int? = null,
     val batteryTempC: Double? = null,
     val inverterTempC: Double? = null,
-    val todayGenKwh: Double? = null,
-    val totalGenKwh: Double? = null,
-    val todayConsumedKwh: Double? = null,
-    val totalConsumedKwh: Double? = null,
     val todayBatMaxV: Double? = null,
     val todayBatMinV: Double? = null,
     val chargingStage: String = "Standby",
-    val profile: String = "Unknown",
+    // Meta (internal)
+    val profile: String = "EPEVER",
     val slaveId: Int = 1,
     val transport: String = "WiFi",
     val wireProto: String = "RTU-TCP",
@@ -66,8 +77,8 @@ data class EpeverUiState(
     val connState: String = "Disconnected", // Disconnected | Scanning | Connecting | Connected | Retrying | Failed
     val transport: String = "wifi", // wifi | ble
     val wifiHost: String = "10.10.100.254",
-    val wifiPort: Int = 9999,
-    val wifiProto: String = "auto", // auto | rtu_tcp | modbus_tcp
+    val wifiPort: Int = 8899,
+    val wifiProto: String = "auto",
     val sendWakeInit: Boolean = true,
     val isScanningWifi: Boolean = false,
     val wifiScanStatus: String = "",
@@ -76,8 +87,8 @@ data class EpeverUiState(
     val bleAddress: String = "",
     val isScanning: Boolean = false,
     val scannedDevices: List<ScannedEpever> = emptyList(),
-    val profilePref: String = "auto", // auto | upower | tracer
-    val slavePref: Int = 0, // 0 = auto (1, 3, 10)
+    val profilePref: String = "auto",
+    val slavePref: Int = 0,
     val detectedProfile: String = "",
     val detectedSlaveId: Int = 0,
     val detectedWireProto: String = "",
@@ -90,9 +101,9 @@ data class EpeverUiState(
     val lastRxAgeSec: Long = -1L,
     val negotiatedMtu: Int = 23,
     val reconnectAttempt: Int = 0,
-    val uuidInfo: String = "No BLE device connected yet.",
-    val lastHex: String = "No Modbus frame received yet.",
-    val statusNote: String = "Tap Auto Find WiFi or Scan BLE (read-only FC 0x04).",
+    val uuidInfo: String = "",
+    val lastHex: String = "",
+    val statusNote: String = "Tap Connect to find your EPEVER inverter automatically.",
 )
 
 sealed class ModbusParseResult {
@@ -117,25 +128,27 @@ object EpeverProtocol {
     const val FC_READ_INPUT_REGS = 0x04
     const val FC_READ_EXCEPTION = 0x84
 
-    /** Magic wake/init command required by some EPEVER WiFi 2.4G RJ45-D adapters after reboot. */
+    /** Wake/init command for EPEVER WiFi 2.4G RJ45-D adapters. */
     val WIFI_WAKE_MAGIC = byteArrayOf(0x20, 0x02, 0x00, 0x00)
 
-    /** Common TCP ports used by EPEVER WiFi adapters & serial-to-WiFi bridges. */
-    val COMMON_WIFI_PORTS = listOf(9999, 8899, 8088, 502, 15000, 15002)
+    /** Common local ports used by EPEVER WiFi sticks. */
+    val COMMON_WIFI_PORTS = listOf(8899, 9999, 8088, 502)
 
-    // Strictly <= 8 registers per request so responses fit cleanly in default 20-byte BLE ATT MTU too.
+    // Strictly <= 8 registers per request for full BLE & WiFi compatibility.
     val UPOWER_BATCHES = listOf(
-        EpeverRegisterBatch(0x3500, 4), // Grid V, A, P_L, P_H
-        EpeverRegisterBatch(0x3512, 1), // Battery Temp
-        EpeverRegisterBatch(0x3521, 2), // AC Load Output V, A
-        EpeverRegisterBatch(0x3533, 1), // Inverter Heat Sink Temp
-        EpeverRegisterBatch(0x331A, 1), // Real-time Battery Voltage
-        EpeverRegisterBatch(0x3100, 4), // PV V, A, P_L, P_H (if exposed)
-        EpeverRegisterBatch(0x311A, 1), // Battery SOC %
-        EpeverRegisterBatch(0x3201, 1), // Charging equipment status
-        EpeverRegisterBatch(0x3300, 6), // Max/Min Bat V today + Consumed energy today (L/H)
-        EpeverRegisterBatch(0x330A, 4), // Total consumed (L/H) + Today generated (L/H)
-        EpeverRegisterBatch(0x3312, 2), // Total generated (L/H)
+        EpeverRegisterBatch(0x3500, 4), // Utility V, A, P_L, P_H
+        EpeverRegisterBatch(0x350F, 4), // Utility Total kWh (L/H), State, Bat Temp
+        EpeverRegisterBatch(0x3521, 4), // Load V, A, P_L, P_H
+        EpeverRegisterBatch(0x3530, 4), // Load Total kWh (L/H), reserved, Heatsink Temp
+        EpeverRegisterBatch(0x3549, 4), // PV V, A, P_L, P_H
+        EpeverRegisterBatch(0x3557, 2), // PV Total kWh (L/H)
+        EpeverRegisterBatch(0x3580, 7), // Bat V, A, ..., SOC @ 0x3586
+        EpeverRegisterBatch(0x3100, 4), // Fallback PV V, A, P (if firmware maps 0x3100)
+        EpeverRegisterBatch(0x311A, 1), // Fallback SOC %
+        EpeverRegisterBatch(0x3201, 1), // Charging stage
+        EpeverRegisterBatch(0x3300, 6), // Max/Min Bat V today + Consumed today (L/H)
+        EpeverRegisterBatch(0x330C, 2), // Today PV kWh (L/H)
+        EpeverRegisterBatch(0x331A, 1), // Real-time Bat V fallback
     )
 
     val TRACER_BATCHES = listOf(
@@ -143,7 +156,7 @@ object EpeverProtocol {
         EpeverRegisterBatch(0x310C, 6), // Load V/A/P_L/P_H + Bat Temp + Device Temp
         EpeverRegisterBatch(0x311A, 1), // Battery SOC %
         EpeverRegisterBatch(0x3201, 1), // Charging equipment status
-        EpeverRegisterBatch(0x3300, 6), // Max/Min Bat V today + Consumed energy today (L/H)
+        EpeverRegisterBatch(0x3300, 6), // Max/Min Bat V today + Consumed today (L/H)
         EpeverRegisterBatch(0x330A, 4), // Total consumed (L/H) + Today generated (L/H)
         EpeverRegisterBatch(0x3312, 2), // Total generated (L/H)
         EpeverRegisterBatch(0x331A, 1), // Real-time Battery Voltage
@@ -152,8 +165,19 @@ object EpeverProtocol {
     fun batchesFor(profile: String): List<EpeverRegisterBatch> =
         if (profile == "upower") UPOWER_BATCHES else TRACER_BATCHES
 
-    fun probeBatchFor(profile: String): EpeverRegisterBatch =
-        if (profile == "upower") EpeverRegisterBatch(0x3500, 4) else EpeverRegisterBatch(0x3100, 4)
+    fun probeBatchesFor(profile: String): List<EpeverRegisterBatch> =
+        if (profile == "upower") {
+            listOf(
+                EpeverRegisterBatch(0x3500, 2),
+                EpeverRegisterBatch(0x3549, 2),
+                EpeverRegisterBatch(0x3580, 2),
+            )
+        } else {
+            listOf(
+                EpeverRegisterBatch(0x3100, 2),
+                EpeverRegisterBatch(0x331A, 1),
+            )
+        }
 
     fun crc16Modbus(bytes: ByteArray, length: Int = bytes.size): Int {
         var crc = 0xFFFF
@@ -170,7 +194,7 @@ object EpeverProtocol {
         return crc and 0xFFFF
     }
 
-    /** Builds an 8-byte strictly READ-ONLY Modbus-RTU 0x04 request. */
+    /** Strictly READ-ONLY Modbus-RTU 0x04 request. */
     fun buildReadInputRegistersRtu(slaveId: Int, startAddr: Int, qty: Int): ByteArray {
         val safeQty = qty.coerceIn(1, 16)
         val out = ByteArray(8)
@@ -186,7 +210,7 @@ object EpeverProtocol {
         return out
     }
 
-    /** Builds a 12-byte strictly READ-ONLY Modbus-TCP 0x04 request (MBAP + PDU). */
+    /** Strictly READ-ONLY Modbus-TCP 0x04 request (MBAP + PDU). */
     fun buildReadInputRegistersTcp(txId: Int, slaveId: Int, startAddr: Int, qty: Int): ByteArray {
         val safeQty = qty.coerceIn(1, 16)
         val out = ByteArray(12)
@@ -323,14 +347,35 @@ object EpeverProtocol {
         return ((hi.toLong() and 0xFFFFL) shl 16) or (lo.toLong() and 0xFFFFL)
     }
 
-    private fun decodeChargingStage(statusReg: Int?): String {
-        if (statusReg == null) return "Standby"
-        val stageBits = (statusReg ushr 2) and 0x03
-        return when (stageBits) {
-            1 -> "Float"
-            2 -> "Boost"
-            3 -> "Equalize"
-            else -> if ((statusReg and 0x01) != 0) "Running" else "Standby"
+    private fun decodeChargingStage(statusReg: Int?, batPower: Double?): String {
+        if (statusReg != null) {
+            val stageBits = (statusReg ushr 2) and 0x03
+            when (stageBits) {
+                1 -> return "Float"
+                2 -> return "Boost"
+                3 -> return "Equalize"
+                else -> if ((statusReg and 0x01) != 0) return "Running"
+            }
+        }
+        if (batPower != null) {
+            if (batPower > 5.0) return "Charging"
+            if (batPower < -5.0) return "Discharging"
+        }
+        return "Standby"
+    }
+
+    private fun decodeGridStatus(stateReg: Int?, gridV: Double?): String {
+        return when (stateReg) {
+            0 -> "Normal"
+            1 -> "Low Voltage"
+            2 -> "High Voltage"
+            3 -> "Disconnected"
+            else -> when {
+                gridV == null -> "Standby"
+                gridV > 170.0 && gridV < 270.0 -> "Normal"
+                gridV > 50.0 -> "Abnormal"
+                else -> "Disconnected"
+            }
         }
     }
 
@@ -342,34 +387,38 @@ object EpeverProtocol {
         wireProto: String,
         rawHex: String,
     ): EpeverReading {
-        val pvV = u16(regs, 0x3100)?.let { it / 100.0 }
-        val pvA = u16(regs, 0x3101)?.let { it / 100.0 }
-        val pvW = u32Lwf(regs, 0x3102)?.let { it / 100.0 }
-            ?: if (pvV != null && pvA != null) pvV * pvA else null
-
-        val batV = u16(regs, 0x331A)?.let { it / 100.0 }
-            ?: u16(regs, 0x3104)?.let { it / 100.0 }
-        val batA = u16(regs, 0x3105)?.let { it / 100.0 }
-        val batW = u32Lwf(regs, 0x3106)?.let { it / 100.0 }
-            ?: if (batV != null && batA != null) batV * batA else null
-        val batSoc = u16(regs, 0x311A)?.coerceIn(0, 100)
-
         val todayBatMaxV = u16(regs, 0x3300)?.let { it / 100.0 }
         val todayBatMinV = u16(regs, 0x3301)?.let { it / 100.0 }
         val todayConsumedKwh = u32Lwf(regs, 0x3304)?.let { it / 100.0 }
-        val totalConsumedKwh = u32Lwf(regs, 0x330A)?.let { it / 100.0 }
+        val totalConsumed330A = u32Lwf(regs, 0x330A)?.let { it / 100.0 }
         val todayGenKwh = u32Lwf(regs, 0x330C)?.let { it / 100.0 }
-        val totalGenKwh = u32Lwf(regs, 0x3312)?.let { it / 100.0 }
-        val chgStage = decodeChargingStage(u16(regs, 0x3201))
+        val totalGen3312 = u32Lwf(regs, 0x3312)?.let { it / 100.0 }
 
         return if (profile == "upower") {
             val gridV = u16(regs, 0x3500)?.let { it / 100.0 }
             val gridA = u16(regs, 0x3501)?.let { it / 100.0 }
             val gridW = u32Lwf(regs, 0x3502)?.let { it / 100.0 }
                 ?: if (gridV != null && gridA != null) gridV * gridA else null
+            val gridTotalKwh = u32Lwf(regs, 0x350F)?.let { it / 100.0 }
+            val gridStatus = decodeGridStatus(u16(regs, 0x3511), gridV)
+
             val loadV = u16(regs, 0x3521)?.let { it / 100.0 }
             val loadA = u16(regs, 0x3522)?.let { it / 100.0 }
-            val loadW = if (loadV != null && loadA != null) loadV * loadA else null
+            val loadW = u32Lwf(regs, 0x3523)?.let { it / 100.0 }
+                ?: if (loadV != null && loadA != null) loadV * loadA else null
+            val loadTotalKwh = u32Lwf(regs, 0x3530)?.let { it / 100.0 } ?: totalConsumed330A
+
+            val pvV = u16(regs, 0x3549)?.let { it / 100.0 } ?: u16(regs, 0x3100)?.let { it / 100.0 }
+            val pvA = u16(regs, 0x354A)?.let { it / 100.0 } ?: u16(regs, 0x3101)?.let { it / 100.0 }
+            val pvW = u32Lwf(regs, 0x354B)?.let { it / 100.0 }
+                ?: u32Lwf(regs, 0x3102)?.let { it / 100.0 }
+                ?: if (pvV != null && pvA != null) pvV * pvA else null
+            val pvTotalKwh = u32Lwf(regs, 0x3557)?.let { it / 100.0 } ?: totalGen3312
+
+            val batV = u16(regs, 0x3580)?.let { it / 100.0 } ?: u16(regs, 0x331A)?.let { it / 100.0 }
+            val batA = s16(regs, 0x3581)?.let { it / 100.0 }
+            val batW = if (batV != null && batA != null) batV * batA else null
+            val batSoc = (u16(regs, 0x3586) ?: u16(regs, 0x311A))?.coerceIn(0, 100)
             val batTemp = s16(regs, 0x3512)?.let { it / 100.0 }
             val invTemp = s16(regs, 0x3533)?.let { it / 100.0 }
 
@@ -378,25 +427,29 @@ object EpeverProtocol {
                 pvVoltage = pvV,
                 pvCurrent = pvA,
                 pvPower = pvW,
+                pvTodayKwh = todayGenKwh,
+                pvTotalKwh = pvTotalKwh,
+                pvStatus = if ((pvW ?: 0.0) > 5.0) "Generating" else if ((pvV ?: 0.0) > 20.0) "Idle" else "Standby",
                 gridVoltage = gridV,
                 gridCurrent = gridA,
                 gridPower = gridW,
+                gridTotalKwh = gridTotalKwh,
+                gridStatus = gridStatus,
                 loadVoltage = loadV,
                 loadCurrent = loadA,
                 loadPower = loadW,
+                loadTodayKwh = todayConsumedKwh,
+                loadTotalKwh = loadTotalKwh,
+                loadStatus = if ((loadW ?: 0.0) > 10.0) "Active" else "Standby",
                 batteryVoltage = batV,
                 batteryCurrent = batA,
                 batteryPower = batW,
                 batterySocPct = batSoc,
                 batteryTempC = batTemp,
                 inverterTempC = invTemp,
-                todayGenKwh = todayGenKwh,
-                totalGenKwh = totalGenKwh,
-                todayConsumedKwh = todayConsumedKwh,
-                totalConsumedKwh = totalConsumedKwh,
                 todayBatMaxV = todayBatMaxV,
                 todayBatMinV = todayBatMinV,
-                chargingStage = chgStage,
+                chargingStage = decodeChargingStage(u16(regs, 0x3201), batW),
                 profile = "UPower-Hi",
                 slaveId = slaveId,
                 transport = transportLabel,
@@ -404,6 +457,17 @@ object EpeverProtocol {
                 rawHex = rawHex,
             )
         } else {
+            val pvV = u16(regs, 0x3100)?.let { it / 100.0 }
+            val pvA = u16(regs, 0x3101)?.let { it / 100.0 }
+            val pvW = u32Lwf(regs, 0x3102)?.let { it / 100.0 }
+                ?: if (pvV != null && pvA != null) pvV * pvA else null
+
+            val batV = u16(regs, 0x331A)?.let { it / 100.0 } ?: u16(regs, 0x3104)?.let { it / 100.0 }
+            val batA = u16(regs, 0x3105)?.let { it / 100.0 }
+            val batW = u32Lwf(regs, 0x3106)?.let { it / 100.0 }
+                ?: if (batV != null && batA != null) batV * batA else null
+            val batSoc = u16(regs, 0x311A)?.coerceIn(0, 100)
+
             val loadV = u16(regs, 0x310C)?.let { it / 100.0 }
             val loadA = u16(regs, 0x310D)?.let { it / 100.0 }
             val loadW = u32Lwf(regs, 0x310E)?.let { it / 100.0 }
@@ -416,22 +480,25 @@ object EpeverProtocol {
                 pvVoltage = pvV,
                 pvCurrent = pvA,
                 pvPower = pvW,
+                pvTodayKwh = todayGenKwh,
+                pvTotalKwh = totalGen3312,
+                pvStatus = if ((pvW ?: 0.0) > 5.0) "Generating" else if ((pvV ?: 0.0) > 15.0) "Idle" else "Standby",
+                gridStatus = "Not Fitted",
                 loadVoltage = loadV,
                 loadCurrent = loadA,
                 loadPower = loadW,
+                loadTodayKwh = todayConsumedKwh,
+                loadTotalKwh = totalConsumed330A,
+                loadStatus = if ((loadW ?: 0.0) > 5.0) "Active" else "Standby",
                 batteryVoltage = batV,
                 batteryCurrent = batA,
                 batteryPower = batW,
                 batterySocPct = batSoc,
                 batteryTempC = batTemp,
                 inverterTempC = devTemp,
-                todayGenKwh = todayGenKwh,
-                totalGenKwh = totalGenKwh,
-                todayConsumedKwh = todayConsumedKwh,
-                totalConsumedKwh = totalConsumedKwh,
                 todayBatMaxV = todayBatMaxV,
                 todayBatMinV = todayBatMinV,
-                chargingStage = chgStage,
+                chargingStage = decodeChargingStage(u16(regs, 0x3201), batW),
                 profile = "Tracer/IPower",
                 slaveId = slaveId,
                 transport = transportLabel,

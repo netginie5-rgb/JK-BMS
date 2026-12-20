@@ -9,26 +9,37 @@ export interface EpeverRegisterBatch {
 
 export interface EpeverReading {
   timestampMs: number;
+  // PV Solar
   pvVoltage: number | null;
   pvCurrent: number | null;
   pvPower: number | null;
+  pvTodayKwh: number | null;
+  pvTotalKwh: number | null;
+  pvStatus: string;
+  // Utility / Grid
   gridVoltage: number | null;
   gridCurrent: number | null;
   gridPower: number | null;
+  gridTotalKwh: number | null;
+  gridStatus: string;
+  // AC Load
   loadVoltage: number | null;
   loadCurrent: number | null;
   loadPower: number | null;
+  loadTodayKwh: number | null;
+  loadTotalKwh: number | null;
+  loadStatus: string;
+  // Battery & Inverter
   batteryVoltage: number | null;
   batteryCurrent: number | null;
   batteryPower: number | null;
   batterySocPct: number | null;
   batteryTempC: number | null;
   inverterTempC: number | null;
-  todayGenKwh: number | null;
-  totalGenKwh: number | null;
-  todayConsumedKwh: number | null;
-  totalConsumedKwh: number | null;
+  todayBatMaxV: number | null;
+  todayBatMinV: number | null;
   chargingStage: string;
+  // Internal metadata
   profile: string;
   slaveId: number;
   transport: string;
@@ -43,22 +54,26 @@ export type ModbusParseResult =
 
 export const EPEVER_STORAGE_KEY = 'jk_epever_cfg_v1';
 
-/** Magic 4-byte wake/init command for EPEVER WiFi 2.4G RJ45-D sticks */
+export const CANDIDATE_SLAVES = [1, 3, 10, 2, 4, 5, 6, 7, 8, 9];
+
+/** Magic 4-byte wake/init command for EPEVER WiFi 2.4G RJ45-D adapters */
 export const WIFI_WAKE_MAGIC = new Uint8Array(new ArrayBuffer(4));
 WIFI_WAKE_MAGIC.set([0x20, 0x02, 0x00, 0x00]);
 
 export const UPOWER_BATCHES: EpeverRegisterBatch[] = [
-  { startAddr: 0x3500, qty: 4 },
-  { startAddr: 0x3512, qty: 1 },
-  { startAddr: 0x3521, qty: 2 },
-  { startAddr: 0x3533, qty: 1 },
-  { startAddr: 0x331a, qty: 1 },
-  { startAddr: 0x3100, qty: 4 },
-  { startAddr: 0x311a, qty: 1 },
-  { startAddr: 0x3201, qty: 1 },
-  { startAddr: 0x3300, qty: 6 },
-  { startAddr: 0x330a, qty: 4 },
-  { startAddr: 0x3312, qty: 2 },
+  { startAddr: 0x3500, qty: 4 }, // Utility V, A, P_L, P_H
+  { startAddr: 0x350f, qty: 4 }, // Utility Total kWh (L/H), State, Bat Temp
+  { startAddr: 0x3521, qty: 4 }, // Load V, A, P_L, P_H
+  { startAddr: 0x3530, qty: 4 }, // Load Total kWh (L/H), reserved, Heatsink Temp
+  { startAddr: 0x3549, qty: 4 }, // PV V, A, P_L, P_H
+  { startAddr: 0x3557, qty: 2 }, // PV Total kWh (L/H)
+  { startAddr: 0x3580, qty: 7 }, // Bat V, A, ..., SOC @ 0x3586
+  { startAddr: 0x3100, qty: 4 }, // Fallback PV V, A, P
+  { startAddr: 0x311a, qty: 1 }, // Fallback SOC %
+  { startAddr: 0x3201, qty: 1 }, // Charging stage
+  { startAddr: 0x3300, qty: 6 }, // Max/Min Bat V today + Consumed today
+  { startAddr: 0x330c, qty: 2 }, // Today PV kWh
+  { startAddr: 0x331a, qty: 1 }, // Real-time Bat V fallback
 ];
 
 export const TRACER_BATCHES: EpeverRegisterBatch[] = [
@@ -71,6 +86,20 @@ export const TRACER_BATCHES: EpeverRegisterBatch[] = [
   { startAddr: 0x3312, qty: 2 },
   { startAddr: 0x331a, qty: 1 },
 ];
+
+export function probeBatchesFor(profile: 'upower' | 'tracer'): EpeverRegisterBatch[] {
+  if (profile === 'upower') {
+    return [
+      { startAddr: 0x3500, qty: 2 },
+      { startAddr: 0x3549, qty: 2 },
+      { startAddr: 0x3580, qty: 2 },
+    ];
+  }
+  return [
+    { startAddr: 0x3100, qty: 2 },
+    { startAddr: 0x331a, qty: 1 },
+  ];
+}
 
 export function crc16Modbus(bytes: Uint8Array, length = bytes.length): number {
   let crc = 0xffff;
@@ -226,13 +255,30 @@ function u32Lwf(map: Map<number, number>, lowAddr: number): number | null {
   return (((hi & 0xffff) << 16) | (lo & 0xffff)) >>> 0;
 }
 
-function decodeStage(statusReg: number | null): string {
-  if (statusReg === null) return 'Standby';
-  const bits = (statusReg >>> 2) & 0x03;
-  if (bits === 1) return 'Float';
-  if (bits === 2) return 'Boost';
-  if (bits === 3) return 'Equalize';
-  return (statusReg & 0x01) !== 0 ? 'Running' : 'Standby';
+function decodeStage(statusReg: number | null, batPower: number | null): string {
+  if (statusReg !== null) {
+    const bits = (statusReg >>> 2) & 0x03;
+    if (bits === 1) return 'Float';
+    if (bits === 2) return 'Boost';
+    if (bits === 3) return 'Equalize';
+    if ((statusReg & 0x01) !== 0) return 'Running';
+  }
+  if (batPower !== null) {
+    if (batPower > 5) return 'Charging';
+    if (batPower < -5) return 'Discharging';
+  }
+  return 'Standby';
+}
+
+function decodeGridStatus(stateReg: number | null, gridV: number | null): string {
+  if (stateReg === 0) return 'Normal';
+  if (stateReg === 1) return 'Low Voltage';
+  if (stateReg === 2) return 'High Voltage';
+  if (stateReg === 3) return 'Disconnected';
+  if (gridV === null) return 'Standby';
+  if (gridV > 170 && gridV < 270) return 'Normal';
+  if (gridV > 50) return 'Abnormal';
+  return 'Disconnected';
 }
 
 export function decodeEpeverRegisters(
@@ -243,6 +289,92 @@ export function decodeEpeverRegisters(
   wireProto: string,
   rawHex: string,
 ): EpeverReading {
+  const todayBatMaxV = u16(regs, 0x3300) !== null ? u16(regs, 0x3300)! / 100 : null;
+  const todayBatMinV = u16(regs, 0x3301) !== null ? u16(regs, 0x3301)! / 100 : null;
+  const todayConsumedKwh = u32Lwf(regs, 0x3304) !== null ? u32Lwf(regs, 0x3304)! / 100 : null;
+  const totalConsumed330A = u32Lwf(regs, 0x330a) !== null ? u32Lwf(regs, 0x330a)! / 100 : null;
+  const todayGenKwh = u32Lwf(regs, 0x330c) !== null ? u32Lwf(regs, 0x330c)! / 100 : null;
+  const totalGen3312 = u32Lwf(regs, 0x3312) !== null ? u32Lwf(regs, 0x3312)! / 100 : null;
+
+  if (profile === 'upower') {
+    const gridV = u16(regs, 0x3500) !== null ? u16(regs, 0x3500)! / 100 : null;
+    const gridA = u16(regs, 0x3501) !== null ? u16(regs, 0x3501)! / 100 : null;
+    const gridW =
+      u32Lwf(regs, 0x3502) !== null
+        ? u32Lwf(regs, 0x3502)! / 100
+        : gridV !== null && gridA !== null
+          ? gridV * gridA
+          : null;
+    const gridTotalKwh = u32Lwf(regs, 0x350f) !== null ? u32Lwf(regs, 0x350f)! / 100 : null;
+    const gridStatus = decodeGridStatus(u16(regs, 0x3511), gridV);
+
+    const loadV = u16(regs, 0x3521) !== null ? u16(regs, 0x3521)! / 100 : null;
+    const loadA = u16(regs, 0x3522) !== null ? u16(regs, 0x3522)! / 100 : null;
+    const loadW =
+      u32Lwf(regs, 0x3523) !== null
+        ? u32Lwf(regs, 0x3523)! / 100
+        : loadV !== null && loadA !== null
+          ? loadV * loadA
+          : null;
+    const loadTotalKwh =
+      u32Lwf(regs, 0x3530) !== null ? u32Lwf(regs, 0x3530)! / 100 : totalConsumed330A;
+
+    const pvVRaw = u16(regs, 0x3549) ?? u16(regs, 0x3100);
+    const pvARaw = u16(regs, 0x354a) ?? u16(regs, 0x3101);
+    const pvV = pvVRaw !== null ? pvVRaw / 100 : null;
+    const pvA = pvARaw !== null ? pvARaw / 100 : null;
+    const pvWRaw = u32Lwf(regs, 0x354b) ?? u32Lwf(regs, 0x3102);
+    const pvW =
+      pvWRaw !== null ? pvWRaw / 100 : pvV !== null && pvA !== null ? pvV * pvA : null;
+    const pvTotalKwh =
+      u32Lwf(regs, 0x3557) !== null ? u32Lwf(regs, 0x3557)! / 100 : totalGen3312;
+
+    const batVRaw = u16(regs, 0x3580) ?? u16(regs, 0x331a);
+    const batV = batVRaw !== null ? batVRaw / 100 : null;
+    const batARaw = s16(regs, 0x3581);
+    const batA = batARaw !== null ? batARaw / 100 : null;
+    const batW = batV !== null && batA !== null ? batV * batA : null;
+    const socRaw = u16(regs, 0x3586) ?? u16(regs, 0x311a);
+    const batterySocPct = socRaw !== null ? Math.max(0, Math.min(100, socRaw)) : null;
+    const batTemp = s16(regs, 0x3512) !== null ? s16(regs, 0x3512)! / 100 : null;
+    const invTemp = s16(regs, 0x3533) !== null ? s16(regs, 0x3533)! / 100 : null;
+
+    return {
+      timestampMs: Date.now(),
+      pvVoltage: pvV,
+      pvCurrent: pvA,
+      pvPower: pvW,
+      pvTodayKwh: todayGenKwh,
+      pvTotalKwh,
+      pvStatus: (pvW ?? 0) > 5 ? 'Generating' : (pvV ?? 0) > 20 ? 'Idle' : 'Standby',
+      gridVoltage: gridV,
+      gridCurrent: gridA,
+      gridPower: gridW,
+      gridTotalKwh,
+      gridStatus,
+      loadVoltage: loadV,
+      loadCurrent: loadA,
+      loadPower: loadW,
+      loadTodayKwh: todayConsumedKwh,
+      loadTotalKwh,
+      loadStatus: (loadW ?? 0) > 10 ? 'Active' : 'Standby',
+      batteryVoltage: batV,
+      batteryCurrent: batA,
+      batteryPower: batW,
+      batterySocPct,
+      batteryTempC: batTemp,
+      inverterTempC: invTemp,
+      todayBatMaxV,
+      todayBatMinV,
+      chargingStage: decodeStage(u16(regs, 0x3201), batW),
+      profile: 'UPower-Hi',
+      slaveId,
+      transport,
+      wireProto,
+      rawHex,
+    };
+  }
+
   const pvV = u16(regs, 0x3100) !== null ? u16(regs, 0x3100)! / 100 : null;
   const pvA = u16(regs, 0x3101) !== null ? u16(regs, 0x3101)! / 100 : null;
   const pvW =
@@ -264,57 +396,6 @@ export function decodeEpeverRegisters(
   const socRaw = u16(regs, 0x311a);
   const batterySocPct = socRaw !== null ? Math.max(0, Math.min(100, socRaw)) : null;
 
-  const todayConsumedKwh = u32Lwf(regs, 0x3304) !== null ? u32Lwf(regs, 0x3304)! / 100 : null;
-  const totalConsumedKwh = u32Lwf(regs, 0x330a) !== null ? u32Lwf(regs, 0x330a)! / 100 : null;
-  const todayGenKwh = u32Lwf(regs, 0x330c) !== null ? u32Lwf(regs, 0x330c)! / 100 : null;
-  const totalGenKwh = u32Lwf(regs, 0x3312) !== null ? u32Lwf(regs, 0x3312)! / 100 : null;
-  const chargingStage = decodeStage(u16(regs, 0x3201));
-
-  if (profile === 'upower') {
-    const gridV = u16(regs, 0x3500) !== null ? u16(regs, 0x3500)! / 100 : null;
-    const gridA = u16(regs, 0x3501) !== null ? u16(regs, 0x3501)! / 100 : null;
-    const gridW =
-      u32Lwf(regs, 0x3502) !== null
-        ? u32Lwf(regs, 0x3502)! / 100
-        : gridV !== null && gridA !== null
-          ? gridV * gridA
-          : null;
-    const loadV = u16(regs, 0x3521) !== null ? u16(regs, 0x3521)! / 100 : null;
-    const loadA = u16(regs, 0x3522) !== null ? u16(regs, 0x3522)! / 100 : null;
-    const loadW = loadV !== null && loadA !== null ? loadV * loadA : null;
-    const batTemp = s16(regs, 0x3512) !== null ? s16(regs, 0x3512)! / 100 : null;
-    const invTemp = s16(regs, 0x3533) !== null ? s16(regs, 0x3533)! / 100 : null;
-
-    return {
-      timestampMs: Date.now(),
-      pvVoltage: pvV,
-      pvCurrent: pvA,
-      pvPower: pvW,
-      gridVoltage: gridV,
-      gridCurrent: gridA,
-      gridPower: gridW,
-      loadVoltage: loadV,
-      loadCurrent: loadA,
-      loadPower: loadW,
-      batteryVoltage: batV,
-      batteryCurrent: batA,
-      batteryPower: batW,
-      batterySocPct,
-      batteryTempC: batTemp,
-      inverterTempC: invTemp,
-      todayGenKwh,
-      totalGenKwh,
-      todayConsumedKwh,
-      totalConsumedKwh,
-      chargingStage,
-      profile: 'UPower-Hi',
-      slaveId,
-      transport,
-      wireProto,
-      rawHex,
-    };
-  }
-
   const loadV = u16(regs, 0x310c) !== null ? u16(regs, 0x310c)! / 100 : null;
   const loadA = u16(regs, 0x310d) !== null ? u16(regs, 0x310d)! / 100 : null;
   const loadW =
@@ -331,23 +412,29 @@ export function decodeEpeverRegisters(
     pvVoltage: pvV,
     pvCurrent: pvA,
     pvPower: pvW,
+    pvTodayKwh: todayGenKwh,
+    pvTotalKwh: totalGen3312,
+    pvStatus: (pvW ?? 0) > 5 ? 'Generating' : (pvV ?? 0) > 15 ? 'Idle' : 'Standby',
     gridVoltage: null,
     gridCurrent: null,
     gridPower: null,
+    gridTotalKwh: null,
+    gridStatus: 'Not Fitted',
     loadVoltage: loadV,
     loadCurrent: loadA,
     loadPower: loadW,
+    loadTodayKwh: todayConsumedKwh,
+    loadTotalKwh: totalConsumed330A,
+    loadStatus: (loadW ?? 0) > 5 ? 'Active' : 'Standby',
     batteryVoltage: batV,
     batteryCurrent: batA,
     batteryPower: batW,
     batterySocPct,
     batteryTempC: batTemp,
     inverterTempC: devTemp,
-    todayGenKwh,
-    totalGenKwh,
-    todayConsumedKwh,
-    totalConsumedKwh,
-    chargingStage,
+    todayBatMaxV,
+    todayBatMinV,
+    chargingStage: decodeStage(u16(regs, 0x3201), batW),
     profile: 'Tracer/IPower',
     slaveId,
     transport,

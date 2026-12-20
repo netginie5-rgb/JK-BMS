@@ -25,19 +25,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -47,7 +39,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +48,7 @@ import com.jkbms.monitor.bms.EpeverReading
 import com.jkbms.monitor.bms.EpeverUiState
 import kotlin.math.max
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun EpeverTab(
     state: EpeverUiState,
@@ -70,38 +62,35 @@ fun EpeverTab(
     onSelectProfile: (String) -> Unit,
     onSelectSlave: (Int) -> Unit,
 ) {
-    var hostInput by remember { mutableStateOf(state.wifiHost) }
-    var portInput by remember { mutableStateOf(state.wifiPort.toString()) }
-    var showSetup by remember { mutableStateOf(state.reading == null || state.connState != "Connected") }
-
-    LaunchedEffect(state.wifiHost) {
-        if (hostInput != state.wifiHost && (state.connState == "Connected" || state.foundWifiEndpoints.isNotEmpty())) {
-            hostInput = state.wifiHost
-        }
-    }
-    LaunchedEffect(state.wifiPort) {
-        val pStr = state.wifiPort.toString()
-        if (portInput != pStr && (state.connState == "Connected" || state.foundWifiEndpoints.isNotEmpty())) {
-            portInput = pStr
-        }
-    }
-
     val isConnected = state.connState == "Connected"
+    val isBusy = state.connState in listOf("Connecting", "Retrying", "Scanning") ||
+        state.isScanningWifi ||
+        state.isScanning
+
+    val statusLabel = when {
+        isConnected && state.lastRxAgeSec > 12L -> "WAITING"
+        isConnected -> "CONNECTED"
+        state.isScanningWifi || state.isScanning || state.connState == "Scanning" -> "SEARCHING…"
+        state.connState == "Connecting" || state.connState == "Retrying" -> "CONNECTING…"
+        else -> "OFFLINE"
+    }
     val stColor = when {
         isConnected && state.lastRxAgeSec > 12L -> WarnAmber
         isConnected -> GoodGreen
-        state.connState in listOf("Connecting", "Retrying", "Scanning") || state.isScanningWifi -> WarnAmber
+        isBusy -> WarnAmber
         state.connState == "Failed" -> BadRed
         else -> InkMuted
     }
     val r = state.reading
+    val wifiActive = state.transport == "wifi"
+    val bleActive = state.transport == "ble"
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 18.dp),
     ) {
-        // 1) Compact Status + Live Diagnostic Banner (always visible at top!)
+        // 1) Clean Connection Header (no technical network/protocol clutter)
         item {
             PanelCard(borderColor = if (isConnected) GoodGreen.copy(alpha = 0.45f) else stColor.copy(alpha = 0.35f)) {
                 Row(
@@ -111,112 +100,184 @@ fun EpeverTab(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Box(modifier = Modifier.size(9.dp).background(stColor, CircleShape))
+                        Box(modifier = Modifier.size(10.dp).background(stColor, CircleShape))
                         Column {
                             Text(
-                                "SOLAR GUARDIAN · EPEVER · RO",
+                                "EPEVER INVERTER",
                                 color = InkMain,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.4.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val agePart = if (state.lastRxAgeSec >= 0L) " · ${state.lastRxAgeSec}s" else ""
-                            val detPart = if (state.detectedProfile.isNotBlank()) {
-                                " · ${state.detectedProfile} #${state.detectedSlaveId}"
-                            } else ""
                             Text(
-                                "${state.connState.uppercase()}$agePart$detPart · OK ${state.framesOk}/ERR ${state.framesBad}",
+                                if (r != null && isConnected) "$statusLabel · ${r.profile}" else statusLabel,
                                 color = stColor,
-                                fontSize = 9.3.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+
+                    if (isConnected || state.connState == "Connecting" || state.connState == "Retrying") {
                         SmallChipButton(
-                            text = if (showSetup) "Hide" else "Setup",
-                            active = showSetup,
-                            onClick = { showSetup = !showSetup },
+                            text = "Disconnect",
+                            danger = true,
+                            onClick = onDisconnect,
                         )
-                        if (isConnected || state.connState == "Connecting" || state.connState == "Retrying") {
-                            SmallChipButton(
-                                text = "Disc",
-                                danger = true,
-                                onClick = onDisconnect,
+                    } else {
+                        Button(
+                            onClick = { if (wifiActive) onScanWifiLan() else onStartBleScan() },
+                            enabled = !state.isScanningWifi && !state.isScanning,
+                            colors = ButtonDefaults.buttonColors(containerColor = if (wifiActive) AccentAmber else InfoBlue),
+                            modifier = Modifier.height(32.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(7.dp),
+                        ) {
+                            Text(
+                                when {
+                                    state.isScanningWifi || state.isScanning -> "Searching…"
+                                    wifiActive -> "Connect"
+                                    else -> "Scan"
+                                },
+                                color = Color(0xFF0A0B0E),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }
                 }
 
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    state.statusNote,
+                    cleanStatusMessage(state.statusNote),
                     color = if (isConnected) InkSoft else stColor,
-                    fontSize = 10.sp,
-                    lineHeight = 13.5.sp,
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(SubPanelBg, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
 
-                Spacer(Modifier.height(6.dp))
-
+                Spacer(Modifier.height(7.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val wifiActive = state.transport == "wifi"
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .background(
-                                if (wifiActive) AccentAmber.copy(alpha = 0.2f) else SubPanelBg,
+                                if (wifiActive) AccentAmber.copy(alpha = 0.18f) else SubPanelBg,
                                 RoundedCornerShape(7.dp),
                             )
                             .border(1.dp, if (wifiActive) AccentAmber else BorderCol, RoundedCornerShape(7.dp))
-                            .clickable { onSelectTransport("wifi"); showSetup = true }
+                            .clickable { onSelectTransport("wifi") }
                             .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "WiFi (TCP)",
+                            "WiFi",
                             color = if (wifiActive) AccentAmber else InkSoft,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    val bleActive = state.transport == "ble"
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .background(
-                                if (bleActive) InfoBlue.copy(alpha = 0.2f) else SubPanelBg,
+                                if (bleActive) InfoBlue.copy(alpha = 0.18f) else SubPanelBg,
                                 RoundedCornerShape(7.dp),
                             )
                             .border(1.dp, if (bleActive) InfoBlue else BorderCol, RoundedCornerShape(7.dp))
-                            .clickable { onSelectTransport("ble"); showSetup = true }
+                            .clickable { onSelectTransport("ble") }
                             .padding(vertical = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "Bluetooth (BLE)",
+                            "Bluetooth",
                             color = if (bleActive) InfoBlue else InkSoft,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                 }
+
+                // Clean Bluetooth device picker (names only — no addresses or UUIDs)
+                if (bleActive && !isConnected && state.scannedDevices.isNotEmpty()) {
+                    Spacer(Modifier.height(7.dp))
+                    Text(
+                        "NEARBY INVERTERS",
+                        color = InkMuted,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    state.scannedDevices.forEach { dev ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                                .background(SubPanelBg, RoundedCornerShape(6.dp))
+                                .border(
+                                    0.9.dp,
+                                    if (dev.likelyEpever) InfoBlue.copy(alpha = 0.6f) else BorderCol,
+                                    RoundedCornerShape(6.dp),
+                                )
+                                .clickable { onConnectBle(dev.address, dev.name) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                dev.name,
+                                color = if (dev.likelyEpever) InfoBlue else InkMain,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("Tap to connect", color = InkMuted, fontSize = 9.5.sp)
+                        }
+                    }
+                } else if (bleActive && !isConnected && state.bleName.isNotBlank() && state.scannedDevices.isEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SubPanelBg, RoundedCornerShape(6.dp))
+                            .border(0.8.dp, InfoBlue.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                            .clickable { onConnectBle(state.bleAddress, state.bleName) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            state.bleName,
+                            color = InfoBlue,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("Reconnect", color = InkSoft, fontSize = 9.5.sp)
+                    }
+                }
             }
         }
 
-        // 2) Solar Guardian-Style Animated Power Flow Diagram
+        // 2) Animated Power Flow Diagram (spacious layout — zero overlap)
         item {
             PanelCard {
                 SectionHeader("Power Flow", r?.chargingStage ?: "Standby")
@@ -224,308 +285,184 @@ fun EpeverTab(
             }
         }
 
-        // 3) Solar Guardian Energy Yield Summary Strip (Today / Total PV & Load)
+        // 3) Quick Energy & Status Strip
         item {
             PanelCard {
-                SectionHeader("Energy Yield (0x3300)", if (r?.todayBatMaxV != null) "Bat ${EpeverProtocol.fmtOpt(r.todayBatMinV, 1)}–${EpeverProtocol.fmtOpt(r.todayBatMaxV, 1)}V" else "Daily / Total")
+                SectionHeader("Energy Summary", "Daily & Total")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    MicroTile("TODAY PV", EpeverProtocol.fmtOpt(r?.todayGenKwh, 2, "kWh"), valueColor = AccentAmber, modifier = Modifier.weight(1f))
-                    MicroTile("TOTAL PV", EpeverProtocol.fmtOpt(r?.totalGenKwh, 1, "kWh"), valueColor = GoodGreen, modifier = Modifier.weight(1f))
-                    MicroTile("TODAY LD", EpeverProtocol.fmtOpt(r?.todayConsumedKwh, 2, "kWh"), valueColor = WarnAmber, modifier = Modifier.weight(1f))
-                    MicroTile("TOTAL LD", EpeverProtocol.fmtOpt(r?.totalConsumedKwh, 1, "kWh"), valueColor = InfoBlue, modifier = Modifier.weight(1f))
+                    MicroTile("PV TODAY", EpeverProtocol.fmtOpt(r?.pvTodayKwh, 2, "kWh"), valueColor = AccentAmber, modifier = Modifier.weight(1f))
+                    MicroTile("PV TOTAL", EpeverProtocol.fmtOpt(r?.pvTotalKwh, 1, "kWh"), valueColor = GoodGreen, modifier = Modifier.weight(1f))
+                    MicroTile("LOAD TODAY", EpeverProtocol.fmtOpt(r?.loadTodayKwh, 2, "kWh"), valueColor = WarnAmber, modifier = Modifier.weight(1f))
+                    MicroTile("LOAD TOTAL", EpeverProtocol.fmtOpt(r?.loadTotalKwh, 1, "kWh"), valueColor = InfoBlue, modifier = Modifier.weight(1f))
                 }
             }
         }
 
-        // 4) Collapsible Connection Setup Panel
-        if (showSetup) {
-            item {
-                PanelCard {
-                    if (state.transport == "wifi") {
-                        SectionHeader("WiFi Auto-Find & TCP", state.wifiProto.uppercase())
-                        Button(
-                            onClick = onScanWifiLan,
-                            enabled = !state.isScanningWifi,
-                            colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
-                            modifier = Modifier.fillMaxWidth().height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        ) {
-                            Text(
-                                if (state.isScanningWifi) "Scanning WiFi LAN (9999/8899/8088/502)…" else "Auto Find EPEVER on WiFi",
-                                color = Color(0xFF0A0B0E),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-
-                        if (state.foundWifiEndpoints.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            state.foundWifiEndpoints.forEach { ep ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 2.dp)
-                                        .background(SubPanelBg, RoundedCornerShape(6.dp))
-                                        .border(0.9.dp, GoodGreen.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            hostInput = ep.host
-                                            portInput = ep.port.toString()
-                                            onConnectWifi(ep.host, ep.port, "auto")
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text("${ep.host}:${ep.port}", color = GoodGreen, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                                    Text(ep.label, color = InkSoft, fontSize = 9.5.sp)
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(7.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            OutlinedTextField(
-                                value = hostInput,
-                                onValueChange = { hostInput = it },
-                                label = { Text("IP / Host", fontSize = 10.sp) },
-                                singleLine = true,
-                                modifier = Modifier.weight(2f),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = AccentAmber,
-                                    unfocusedBorderColor = BorderCol,
-                                    focusedTextColor = InkMain,
-                                    unfocusedTextColor = InkMain,
-                                    focusedLabelColor = AccentAmber,
-                                    unfocusedLabelColor = InkMuted,
-                                ),
-                            )
-                            OutlinedTextField(
-                                value = portInput,
-                                onValueChange = { raw -> portInput = raw.filter { it.isDigit() }.take(5) },
-                                label = { Text("Port", fontSize = 10.sp) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = AccentAmber,
-                                    unfocusedBorderColor = BorderCol,
-                                    focusedTextColor = InkMain,
-                                    unfocusedTextColor = InkMain,
-                                    focusedLabelColor = AccentAmber,
-                                    unfocusedLabelColor = InkMuted,
-                                ),
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            SmallChipButton(text = "AP 10.10.100.254", onClick = { hostInput = "10.10.100.254"; portInput = "9999" })
-                            SmallChipButton(text = ":9999", active = portInput == "9999", onClick = { portInput = "9999" })
-                            SmallChipButton(text = ":8088", active = portInput == "8088", onClick = { portInput = "8088" })
-                            SmallChipButton(text = ":8899", active = portInput == "8899", onClick = { portInput = "8899" })
-                            SmallChipButton(text = ":502", active = portInput == "502", onClick = { portInput = "502" })
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            listOf("auto" to "Auto Proto", "rtu_tcp" to "RTU-TCP", "modbus_tcp" to "Modbus-TCP").forEach { (key, lbl) ->
-                                SmallChipButton(
-                                    text = lbl,
-                                    active = state.wifiProto == key,
-                                    onClick = {
-                                        val p = portInput.toIntOrNull() ?: 9999
-                                        onConnectWifi(hostInput, p, key)
-                                    },
-                                )
-                            }
-                            SmallChipButton(
-                                text = if (state.sendWakeInit) "Wake ON" else "Wake OFF",
-                                active = state.sendWakeInit,
-                                onClick = { onToggleWakeInit(!state.sendWakeInit) },
-                            )
-                        }
-                        Spacer(Modifier.height(7.dp))
-                        Button(
-                            onClick = {
-                                val p = (portInput.toIntOrNull() ?: 9999).coerceIn(1, 65535)
-                                onConnectWifi(hostInput, p, state.wifiProto)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
-                            modifier = Modifier.fillMaxWidth().height(36.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        ) {
-                            Text(
-                                if (isConnected) "Reconnect WiFi" else "Connect WiFi",
-                                color = Color(0xFF0A0B0E),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Spacer(Modifier.height(5.dp))
-                        Text(
-                            "Tip: Close the official Solar Guardian app first (dongles only allow 1 TCP client). For WiFi-2.4G-RJ45-D, set Other Settings → TCP-Server port 9999 in the stick's web page; Wake ON sends 20 02 00 00 automatically.",
-                            color = InkMuted,
-                            fontSize = 9.5.sp,
-                            lineHeight = 13.sp,
-                        )
-                    } else {
-                        SectionHeader("Bluetooth LE Adapter", "MTU ${state.negotiatedMtu}")
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Button(
-                                onClick = onStartBleScan,
-                                colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
-                                modifier = Modifier.weight(1f).height(36.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            ) {
-                                Text(
-                                    if (state.isScanning) "Scanning BLE…" else "Scan EPEVER BLE",
-                                    color = Color(0xFF0A0B0E),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            if (state.bleAddress.isNotBlank() && !isConnected) {
-                                OutlinedButton(
-                                    onClick = { onConnectBle(state.bleAddress, state.bleName.ifBlank { "EPEVER BLE" }) },
-                                    modifier = Modifier.height(36.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                ) {
-                                    Text("Last", color = InkMain, fontSize = 11.sp)
-                                }
-                            }
-                        }
-                        if (state.scannedDevices.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            state.scannedDevices.forEach { dev ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 2.dp)
-                                        .background(SubPanelBg, RoundedCornerShape(6.dp))
-                                        .border(
-                                            0.8.dp,
-                                            if (dev.likelyEpever) InfoBlue.copy(alpha = 0.55f) else BorderCol,
-                                            RoundedCornerShape(6.dp),
-                                        )
-                                        .clickable { onConnectBle(dev.address, dev.name) }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            dev.name,
-                                            color = if (dev.likelyEpever) InfoBlue else InkMain,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(dev.address, color = InkMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                                    }
-                                    Text("${dev.rssi} dBm", color = InkMuted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Supports built-in EPEVER BLE (0x2B14/0x2B10), eBOX-BLE-01 (0xFFE0/0xFFE1), 0xFFF0, and cross-service UART bridges. Close Solar Guardian app before scanning.",
-                            color = InkMuted,
-                            fontSize = 9.5.sp,
-                            lineHeight = 13.sp,
-                        )
-                    }
-
-                    Spacer(Modifier.height(7.dp))
-                    SectionHeader("Profile & Slave ID", "FC 0x04 Read-Only")
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        listOf("auto" to "Auto", "upower" to "UPower-Hi", "tracer" to "Tracer/IPower").forEach { (k, lbl) ->
-                            SmallChipButton(text = lbl, active = state.profilePref == k, onClick = { onSelectProfile(k) })
-                        }
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        listOf(0 to "Auto ID", 1 to "ID 1", 3 to "ID 3", 10 to "ID 10").forEach { (id, lbl) ->
-                            SmallChipButton(text = lbl, active = state.slavePref == id, onClick = { onSelectSlave(id) })
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5) Detailed Parameter Tiles
+        // 4) PV Solar Complete Details
         item {
             PanelCard {
-                SectionHeader("Inverter Readings", r?.profile ?: "Waiting")
-                DensePairRow("PV Volt", EpeverProtocol.fmtOpt(r?.pvVoltage, 1, "V"), "PV Amps", EpeverProtocol.fmtOpt(r?.pvCurrent, 2, "A"), c1 = AccentAmber)
-                DensePairRow("Grid Volt", EpeverProtocol.fmtOpt(r?.gridVoltage, 1, "V"), "Grid Amps", EpeverProtocol.fmtOpt(r?.gridCurrent, 2, "A"), c1 = InfoBlue)
-                DensePairRow("Load Volt", EpeverProtocol.fmtOpt(r?.loadVoltage, 1, "V"), "Load Amps", EpeverProtocol.fmtOpt(r?.loadCurrent, 2, "A"), c1 = WarnAmber)
-                DensePairRow("Bat Volt", EpeverProtocol.fmtOpt(r?.batteryVoltage, 2, "V"), "Chg Amps", EpeverProtocol.fmtOpt(r?.batteryCurrent, 2, "A"), c1 = GoodGreen, c2 = GoodGreen)
+                SectionHeader("PV Solar Details", r?.pvStatus ?: "Standby")
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    MicroTile("POWER", EpeverProtocol.fmtOpt(r?.pvPower, 0, " W"), valueColor = AccentAmber, modifier = Modifier.weight(1f))
+                    MicroTile("VOLTAGE", EpeverProtocol.fmtOpt(r?.pvVoltage, 1, " V"), valueColor = InkMain, modifier = Modifier.weight(1f))
+                    MicroTile("CURRENT", EpeverProtocol.fmtOpt(r?.pvCurrent, 2, " A"), valueColor = InkMain, modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(5.dp))
                 DensePairRow(
-                    "Bat Temp", EpeverProtocol.fmtOpt(r?.batteryTempC, 1, "°C"),
-                    "Heatsink", EpeverProtocol.fmtOpt(r?.inverterTempC, 1, "°C"),
-                    c1 = if ((r?.batteryTempC ?: 0.0) > 45.0) BadRed else InkMain,
-                    c2 = if ((r?.inverterTempC ?: 0.0) > 65.0) BadRed else InkMain,
+                    "Status", r?.pvStatus ?: "Standby",
+                    "Power", EpeverProtocol.fmtOpt(r?.pvPower, 1, " W"),
+                    c1 = statusTint(r?.pvStatus),
+                    c2 = AccentAmber,
+                )
+                DensePairRow(
+                    "Today Energy", EpeverProtocol.fmtOpt(r?.pvTodayKwh, 2, " kWh"),
+                    "Total Energy", EpeverProtocol.fmtOpt(r?.pvTotalKwh, 1, " kWh"),
+                    c1 = GoodGreen,
+                    c2 = GoodGreen,
                 )
             }
         }
 
-        // 6) Dual Sparkline (PV vs Load)
+        // 5) Utility / Grid Complete Details
+        item {
+            PanelCard {
+                SectionHeader("Utility / Grid Details", r?.gridStatus ?: "Standby")
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    MicroTile("POWER", EpeverProtocol.fmtOpt(r?.gridPower, 0, " W"), valueColor = InfoBlue, modifier = Modifier.weight(1f))
+                    MicroTile("VOLTAGE", EpeverProtocol.fmtOpt(r?.gridVoltage, 1, " V"), valueColor = InkMain, modifier = Modifier.weight(1f))
+                    MicroTile("CURRENT", EpeverProtocol.fmtOpt(r?.gridCurrent, 2, " A"), valueColor = InkMain, modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(5.dp))
+                DensePairRow(
+                    "Grid Status", r?.gridStatus ?: "Standby",
+                    "Total Energy", EpeverProtocol.fmtOpt(r?.gridTotalKwh, 1, " kWh"),
+                    c1 = statusTint(r?.gridStatus),
+                    c2 = InfoBlue,
+                )
+            }
+        }
+
+        // 6) AC Load Complete Details
+        item {
+            PanelCard {
+                SectionHeader("AC Load Details", r?.loadStatus ?: "Standby")
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    MicroTile("POWER", EpeverProtocol.fmtOpt(r?.loadPower, 0, " W"), valueColor = WarnAmber, modifier = Modifier.weight(1f))
+                    MicroTile("VOLTAGE", EpeverProtocol.fmtOpt(r?.loadVoltage, 1, " V"), valueColor = InkMain, modifier = Modifier.weight(1f))
+                    MicroTile("CURRENT", EpeverProtocol.fmtOpt(r?.loadCurrent, 2, " A"), valueColor = InkMain, modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(5.dp))
+                DensePairRow(
+                    "Load Status", r?.loadStatus ?: "Standby",
+                    "Power", EpeverProtocol.fmtOpt(r?.loadPower, 1, " W"),
+                    c1 = statusTint(r?.loadStatus),
+                    c2 = WarnAmber,
+                )
+                DensePairRow(
+                    "Today Energy", EpeverProtocol.fmtOpt(r?.loadTodayKwh, 2, " kWh"),
+                    "Total Energy", EpeverProtocol.fmtOpt(r?.loadTotalKwh, 1, " kWh"),
+                    c1 = WarnAmber,
+                    c2 = InfoBlue,
+                )
+            }
+        }
+
+        // 7) Battery & Inverter Complete Details
+        item {
+            PanelCard {
+                val soc = r?.batterySocPct
+                SectionHeader("Battery & Inverter Details", r?.chargingStage ?: "Standby")
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    MicroTile(
+                        "SOC",
+                        soc?.let { "$it%" } ?: "–",
+                        valueColor = if ((soc ?: 100) < 25) BadRed else GoodGreen,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MicroTile("VOLTAGE", EpeverProtocol.fmtOpt(r?.batteryVoltage, 2, " V"), valueColor = GoodGreen, modifier = Modifier.weight(1f))
+                    MicroTile("CURRENT", EpeverProtocol.fmtOpt(r?.batteryCurrent, 2, " A"), valueColor = InkMain, modifier = Modifier.weight(1f))
+                }
+                if (soc != null) {
+                    Spacer(Modifier.height(5.dp))
+                    LoadBar(
+                        label = "Battery Charge Level",
+                        valueText = "$soc%",
+                        pct = soc.toDouble(),
+                        color = when {
+                            soc < 20 -> BadRed
+                            soc < 45 -> WarnAmber
+                            else -> GoodGreen
+                        },
+                    )
+                }
+                Spacer(Modifier.height(5.dp))
+                DensePairRow(
+                    "Battery Power", EpeverProtocol.fmtOpt(r?.batteryPower, 1, " W"),
+                    "Stage", r?.chargingStage ?: "Standby",
+                    c1 = when {
+                        (r?.batteryPower ?: 0.0) > 5.0 -> GoodGreen
+                        (r?.batteryPower ?: 0.0) < -5.0 -> WarnAmber
+                        else -> InkMain
+                    },
+                    c2 = AccentAmber,
+                )
+                DensePairRow(
+                    "Today Min V", EpeverProtocol.fmtOpt(r?.todayBatMinV, 2, " V"),
+                    "Today Max V", EpeverProtocol.fmtOpt(r?.todayBatMaxV, 2, " V"),
+                    c1 = InfoBlue,
+                    c2 = GoodGreen,
+                )
+                DensePairRow(
+                    "Battery Temp", EpeverProtocol.fmtOpt(r?.batteryTempC, 1, "°C"),
+                    "Inverter Temp", EpeverProtocol.fmtOpt(r?.inverterTempC, 1, "°C"),
+                    c1 = if ((r?.batteryTempC ?: 0.0) > 45.0) BadRed else InkMain,
+                    c2 = if ((r?.inverterTempC ?: 0.0) > 65.0) BadRed else InkMain,
+                )
+                DensePairRow(
+                    "Model Family", r?.profile ?: "Waiting",
+                    "Mode", if (wifiActive) "WiFi" else "Bluetooth",
+                    c1 = InkSoft,
+                    c2 = InkSoft,
+                )
+            }
+        }
+
+        // 8) Dual Power Trend Chart
         item {
             PanelCard {
                 SectionHeader("PV & Load Power Trend", "Last ${max(state.pvHistory.size, state.loadHistory.size)} pts")
                 DualPowerChart(pv = state.pvHistory, load = state.loadHistory)
-                Spacer(Modifier.height(3.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text("— PV Solar (W)", color = GoodGreen, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
                     Text("— AC Load (W)", color = WarnAmber, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-
-        // 7) Diagnostics & Raw Hex
-        item {
-            PanelCard {
-                SectionHeader("Modbus Diagnostics", "OK ${state.framesOk} · ERR ${state.framesBad}")
-                KvRow(
-                    "Active Link",
-                    if (state.detectedWireProto.isNotBlank()) "${state.detectedWireProto} · ID ${state.detectedSlaveId}" else state.transport.uppercase(),
-                )
-                if (state.transport == "ble") {
-                    KvRow("GATT UUID", state.uuidInfo, InkSoft)
-                } else {
-                    KvRow("TCP Target", "${state.wifiHost}:${state.wifiPort} (${state.wifiProto})", InkSoft)
-                }
-                Spacer(Modifier.height(4.dp))
-                Text("LAST RX HEX (FC 0x04):", color = InkMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    state.lastHex,
-                    color = InkSoft,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp)
-                        .background(SubPanelBg, RoundedCornerShape(5.dp))
-                        .border(0.7.dp, BorderCol, RoundedCornerShape(5.dp))
-                        .padding(6.dp),
-                )
-            }
-        }
     }
+}
+
+private fun cleanStatusMessage(raw: String): String {
+    val msg = raw.trim()
+    if (msg.isEmpty()) return "Tap Connect to find your inverter automatically."
+    // Ensure no legacy technical terms ever leak into UI copy
+    val lower = msg.lowercase()
+    return when {
+        lower.contains("tcp open") || lower.contains("probing") -> "Connecting to inverter…"
+        lower.contains("0x04") || lower.contains("modbus") -> "Reading inverter data…"
+        else -> msg
+    }
+}
+
+private fun statusTint(status: String?): Color = when (status?.lowercase()) {
+    "generating", "normal", "active", "charging" -> GoodGreen
+    "low voltage", "high voltage", "abnormal" -> WarnAmber
+    "disconnected" -> BadRed
+    "idle" -> AccentAmber
+    else -> InkSoft
 }
 
 @Composable
@@ -537,7 +474,8 @@ private fun SolarGuardianFlowDiagram(reading: EpeverReading?) {
     val pvFlowing = pvW > 2.0
     val gridFlowing = gridW > 2.0
     val loadFlowing = loadW > 2.0
-    val batFlowing = batW > 2.0
+    val batCharging = batW > 2.0
+    val batDischarging = batW < -2.0
 
     val infinite = rememberInfiniteTransition(label = "solar_flow")
     val phase by infinite.animateFloat(
@@ -550,18 +488,21 @@ private fun SolarGuardianFlowDiagram(reading: EpeverReading?) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(232.dp)
+            .height(276.dp)
             .background(SubPanelBg, RoundedCornerShape(8.dp))
             .border(0.8.dp, BorderCol, RoundedCornerShape(8.dp)),
     ) {
-        // Animated wiring lines
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width / 2f
             val cy = size.height / 2f
-            val topEnd = Offset(cx, 56.dp.toPx())
-            val botEnd = Offset(cx, size.height - 56.dp.toPx())
-            val leftEnd = Offset(86.dp.toPx(), cy)
-            val rightEnd = Offset(size.width - 86.dp.toPx(), cy)
+            val topBoxBottom = 64.dp.toPx()
+            val hubTop = cy - 30.dp.toPx()
+            val hubBottom = cy + 30.dp.toPx()
+            val botBoxTop = size.height - 64.dp.toPx()
+            val leftBoxRight = 98.dp.toPx()
+            val hubLeft = cx - 47.dp.toPx()
+            val hubRight = cx + 47.dp.toPx()
+            val rightBoxLeft = size.width - 98.dp.toPx()
 
             fun drawWire(from: Offset, to: Offset, active: Boolean, col: Color) {
                 drawLine(
@@ -580,25 +521,33 @@ private fun SolarGuardianFlowDiagram(reading: EpeverReading?) {
                 }
             }
 
-            drawWire(topEnd, Offset(cx, cy - 28.dp.toPx()), pvFlowing, AccentAmber)
-            drawWire(leftEnd, Offset(cx - 42.dp.toPx(), cy), gridFlowing, InfoBlue)
-            drawWire(Offset(cx + 42.dp.toPx(), cy), rightEnd, loadFlowing, WarnAmber)
-            drawWire(Offset(cx, cy + 28.dp.toPx()), botEnd, batFlowing, GoodGreen)
+            // PV -> Inverter
+            drawWire(Offset(cx, topBoxBottom), Offset(cx, hubTop), pvFlowing, AccentAmber)
+            // Grid -> Inverter
+            drawWire(Offset(leftBoxRight, cy), Offset(hubLeft, cy), gridFlowing, InfoBlue)
+            // Inverter -> Load
+            drawWire(Offset(hubRight, cy), Offset(rightBoxLeft, cy), loadFlowing, WarnAmber)
+            // Inverter <-> Battery (direction follows charge/discharge)
+            if (batDischarging) {
+                drawWire(Offset(cx, botBoxTop), Offset(cx, hubBottom), true, WarnAmber)
+            } else {
+                drawWire(Offset(cx, hubBottom), Offset(cx, botBoxTop), batCharging, GoodGreen)
+            }
         }
 
         // Top: PV Solar
         FlowNodeBox(
             label = "PV SOLAR",
-            mainValue = EpeverProtocol.fmtOpt(reading?.pvPower, 0, "W"),
+            mainValue = EpeverProtocol.fmtOpt(reading?.pvPower, 0, " W"),
             subValue = "${EpeverProtocol.fmtOpt(reading?.pvVoltage, 1, "V")} · ${EpeverProtocol.fmtOpt(reading?.pvCurrent, 1, "A")}",
             accent = AccentAmber,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp),
         )
 
-        // Left: Grid
+        // Left: Utility / Grid
         FlowNodeBox(
-            label = "GRID IN",
-            mainValue = EpeverProtocol.fmtOpt(reading?.gridPower, 0, "W"),
+            label = "UTILITY / GRID",
+            mainValue = EpeverProtocol.fmtOpt(reading?.gridPower, 0, " W"),
             subValue = EpeverProtocol.fmtOpt(reading?.gridVoltage, 1, "V"),
             accent = InfoBlue,
             modifier = Modifier.align(Alignment.CenterStart).padding(start = 8.dp),
@@ -608,15 +557,15 @@ private fun SolarGuardianFlowDiagram(reading: EpeverReading?) {
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .width(86.dp)
+                .width(94.dp)
                 .background(PanelBg, RoundedCornerShape(10.dp))
-                .border(1.2.dp, if (reading != null) AccentAmber else BorderCol, RoundedCornerShape(10.dp))
+                .border(1.3.dp, if (reading != null) AccentAmber else BorderCol, RoundedCornerShape(10.dp))
                 .padding(vertical = 8.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("INVERTER", color = AccentAmber, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+            Text("INVERTER", color = AccentAmber, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
             Text(
-                reading?.profile?.take(9) ?: "EPEVER",
+                reading?.profile?.take(10) ?: "EPEVER",
                 color = InkMain,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
@@ -634,7 +583,7 @@ private fun SolarGuardianFlowDiagram(reading: EpeverReading?) {
         // Right: AC Load
         FlowNodeBox(
             label = "AC LOAD",
-            mainValue = EpeverProtocol.fmtOpt(reading?.loadPower, 0, "W"),
+            mainValue = EpeverProtocol.fmtOpt(reading?.loadPower, 0, " W"),
             subValue = "${EpeverProtocol.fmtOpt(reading?.loadVoltage, 0, "V")} · ${EpeverProtocol.fmtOpt(reading?.loadCurrent, 1, "A")}",
             accent = WarnAmber,
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
@@ -643,10 +592,10 @@ private fun SolarGuardianFlowDiagram(reading: EpeverReading?) {
         // Bottom: Battery
         FlowNodeBox(
             label = reading?.batterySocPct?.let { "BATTERY $it%" } ?: "BATTERY",
-            mainValue = EpeverProtocol.fmtOpt(reading?.batteryVoltage, 2, "V"),
+            mainValue = EpeverProtocol.fmtOpt(reading?.batteryVoltage, 2, " V"),
             subValue = "${EpeverProtocol.fmtOpt(reading?.batteryCurrent, 1, "A")} · ${EpeverProtocol.fmtOpt(reading?.batteryTempC, 0, "°C")}",
             accent = GoodGreen,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
         )
     }
 }
@@ -661,13 +610,13 @@ private fun FlowNodeBox(
 ) {
     Column(
         modifier = modifier
-            .width(86.dp)
+            .width(92.dp)
             .background(PanelBg, RoundedCornerShape(8.dp))
             .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 5.dp, vertical = 4.dp),
+            .padding(horizontal = 5.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(label, color = accent, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(label, color = accent, fontSize = 7.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         Text(
             mainValue,
             color = InkMain,
@@ -691,7 +640,7 @@ private fun DualPowerChart(pv: List<Double>, load: List<Double>) {
                 .border(0.8.dp, BorderCol, RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Text("Waiting for EPEVER power samples…", color = InkMuted, fontSize = 10.sp)
+            Text("Waiting for inverter power samples…", color = InkMuted, fontSize = 10.sp)
         }
         return
     }
