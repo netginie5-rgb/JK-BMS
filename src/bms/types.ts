@@ -2,7 +2,7 @@ export type FrameLayout = 'auto' | '32' | '24';
 export type NotifyMode = 'tg' | 'both' | 'wa' | 'none';
 export type ProxyPreset = 'smart_pk' | 'custom_cf' | 'corsproxy' | 'allorigins' | 'direct';
 export type Severity = 'ok' | 'wn' | 'bd';
-export type TabId = 'live' | 'health' | 'alerts' | 'history' | 'remote' | 'settings';
+export type TabId = 'live' | 'health' | 'alerts' | 'history' | 'epever' | 'remote' | 'settings';
 export type ConnState = 'disconnected' | 'connecting' | 'connected' | 'retrying' | 'failed';
 
 export interface BmsSettings {

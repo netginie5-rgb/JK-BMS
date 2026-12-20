@@ -64,8 +64,20 @@ import com.jkbms.monitor.ui.HistoryTab
 import com.jkbms.monitor.ui.InkMain
 import com.jkbms.monitor.ui.InkMuted
 import com.jkbms.monitor.ui.LiveTab
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.jkbms.monitor.bms.EpeverUiState
+import com.jkbms.monitor.ui.AccentAmber
+import com.jkbms.monitor.ui.BorderCol
+import com.jkbms.monitor.ui.EpeverTab
+import com.jkbms.monitor.ui.InfoBlue
+import com.jkbms.monitor.ui.InkSoft
 import com.jkbms.monitor.ui.PanelBg
 import com.jkbms.monitor.ui.SettingsTab
+import com.jkbms.monitor.ui.SubPanelBg
 import com.jkbms.monitor.ui.WarnAmber
 
 class MainActivity : ComponentActivity() {
@@ -105,9 +117,11 @@ class MainActivity : ComponentActivity() {
                 val svc = serviceState.value
                 if (svc != null) {
                     val uiState by svc.state.collectAsState()
+                    val epeverState by svc.epever.state.collectAsState()
                     val keepAwake by keepAwakeState
                     BmsRootScreen(
                         state = uiState,
+                        epeverState = epeverState,
                         keepAwake = keepAwake,
                         onStartScan = { svc.startScan() },
                         onConnect = { addr, devName -> svc.connectAddress(addr, devName) },
@@ -172,6 +186,22 @@ class MainActivity : ComponentActivity() {
                                 "Monitor my JK BMS live:\n${CloudSync.buildWatchUrl(code)}\n\nPairing Code (for Android APK): $code",
                             )
                         },
+                        onEpeverSelectTransport = { svc.epever.setTransport(it) },
+                        onEpeverConnectWifi = { host, port, proto ->
+                            svc.promoteToForeground()
+                            svc.epever.connectWifi(host, port, proto)
+                        },
+                        onEpeverStartBleScan = {
+                            svc.promoteToForeground()
+                            svc.epever.startBleScan()
+                        },
+                        onEpeverConnectBle = { addr, devName ->
+                            svc.promoteToForeground()
+                            svc.epever.connectBle(addr, devName)
+                        },
+                        onEpeverDisconnect = { svc.epever.disconnect() },
+                        onEpeverSelectProfile = { svc.epever.updateProfilePref(it) },
+                        onEpeverSelectSlave = { svc.epever.updateSlavePref(it) },
                     )
                 } else {
                     Box(
@@ -206,6 +236,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BmsRootScreen(
     state: BmsUiState,
+    epeverState: EpeverUiState,
     keepAwake: Boolean,
     onStartScan: () -> Unit,
     onConnect: (String, String) -> Unit,
@@ -230,14 +261,24 @@ private fun BmsRootScreen(
     onStopRemote: () -> Unit,
     onCopyRemoteCode: (String) -> Unit,
     onShareRemoteLink: (String) -> Unit,
+    onEpeverSelectTransport: (String) -> Unit,
+    onEpeverConnectWifi: (String, Int, String) -> Unit,
+    onEpeverStartBleScan: () -> Unit,
+    onEpeverConnectBle: (String, String) -> Unit,
+    onEpeverDisconnect: () -> Unit,
+    onEpeverSelectProfile: (String) -> Unit,
+    onEpeverSelectSlave: (Int) -> Unit,
 ) {
+    var activeSource by remember { mutableIntStateOf(0) } // 0 = JK BMS | 1 = EPEVER
     var tab by remember { mutableIntStateOf(0) }
     var showAod by remember { mutableStateOf(false) }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { granted ->
-        if (granted.values.any { it }) onStartScan()
+        if (granted.values.any { it }) {
+            if (activeSource == 1) onEpeverStartBleScan() else onStartScan()
+        }
     }
 
     val requestBleAndScan = {
@@ -263,7 +304,8 @@ private fun BmsRootScreen(
     Scaffold(
         containerColor = BgCanvas,
         bottomBar = {
-            NavigationBar(containerColor = PanelBg) {
+            if (activeSource == 0) {
+                NavigationBar(containerColor = PanelBg) {
                 val tabs = listOf("Live" to "L", "Health" to "H", "Alerts" to "A", "History" to "D", "Settings" to "S")
                 tabs.forEachIndexed { idx, (label, badge) ->
                     val dot = if (idx == 2 && state.warnings.isNotEmpty()) "${state.warnings.size}" else badge
@@ -288,6 +330,7 @@ private fun BmsRootScreen(
                         ),
                     )
                 }
+            }
             }
         },
     ) { padding ->
@@ -326,56 +369,120 @@ private fun BmsRootScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                if (state.connState == "Connected") {
-                    OutlinedButton(
-                        onClick = onDisconnect,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(32.dp),
-                    ) { Text("Disc", color = InkMain, fontSize = 11.sp) }
-                } else {
-                    Button(
-                        onClick = requestBleAndScan,
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(32.dp),
-                    ) {
-                        Text(if (state.isScanning) "Scanning…" else "Scan BMS", color = Color(0xFF0A0B0E), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                if (activeSource == 0) {
+                    if (state.connState == "Connected") {
+                        OutlinedButton(
+                            onClick = onDisconnect,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) { Text("Disc", color = InkMain, fontSize = 11.sp) }
+                    } else {
+                        Button(
+                            onClick = requestBleAndScan,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Text(if (state.isScanning) "Scanning…" else "Scan BMS", color = Color(0xFF0A0B0E), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
 
             Spacer(Modifier.height(6.dp))
 
-            when (tab) {
-                0 -> LiveTab(
-                    state = state,
-                    keepAwake = keepAwake,
-                    onConnect = onConnect,
-                    onToggleAwake = onToggleAwake,
-                    onOpenAod = { showAod = true },
-                    onAnchorActual = onAnchorActual,
-                    onResetActual = onResetActual,
-                    onGoAlerts = { tab = 2 },
-                    onStartRemoteHost = onStartRemoteHost,
-                    onStartRemoteWatch = onStartRemoteWatch,
-                    onStopRemote = onStopRemote,
-                    onCopyRemoteCode = onCopyRemoteCode,
-                    onShareRemoteLink = onShareRemoteLink,
+            // Compact top device switcher: monitor JK BMS & EPEVER Inverter simultaneously
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val bmsDot = when {
+                    state.connState == "Connected" -> GoodGreen
+                    state.connState == "Remote" -> InfoBlue
+                    state.connState in listOf("Retrying", "Connecting", "Discovering") -> WarnAmber
+                    else -> InkMuted
+                }
+                val invDot = when {
+                    epeverState.connState == "Connected" -> GoodGreen
+                    epeverState.connState in listOf("Retrying", "Connecting", "Scanning") -> WarnAmber
+                    epeverState.connState == "Failed" -> BadRed
+                    else -> InkMuted
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(if (activeSource == 0) AccentAmber.copy(alpha = 0.16f) else SubPanelBg, RoundedCornerShape(7.dp))
+                        .border(1.dp, if (activeSource == 0) AccentAmber else BorderCol, RoundedCornerShape(7.dp))
+                        .clickable { activeSource = 0 }
+                        .padding(vertical = 5.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(6.dp).background(bmsDot, CircleShape))
+                    Spacer(Modifier.size(5.dp))
+                    Text("JK BMS", color = if (activeSource == 0) AccentAmber else InkSoft, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(if (activeSource == 1) InfoBlue.copy(alpha = 0.16f) else SubPanelBg, RoundedCornerShape(7.dp))
+                        .border(1.dp, if (activeSource == 1) InfoBlue else BorderCol, RoundedCornerShape(7.dp))
+                        .clickable { activeSource = 1 }
+                        .padding(vertical = 5.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(6.dp).background(invDot, CircleShape))
+                    Spacer(Modifier.size(5.dp))
+                    Text("EPEVER (${epeverState.transport.uppercase()})", color = if (activeSource == 1) InfoBlue else InkSoft, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            if (activeSource == 1) {
+                EpeverTab(
+                    state = epeverState,
+                    onSelectTransport = onEpeverSelectTransport,
+                    onConnectWifi = onEpeverConnectWifi,
+                    onStartBleScan = requestBleAndScan,
+                    onConnectBle = onEpeverConnectBle,
+                    onDisconnect = onEpeverDisconnect,
+                    onSelectProfile = onEpeverSelectProfile,
+                    onSelectSlave = onEpeverSelectSlave,
                 )
-                1 -> HealthTab(state = state)
-                2 -> AlertsTab(
-                    state = state,
-                    onUpdateNotify = onSaveNotify,
-                    onTestAlert = onTestAlert,
-                    onAcknowledge = onAcknowledge,
-                    onClearHistory = onClearAlerts,
-                )
-                3 -> HistoryTab(
-                    state = state,
-                    onExportCsv = onExportCsv,
-                    onClearDays = onClearDays,
-                )
-                4 -> SettingsTab()
+            } else {
+                when (tab) {
+                    0 -> LiveTab(
+                        state = state,
+                        keepAwake = keepAwake,
+                        onConnect = onConnect,
+                        onToggleAwake = onToggleAwake,
+                        onOpenAod = { showAod = true },
+                        onAnchorActual = onAnchorActual,
+                        onResetActual = onResetActual,
+                        onGoAlerts = { tab = 2 },
+                        onStartRemoteHost = onStartRemoteHost,
+                        onStartRemoteWatch = onStartRemoteWatch,
+                        onStopRemote = onStopRemote,
+                        onCopyRemoteCode = onCopyRemoteCode,
+                        onShareRemoteLink = onShareRemoteLink,
+                    )
+                    1 -> HealthTab(state = state)
+                    2 -> AlertsTab(
+                        state = state,
+                        onUpdateNotify = onSaveNotify,
+                        onTestAlert = onTestAlert,
+                        onAcknowledge = onAcknowledge,
+                        onClearHistory = onClearAlerts,
+                    )
+                    3 -> HistoryTab(
+                        state = state,
+                        onExportCsv = onExportCsv,
+                        onClearDays = onClearDays,
+                    )
+                    4 -> SettingsTab()
+                }
             }
         }
     }

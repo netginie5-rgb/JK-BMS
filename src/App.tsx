@@ -7,12 +7,14 @@ import {
   HeartPulse,
   Radio,
   Settings,
+  Zap,
 } from 'lucide-react';
 import type { TabId } from './bms/types';
 import { useBmsEngine } from './bms/useBmsEngine';
 import { AlertsView } from './components/AlertsView';
 import { AodOverlay } from './components/AodOverlay';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { EpeverView } from './components/EpeverView';
 import { HealthView } from './components/HealthView';
 import { HistoryView } from './components/HistoryView';
 import { LiveView } from './components/LiveView';
@@ -32,6 +34,7 @@ const TABS: Array<{ id: TabId; label: string; icon: typeof Activity }> = [
   { id: 'health', label: 'Health', icon: HeartPulse },
   { id: 'alerts', label: 'Alerts', icon: Bell },
   { id: 'history', label: 'History', icon: Clock },
+  { id: 'epever', label: 'Inverter', icon: Zap },
   { id: 'remote', label: 'Remote', icon: Radio },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -311,6 +314,8 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'epever' && <EpeverView onToast={bms.showToast} />}
+
         {activeTab === 'remote' && (
           <RemoteMonitorView
             initialWatchId={initialWatchFromUrl}
@@ -360,7 +365,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-[#222d3d] bg-[#090d12]/95 pb-safe backdrop-blur-md lg:hidden"
       >
-        <div className="grid grid-cols-6">
+        <div className="grid grid-cols-7">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -369,14 +374,14 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative flex min-h-[56px] flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                className={`relative flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-0.5 text-[10px] font-medium tracking-tight transition-colors cursor-pointer ${
                   isActive ? 'text-[#14b8a6]' : 'text-[#8b99ab]'
                 }`}
               >
-                <Icon className="h-5 w-5" aria-hidden="true" />
-                <span className="truncate">
-                  {tab.label}
-                  {tab.id === 'alerts' && activeWarningCount > 0 ? ` (${activeWarningCount})` : ''}
+                <Icon className="h-4.5 w-4.5" aria-hidden="true" />
+                <span className="truncate max-w-full">
+                  {tab.id === 'epever' ? 'Inverter' : tab.label}
+                  {tab.id === 'alerts' && activeWarningCount > 0 ? `(${activeWarningCount})` : ''}
                 </span>
               </button>
             );

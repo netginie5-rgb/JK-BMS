@@ -72,6 +72,8 @@ class BmsBleService : Service() {
     val state: StateFlow<BmsUiState> = _state.asStateFlow()
 
     private lateinit var storage: BmsStorage
+    lateinit var epever: EpeverManager
+        private set
     private var btAdapter: BluetoothAdapter? = null
     private var gatt: BluetoothGatt? = null
     private var txChar: BluetoothGattCharacteristic? = null
@@ -239,6 +241,7 @@ class BmsBleService : Service() {
     override fun onCreate() {
         super.onCreate()
         storage = BmsStorage(this)
+        epever = EpeverManager(this)
         createNotificationChannels()
         val mgr = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         btAdapter = mgr.adapter
@@ -357,6 +360,9 @@ class BmsBleService : Service() {
         } catch (_: Throwable) {
         }
         gatt = null
+        if (::epever.isInitialized) {
+            epever.release()
+        }
         super.onDestroy()
     }
 
