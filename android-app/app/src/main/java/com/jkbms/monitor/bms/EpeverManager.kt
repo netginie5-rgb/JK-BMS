@@ -56,7 +56,7 @@ class EpeverManager(private val context: Context) {
         private val FFE0_UUID = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private val FFE1_UUID = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
         private val FFF0_UUID = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
-        private val CANDIDATE_SLAVES = listOf(1, 3, 10, 2, 4, 5, 6, 7, 8, 9)
+        private val CANDIDATE_SLAVES = listOf(1, 10, 4, 3, 2, 5, 6, 7, 8, 9)
     }
 
     private val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -829,7 +829,7 @@ class EpeverManager(private val context: Context) {
             else -> listOf("upower", "tracer")
         }
         val slavePref = _state.value.slavePref
-        val slaves = if (slavePref > 0) listOf(slavePref) else listOf(1, 3, 10)
+        val slaves = if (slavePref > 0) listOf(slavePref) else listOf(1, 10, 4, 3)
         var sawBytes = false
         var sawNonModbus = false
 
@@ -862,18 +862,24 @@ class EpeverManager(private val context: Context) {
                 for (s in slaves) {
                     for (fc in listOf(EpeverProtocol.FC_READ_INPUT_REGS, EpeverProtocol.FC_READ_HOLDING_REGS)) {
                         for (p in profileCandidates) {
-                            if (!wifiRunning.get() || socket.isClosed) return ProbeOutcome(null, sawBytes, sawNonModbus)
-                            val batch = EpeverProtocol.probeBatchesFor(p).first()
-                            val (res, rawCount) = queryWifiBatchDetailed(input, output, wire, s, batch.startAddr, batch.qty, timeoutMs = 650L, fc = fc)
-                            if (rawCount > 0) sawBytes = true
-                            if (res is ModbusParseResult.Ok) {
-                                return ProbeOutcome(ProbeMatch(wire, p, s, fc), sawBytes = true, sawNonModbus = false)
+                            val probeBatches = if (fc == EpeverProtocol.FC_READ_INPUT_REGS) {
+                                EpeverProtocol.probeBatchesFor(p).take(2)
+                            } else {
+                                EpeverProtocol.probeBatchesFor(p).take(1)
                             }
-                            if (res is ModbusParseResult.Exception) {
-                                val prof = detectWorkingProfile(input, output, wire, s, profileCandidates) ?: p
-                                return ProbeOutcome(ProbeMatch(wire, prof, s, fc), sawBytes = true, sawNonModbus = false)
+                            for (batch in probeBatches) {
+                                if (!wifiRunning.get() || socket.isClosed) return ProbeOutcome(null, sawBytes, sawNonModbus)
+                                val (res, rawCount) = queryWifiBatchDetailed(input, output, wire, s, batch.startAddr, batch.qty, timeoutMs = 650L, fc = fc)
+                                if (rawCount > 0) sawBytes = true
+                                if (res is ModbusParseResult.Ok) {
+                                    return ProbeOutcome(ProbeMatch(wire, p, s, fc), sawBytes = true, sawNonModbus = false)
+                                }
+                                if (res is ModbusParseResult.Exception) {
+                                    val prof = detectWorkingProfile(input, output, wire, s, profileCandidates) ?: p
+                                    return ProbeOutcome(ProbeMatch(wire, prof, s, fc), sawBytes = true, sawNonModbus = false)
+                                }
+                                if (rawCount >= 4) sawNonModbus = true
                             }
-                            if (rawCount >= 4) sawNonModbus = true
                         }
                     }
                 }
@@ -893,8 +899,8 @@ class EpeverManager(private val context: Context) {
             else -> listOf("upower", "tracer")
         }
         val slavePref = _state.value.slavePref
-        val fastSlaves = if (slavePref > 0) listOf(slavePref) else listOf(1, 3, 10)
-        val extraSlaves = if (slavePref > 0) emptyList() else listOf(2, 4, 5)
+        val fastSlaves = if (slavePref > 0) listOf(slavePref) else listOf(1, 10, 4, 3)
+        val extraSlaves = if (slavePref > 0) emptyList() else listOf(2, 5)
 
         var sawBytes = false
         var sawNonModbus = false

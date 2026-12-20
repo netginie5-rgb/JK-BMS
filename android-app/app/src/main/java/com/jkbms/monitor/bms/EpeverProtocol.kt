@@ -191,6 +191,7 @@ object EpeverProtocol {
                 EpeverRegisterBatch(0x3500, 2),
                 EpeverRegisterBatch(0x3549, 2),
                 EpeverRegisterBatch(0x3580, 2),
+                EpeverRegisterBatch(0x3000, 1),
             )
         } else {
             listOf(
@@ -317,7 +318,8 @@ object EpeverProtocol {
     fun inferProfileFromModel(model: String): String? {
         val m = model.uppercase(Locale.US)
         return when {
-            m.contains("UP") || m.contains("HP") || m.contains("UPOWER") -> "upower"
+            m.contains("UP") || m.contains("HP") || m.contains("UPOWER") ||
+                m.contains("UC") || m.contains("UCP") || m.contains("UNICORN") -> "upower"
             m.contains("TRACER") || m.contains("TRIRON") || m.contains("XTRA") ||
                 m.contains("IPOWER") || m.contains("LS") || m.contains("VS") -> "tracer"
             else -> null

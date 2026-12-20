@@ -55,7 +55,7 @@ export type ModbusParseResult =
 
 export const EPEVER_STORAGE_KEY = 'jk_epever_cfg_v1';
 
-export const CANDIDATE_SLAVES = [1, 3, 10, 2, 4, 5, 6, 7, 8, 9];
+export const CANDIDATE_SLAVES = [1, 10, 4, 3, 2, 5, 6, 7, 8, 9];
 
 /** Magic 4-byte wake/init command for EPEVER WiFi 2.4G RJ45-D adapters */
 export const WIFI_WAKE_MAGIC = new Uint8Array(new ArrayBuffer(4));
@@ -94,6 +94,7 @@ export function probeBatchesFor(profile: 'upower' | 'tracer'): EpeverRegisterBat
       { startAddr: 0x3500, qty: 2 },
       { startAddr: 0x3549, qty: 2 },
       { startAddr: 0x3580, qty: 2 },
+      { startAddr: 0x3000, qty: 1 },
     ];
   }
   return [
@@ -105,7 +106,16 @@ export function probeBatchesFor(profile: 'upower' | 'tracer'): EpeverRegisterBat
 
 export function inferProfileFromModel(model: string): 'upower' | 'tracer' | null {
   const m = model.toUpperCase();
-  if (m.includes('UP') || m.includes('HP') || m.includes('UPOWER')) return 'upower';
+  if (
+    m.includes('UP') ||
+    m.includes('HP') ||
+    m.includes('UPOWER') ||
+    m.includes('UC') ||
+    m.includes('UCP') ||
+    m.includes('UNICORN')
+  ) {
+    return 'upower';
+  }
   if (
     m.includes('TRACER') ||
     m.includes('TRIRON') ||
