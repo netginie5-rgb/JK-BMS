@@ -58,8 +58,8 @@ fun AlertsTab(
 ) {
     val df = remember { SimpleDateFormat("MMM d HH:mm:ss", Locale.getDefault()) }
     LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(bottom = 14.dp),
     ) {
         item {
             PanelCard {
@@ -76,7 +76,7 @@ fun AlertsTab(
                         onClick = onTestAlert,
                         colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
                     ) {
-                        Text("Test Alert", color = Color(0xFF061316), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Text("Test Alert", color = Color(0xFF0A0B0E), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -196,8 +196,8 @@ fun HistoryTab(
     val df = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
 
     LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(bottom = 14.dp),
     ) {
         item {
             PanelCard {
@@ -307,8 +307,8 @@ fun SettingsTab(
     var callMeBotKey by remember(state.notify) { mutableStateOf(state.notify.callMeBotKey) }
 
     LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
     ) {
         // 1. Chemistry Presets
         item {
@@ -349,7 +349,7 @@ fun SettingsTab(
                     colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Save battery identity", color = Color(0xFF061316), fontWeight = FontWeight.SemiBold)
+                    Text("Save battery identity", color = Color(0xFF0A0B0E), fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -425,7 +425,7 @@ fun SettingsTab(
                     colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Save thresholds", color = Color(0xFF061316), fontWeight = FontWeight.SemiBold)
+                    Text("Save thresholds", color = Color(0xFF0A0B0E), fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -483,7 +483,7 @@ fun SettingsTab(
                     colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Save alert settings", color = Color(0xFF061316), fontWeight = FontWeight.SemiBold)
+                    Text("Save alert settings", color = Color(0xFF0A0B0E), fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

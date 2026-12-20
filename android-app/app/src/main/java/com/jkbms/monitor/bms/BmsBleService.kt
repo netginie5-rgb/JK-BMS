@@ -28,6 +28,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.jkbms.monitor.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,9 +90,15 @@ class BmsBleService : Service() {
     private var fullCycleCurSum = 0.0
 
     private var reconnectAddr: String? = null
+    private var reconnectAttempt = 0
     private var userDisconnected = false
     private var lostAtMs = 0L
     private var lastRxMs = 0L
+    private var framesOk = 0L
+    private var framesBad = 0L
+    private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile
+    private var discoveryStarted = false
     private var lastLogMs = 0L
     private var lastSaveMs = 0L
     private var lastSnapSaveMs = 0L
@@ -118,9 +125,29 @@ class BmsBleService : Service() {
                 _state.update { it.copy(nextReportLabel = nextLbl) }
             }
 
-            // Read-only stall watchdog (>15s without frame)
-            if (gatt != null && txChar != null && now - lastRxMs > 15_000L) {
-                sendReadOnly(0x96.toByte())
+            // Live telemetry age ticker
+            val ageSec = if (lastRxMs > 0L) (now - lastRxMs) / 1000L else -1L
+            if (ageSec != s.lastRxAgeSec) {
+                _state.update { it.copy(lastRxAgeSec = ageSec) }
+            }
+
+            // Read-only stall watchdog (>10s nudge 0x96; >32s reset frozen GATT link)
+            if (gatt != null && txChar != null && lastRxMs > 0L) {
+                val stalledMs = now - lastRxMs
+                if (stalledMs > 32_000L && !userDisconnected) {
+                    lastRxMs = now
+                    try {
+                        gatt?.disconnect()
+                        gatt?.close()
+                    } catch (_: Throwable) {
+                    }
+                    gatt = null
+                    txChar = null
+                    _state.update { it.copy(connState = "Retrying", statusNote = "Link stalled — reconnecting…") }
+                    scheduleReconnect()
+                } else if (stalledMs > 10_000L) {
+                    sendReadOnly(0x96.toByte())
+                }
             }
 
             // Periodic remote report dispatch
@@ -245,6 +272,7 @@ class BmsBleService : Service() {
 
     override fun onDestroy() {
         persistAll()
+        releaseWakeLock()
         handler.removeCallbacksAndMessages(null)
         stopScan()
         try {
@@ -254,6 +282,26 @@ class BmsBleService : Service() {
         }
         gatt = null
         super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JkBmsMonitor::BleLink")
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(12 * 60 * 60 * 1000L)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun persistAll() {
@@ -491,6 +539,8 @@ class BmsBleService : Service() {
 
     fun disconnectUser() {
         userDisconnected = true
+        reconnectAttempt = 0
+        releaseWakeLock()
         handler.removeCallbacks(reconnectRunnable)
         persistAll()
         try {
@@ -503,6 +553,7 @@ class BmsBleService : Service() {
         _state.update {
             it.copy(
                 connState = "Disconnected",
+                reconnectAttempt = 0,
                 isSavedSnapshot = it.reading != null,
                 statusNote = "Disconnected.",
             )
@@ -512,16 +563,50 @@ class BmsBleService : Service() {
 
     private fun scheduleReconnect() {
         if (userDisconnected || reconnectAddr == null) return
+        reconnectAttempt++
+        val delayMs = when {
+            reconnectAttempt <= 1 -> 3_000L
+            reconnectAttempt == 2 -> 6_000L
+            reconnectAttempt == 3 -> 12_000L
+            reconnectAttempt == 4 -> 20_000L
+            else -> 30_000L
+        }
+        _state.update { it.copy(reconnectAttempt = reconnectAttempt) }
         handler.removeCallbacks(reconnectRunnable)
-        handler.postDelayed(reconnectRunnable, 6_000L)
+        handler.postDelayed(reconnectRunnable, delayMs)
+    }
+
+    @Synchronized
+    private fun startDiscoveryOnce(g: BluetoothGatt) {
+        if (discoveryStarted || gatt !== g) return
+        discoveryStarted = true
+        try {
+            g.discoverServices()
+        } catch (_: Throwable) {
+        }
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                _state.update { it.copy(connState = "Discovering", statusNote = "Discovering JK BMS services…") }
-                g.discoverServices()
+                reconnectAttempt = 0
+                discoveryStarted = false
+                acquireWakeLock()
+                _state.update {
+                    it.copy(
+                        connState = "Discovering",
+                        reconnectAttempt = 0,
+                        statusNote = "Negotiating MTU & services…",
+                    )
+                }
+                val mtuOk = try { g.requestMtu(512) } catch (_: Throwable) { false }
+                if (!mtuOk) {
+                    startDiscoveryOnce(g)
+                } else {
+                    handler.postDelayed({ if (gatt === g) startDiscoveryOnce(g) }, 1_500L)
+                }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                discoveryStarted = false
                 txChar = null
                 try { g.close() } catch (_: Throwable) {}
                 if (gatt === g) gatt = null
@@ -596,6 +681,16 @@ class BmsBleService : Service() {
             handler.postDelayed({ sendReadOnly(0x96.toByte()) }, 900L)
         }
 
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            _state.update { it.copy(negotiatedMtu = mtu) }
+            startDiscoveryOnce(g)
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            handler.postDelayed({ sendReadOnly(0x97.toByte()) }, 150L)
+            handler.postDelayed({ sendReadOnly(0x96.toByte()) }, 500L)
+        }
+
         @Deprecated("Deprecated on API 33+")
         override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic) {
             @Suppress("DEPRECATION")
@@ -625,32 +720,67 @@ class BmsBleService : Service() {
         }
     }
 
-    private fun onBytesReceived(bytes: ByteArray) {
-        if (bytes.size >= 4 &&
-            (bytes[0].toInt() and 0xFF) == 0x55 &&
-            (bytes[1].toInt() and 0xFF) == 0xAA &&
-            (bytes[2].toInt() and 0xFF) == 0xEB &&
-            (bytes[3].toInt() and 0xFF) == 0x90
-        ) {
-            rxBuf.clear()
+    private fun findFrameHeader(buf: List<Byte>): Int {
+        for (i in 0..buf.size - 4) {
+            if ((buf[i].toInt() and 0xFF) == 0x55 &&
+                (buf[i + 1].toInt() and 0xFF) == 0xAA &&
+                (buf[i + 2].toInt() and 0xFF) == 0xEB &&
+                (buf[i + 3].toInt() and 0xFF) == 0x90
+            ) {
+                return i
+            }
         }
+        return -1
+    }
+
+    private fun onBytesReceived(bytes: ByteArray) {
         rxBuf.addAll(bytes.toList())
-        if (rxBuf.size < 300) return
+        if (rxBuf.size > 1200) {
+            rxBuf.subList(0, rxBuf.size - 600).clear()
+        }
+        while (rxBuf.size >= 300) {
+            val start = findFrameHeader(rxBuf)
+            if (start < 0) {
+                if (rxBuf.size > 3) rxBuf.subList(0, rxBuf.size - 3).clear()
+                return
+            }
+            if (start > 0) {
+                rxBuf.subList(0, start).clear()
+            }
+            if (rxBuf.size < 300) return
 
-        val frame = rxBuf.take(300).toByteArray()
-        rxBuf.clear()
-        val now = System.currentTimeMillis()
-        lastRxMs = now
-        val type = frame[4].toInt() and 0xFF
-        val hex = JkProtocol.toHex(frame)
+            val frame = rxBuf.take(300).toByteArray()
+            rxBuf.subList(0, 300).clear()
 
-        if (type == 3) {
-            val info = JkProtocol.parseDeviceInfo(frame)
-            storage.saveDeviceInfo(info)
-            _state.update { it.copy(deviceInfo = info, rawHex = hex, lastRxMs = now) }
-        } else if (type == 2) {
-            val r = JkProtocol.decodeTelemetry(frame, _state.value.settings)
-            processReading(r, hex)
+            if (!JkProtocol.verifyFrameChecksum(frame)) {
+                framesBad++
+                _state.update { it.copy(framesBad = framesBad) }
+                continue
+            }
+
+            framesOk++
+            val now = System.currentTimeMillis()
+            lastRxMs = now
+            val type = frame[4].toInt() and 0xFF
+            val hex = JkProtocol.toHex(frame)
+
+            if (type == 3) {
+                val info = JkProtocol.parseDeviceInfo(frame)
+                storage.saveDeviceInfo(info)
+                _state.update {
+                    it.copy(
+                        deviceInfo = info,
+                        rawHex = hex,
+                        lastRxMs = now,
+                        lastRxAgeSec = 0L,
+                        framesOk = framesOk,
+                    )
+                }
+            } else if (type == 2) {
+                val r = JkProtocol.decodeTelemetry(frame, _state.value.settings)
+                _state.update { it.copy(framesOk = framesOk, lastRxAgeSec = 0L) }
+                processReading(r, hex)
+            }
         }
     }
 

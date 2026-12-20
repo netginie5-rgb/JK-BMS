@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
                     background = BgCanvas,
                     surface = PanelBg,
                     primary = AccentTeal,
-                    onPrimary = Color(0xFF061316),
+                    onPrimary = Color(0xFF0A0B0E),
                     onBackground = InkMain,
                     onSurface = InkMain,
                 ),
@@ -262,7 +262,7 @@ private fun BmsRootScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -270,32 +270,45 @@ private fun BmsRootScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("JK BMS Monitor", color = InkMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    val stColor = when (state.connState) {
-                        "Connected" -> GoodGreen
-                        "Retrying", "Connecting", "Discovering" -> WarnAmber
-                        "Failed" -> BadRed
+                    Text("JK BMS PRO", color = InkMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+                    val stColor = when {
+                        state.connState == "Connected" && state.lastRxAgeSec > 12L -> WarnAmber
+                        state.connState == "Connected" -> GoodGreen
+                        state.connState in listOf("Retrying", "Connecting", "Discovering") -> WarnAmber
+                        state.connState == "Failed" -> BadRed
                         else -> InkMuted
                     }
+                    val ageTag = when {
+                        state.connState == "Connected" && state.lastRxAgeSec >= 0L -> " · ${state.lastRxAgeSec}s"
+                        state.connState == "Retrying" && state.reconnectAttempt > 0 -> " · #${state.reconnectAttempt}"
+                        else -> ""
+                    }
                     Text(
-                        "${state.connState}${if (state.deviceName.isNotBlank()) " · ${state.deviceName}" else ""} · Read-only",
+                        "${state.connState.uppercase()}$ageTag${if (state.deviceName.isNotBlank()) " · ${state.deviceName}" else ""} · RO",
                         color = stColor,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
                 if (state.connState == "Connected") {
-                    OutlinedButton(onClick = onDisconnect) { Text("Disconnect", color = InkMain, fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = onDisconnect,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) { Text("Disc", color = InkMain, fontSize = 11.sp) }
                 } else {
                     Button(
                         onClick = requestBleAndScan,
                         colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
                     ) {
-                        Text(if (state.isScanning) "Scanning…" else "Scan BMS", color = Color(0xFF061316), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (state.isScanning) "Scanning…" else "Scan BMS", color = Color(0xFF0A0B0E), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
 
             when (tab) {
                 0 -> LiveTab(

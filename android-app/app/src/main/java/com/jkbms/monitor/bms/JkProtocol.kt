@@ -81,6 +81,20 @@ object JkProtocol {
         return frame
     }
 
+    fun verifyFrameChecksum(frame: ByteArray): Boolean {
+        if (frame.size < 300) return false
+        if ((frame[0].toInt() and 0xFF) != 0x55 ||
+            (frame[1].toInt() and 0xFF) != 0xAA ||
+            (frame[2].toInt() and 0xFF) != 0xEB ||
+            (frame[3].toInt() and 0xFF) != 0x90
+        ) return false
+        var sum = 0
+        for (i in 0 until 299) {
+            sum += frame[i].toInt() and 0xFF
+        }
+        return (sum and 0xFF) == (frame[299].toInt() and 0xFF)
+    }
+
     private fun u8(f: ByteArray, o: Int): Int = f[o].toInt() and 0xFF
     private fun u16(f: ByteArray, o: Int): Int =
         ByteBuffer.wrap(f, o, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF

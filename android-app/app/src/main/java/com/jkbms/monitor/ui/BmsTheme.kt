@@ -35,20 +35,21 @@ import com.jkbms.monitor.bms.JkProtocol
 import com.jkbms.monitor.bms.Severity
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
-val BgCanvas = Color(0xFF090D12)
-val PanelBg = Color(0xFF111720)
-val SubPanelBg = Color(0xFF0B1017)
-val TrackBg = Color(0xFF1D2633)
-val BorderCol = Color(0xFF222D3D)
-val InkMain = Color(0xFFE6ECF2)
-val InkSoft = Color(0xFFC6D0DC)
-val InkMuted = Color(0xFF8B99AB)
-val AccentTeal = Color(0xFF14B8A6)
-val GoodGreen = Color(0xFF34D399)
-val WarnAmber = Color(0xFFFBBF24)
-val BadRed = Color(0xFFF87171)
+// Graphite Carbon & Electric Amber high-contrast instrument palette
+val BgCanvas = Color(0xFF0A0B0E)
+val PanelBg = Color(0xFF13161C)
+val SubPanelBg = Color(0xFF191D26)
+val TrackBg = Color(0xFF252B37)
+val BorderCol = Color(0xFF272D3B)
+val InkMain = Color(0xFFF3F4F6)
+val InkSoft = Color(0xFFCBD5E1)
+val InkMuted = Color(0xFF8A94A6)
+val AccentAmber = Color(0xFFF59E0B)
+val AccentTeal = AccentAmber // Alias kept for shared screen compatibility
+val GoodGreen = Color(0xFF22C55E)
+val WarnAmber = Color(0xFFFB923C)
+val BadRed = Color(0xFFEF4444)
 val InfoBlue = Color(0xFF38BDF8)
 
 fun sevColor(sev: Severity): Color = when (sev) {
@@ -58,23 +59,24 @@ fun sevColor(sev: Severity): Color = when (sev) {
 }
 
 fun sevLabel(sev: Severity): String = when (sev) {
-    Severity.CRITICAL -> "Alert"
-    Severity.WARN -> "Watch"
-    Severity.OK -> "Healthy"
+    Severity.CRITICAL -> "ALERT"
+    Severity.WARN -> "WATCH"
+    Severity.OK -> "OK"
 }
 
 @Composable
 fun PanelCard(
     borderColor: Color = BorderCol,
     bgColor: Color = PanelBg,
+    compact: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(bgColor, RoundedCornerShape(12.dp))
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-            .padding(14.dp),
+            .background(bgColor, RoundedCornerShape(9.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(9.dp))
+            .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 7.dp else 10.dp),
         content = content,
     )
 }
@@ -82,15 +84,16 @@ fun PanelCard(
 @Composable
 fun SectionHeader(title: String, meta: String = "") {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            title,
-            color = InkMain,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            title.uppercase(),
+            color = AccentAmber,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.6.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -99,7 +102,7 @@ fun SectionHeader(title: String, meta: String = "") {
             Text(
                 meta,
                 color = InkMuted,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -110,61 +113,110 @@ fun SectionHeader(title: String, meta: String = "") {
 
 @Composable
 fun KvRow(label: String, value: String, valueColor: Color = InkMain) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
-        ) {
-            Text(
-                label,
-                color = InkMuted,
-                fontSize = 12.sp,
-                modifier = Modifier.weight(1f).padding(end = 10.dp),
-            )
-            Text(
-                value,
-                color = valueColor,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.5.dp)
-                .background(BorderCol.copy(alpha = 0.6f)),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            color = InkMuted,
+            fontSize = 10.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 6.dp),
         )
+        Text(
+            value,
+            color = valueColor,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(0.5.dp)
+            .background(BorderCol.copy(alpha = 0.5f)),
+    )
+}
+
+@Composable
+fun DensePairRow(
+    l1: String,
+    v1: String,
+    l2: String,
+    v2: String,
+    c1: Color = InkMain,
+    c2: Color = InkMain,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(l1, color = InkMuted, fontSize = 10.sp, maxLines = 1)
+            Text(v1, color = c1, fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
+        Box(modifier = Modifier.size(width = 0.5.dp, height = 13.dp).background(BorderCol))
+        Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(l2, color = InkMuted, fontSize = 10.sp, maxLines = 1)
+            Text(v2, color = c2, fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
     }
 }
 
 @Composable
-fun MetricTile(
+fun MicroTile(
     label: String,
     value: String,
-    sub: String,
+    sub: String = "",
     valueColor: Color = InkMain,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
-            .background(PanelBg, RoundedCornerShape(10.dp))
-            .border(1.dp, BorderCol, RoundedCornerShape(10.dp))
-            .padding(11.dp),
+            .background(SubPanelBg, RoundedCornerShape(7.dp))
+            .border(0.8.dp, BorderCol, RoundedCornerShape(7.dp))
+            .padding(horizontal = 6.dp, vertical = 5.dp),
     ) {
-        Text(label, color = InkMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(3.dp))
+        Text(label, color = InkMuted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             value,
             color = valueColor,
             fontFamily = FontFamily.Monospace,
-            fontSize = 17.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (sub.isNotBlank()) {
+            Text(sub, color = InkMuted.copy(alpha = 0.85f), fontSize = 8.5.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+fun LoadBar(label: String, valueText: String, pct: Double, color: Color) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = InkMuted, fontSize = 10.sp)
+            Text(valueText, color = color, fontFamily = FontFamily.Monospace, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        }
         Spacer(Modifier.height(2.dp))
-        Text(sub, color = InkMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.fillMaxWidth().height(4.dp).background(TrackBg, RoundedCornerShape(2.dp))) {
+            Box(
+                Modifier
+                    .fillMaxWidth((pct / 100.0).coerceIn(0.02, 1.0).toFloat())
+                    .height(4.dp)
+                    .background(color, RoundedCornerShape(2.dp)),
+            )
+        }
     }
 }
 
@@ -176,28 +228,28 @@ fun SmallChipButton(
     onClick: () -> Unit,
 ) {
     val border = when {
-        danger -> BadRed.copy(alpha = 0.55f)
-        active -> AccentTeal
+        danger -> BadRed.copy(alpha = 0.6f)
+        active -> AccentAmber
         else -> BorderCol
     }
     val bg = when {
-        danger -> BadRed.copy(alpha = 0.12f)
-        active -> AccentTeal.copy(alpha = 0.18f)
-        else -> Color(0xFF161E29)
+        danger -> BadRed.copy(alpha = 0.14f)
+        active -> AccentAmber.copy(alpha = 0.18f)
+        else -> SubPanelBg
     }
     val fg = when {
         danger -> BadRed
-        active -> AccentTeal
+        active -> AccentAmber
         else -> InkSoft
     }
     Box(
         modifier = Modifier
-            .background(bg, RoundedCornerShape(8.dp))
-            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .background(bg, RoundedCornerShape(6.dp))
+            .border(0.9.dp, border, RoundedCornerShape(6.dp))
             .clickable { onClick() }
-            .padding(horizontal = 11.dp, vertical = 7.dp),
+            .padding(horizontal = 8.dp, vertical = 4.5.dp),
     ) {
-        Text(text, color = fg, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(text, color = fg, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -209,9 +261,9 @@ fun SocRingGauge(
     ringColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier = modifier.size(104.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.size(74.dp), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 9.dp.toPx()
+            val strokePx = 7.dp.toPx()
             val inset = strokePx / 2f
             val arcSize = Size(size.width - strokePx, size.height - strokePx)
             drawArc(
@@ -239,14 +291,14 @@ fun SocRingGauge(
                 "$socPct%",
                 color = InkMain,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 24.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                "${remAh.toInt()}/${nomAh.toInt()} Ah",
+                "${remAh.toInt()}/${nomAh.toInt()}",
                 color = InkMuted,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
+                fontSize = 8.5.sp,
             )
         }
     }
@@ -258,12 +310,12 @@ fun PowerTrendChart(history: List<Double>, modifier: Modifier = Modifier) {
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(110.dp)
-                .background(SubPanelBg, RoundedCornerShape(8.dp))
-                .border(1.dp, BorderCol, RoundedCornerShape(8.dp)),
+                .height(68.dp)
+                .background(SubPanelBg, RoundedCornerShape(6.dp))
+                .border(0.8.dp, BorderCol, RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Text("Collecting live power samples…", color = InkMuted, fontSize = 12.sp)
+            Text("Waiting for power samples…", color = InkMuted, fontSize = 10.sp)
         }
         return
     }
@@ -271,10 +323,10 @@ fun PowerTrendChart(history: List<Double>, modifier: Modifier = Modifier) {
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(124.dp)
-            .background(SubPanelBg, RoundedCornerShape(8.dp))
-            .border(1.dp, BorderCol, RoundedCornerShape(8.dp))
-            .padding(10.dp),
+            .height(74.dp)
+            .background(SubPanelBg, RoundedCornerShape(6.dp))
+            .border(0.8.dp, BorderCol, RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
     ) {
         val w = size.width
         val h = size.height
@@ -284,6 +336,18 @@ fun PowerTrendChart(history: List<Double>, modifier: Modifier = Modifier) {
             start = Offset(0f, midY),
             end = Offset(w, midY),
             strokeWidth = 1.dp.toPx(),
+        )
+        drawLine(
+            color = BorderCol.copy(alpha = 0.4f),
+            start = Offset(0f, h * 0.15f),
+            end = Offset(w, h * 0.15f),
+            strokeWidth = 0.6.dp.toPx(),
+        )
+        drawLine(
+            color = BorderCol.copy(alpha = 0.4f),
+            start = Offset(0f, h * 0.85f),
+            end = Offset(w, h * 0.85f),
+            strokeWidth = 0.6.dp.toPx(),
         )
         val path = Path()
         history.forEachIndexed { idx, p ->
@@ -296,23 +360,23 @@ fun PowerTrendChart(history: List<Double>, modifier: Modifier = Modifier) {
         val lineCol = when {
             latest > 5 -> GoodGreen
             latest < -5 -> BadRed
-            else -> AccentTeal
+            else -> AccentAmber
         }
         drawPath(
             path = path,
             color = lineCol,
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
         )
     }
 }
 
 fun formatHours(sec: Double): String =
-    if (sec >= 3600) "${(sec / 3600).toInt()} h" else "${(sec / 60).toInt()} min"
+    if (sec >= 3600) "${(sec / 3600).toInt()}h" else "${(sec / 60).toInt()}m"
 
 fun formatDaysHours(sec: Long): String = "${sec / 86400}d ${(sec % 86400) / 3600}h"
 
 fun formatEnergyPair(kwh: Double, ah: Double): String =
-    "${JkProtocol.fmt(kwh, if (kwh >= 100) 1 else 2)} kWh (${JkProtocol.fmt(ah, if (ah >= 100) 0 else 1)} Ah)"
+    "${JkProtocol.fmt(kwh, if (kwh >= 100) 1 else 2)}kWh/${JkProtocol.fmt(ah, if (ah >= 100) 0 else 1)}Ah"
 
 fun signedVal(v: Double, dec: Int = 1): String =
     "${if (v >= 0) "+" else ""}${JkProtocol.fmt(v, dec)}"
