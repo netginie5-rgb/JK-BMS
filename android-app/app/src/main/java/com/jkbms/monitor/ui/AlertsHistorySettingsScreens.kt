@@ -3,7 +3,6 @@ package com.jkbms.monitor.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,31 +15,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jkbms.monitor.bms.BatteryIdentity
-import com.jkbms.monitor.bms.BmsSettings
 import com.jkbms.monitor.bms.BmsUiState
-import com.jkbms.monitor.bms.CHEM_PRESETS
 import com.jkbms.monitor.bms.JkProtocol
 import com.jkbms.monitor.bms.NotifySettings
 import com.jkbms.monitor.bms.Severity
@@ -258,276 +247,15 @@ fun HistoryTab(
 }
 
 @Composable
-fun SettingsTab(
-    state: BmsUiState,
-    onSaveSettings: (BmsSettings) -> Unit,
-    onSaveNotify: (NotifySettings) -> Unit,
-    onSaveIdentity: (BatteryIdentity) -> Unit,
-    onTestAlert: () -> Unit,
-    onSendReportNow: () -> Unit,
-    onCopyCfWorker: () -> Unit,
-    onExportJson: () -> Unit,
-    onExportCsv: () -> Unit,
-    onClearLog: () -> Unit,
-) {
-    // Identity state
-    var brand by remember(state.identity) { mutableStateOf(state.identity.brand) }
-    var model by remember(state.identity) { mutableStateOf(state.identity.model) }
-    var batch by remember(state.identity) { mutableStateOf(state.identity.batch) }
-    var installDate by remember(state.identity) { mutableStateOf(state.identity.installDate) }
-    var ratedCycles by remember(state.identity) { mutableStateOf(state.identity.ratedCycles.toString()) }
-
-    // BMS thresholds state
-    var cells by remember(state.settings) { mutableStateOf(state.settings.cellCount.toString()) }
-    var cap by remember(state.settings) { mutableStateOf(state.settings.capacityAh.toString()) }
-    var ovp by remember(state.settings) { mutableStateOf(state.settings.ovp.toString()) }
-    var ovpr by remember(state.settings) { mutableStateOf(state.settings.ovpr.toString()) }
-    var uvp by remember(state.settings) { mutableStateOf(state.settings.uvp.toString()) }
-    var uvpr by remember(state.settings) { mutableStateOf(state.settings.uvpr.toString()) }
-    var rcv by remember(state.settings) { mutableStateOf(state.settings.rcv.toString()) }
-    var rfv by remember(state.settings) { mutableStateOf(state.settings.rfv.toString()) }
-    var maxChg by remember(state.settings) { mutableStateOf(state.settings.maxChargeA.toString()) }
-    var maxDsg by remember(state.settings) { mutableStateOf(state.settings.maxDischargeA.toString()) }
-    var irStep by remember(state.settings) { mutableStateOf(state.settings.irStepA.toString()) }
-    var driftWarn by remember(state.settings) { mutableStateOf(state.settings.driftWarnMv.toString()) }
-    var driftCrit by remember(state.settings) { mutableStateOf(state.settings.driftCritMv.toString()) }
-    var lowSoc by remember(state.settings) { mutableStateOf(state.settings.lowSocPct.toString()) }
-    var highTemp by remember(state.settings) { mutableStateOf(state.settings.highTempC.toString()) }
-    var flipCurrent by remember(state.settings) { mutableStateOf(state.settings.flipCurrent) }
-    var layout by remember(state.settings) { mutableStateOf(state.settings.layout) }
-
-    // Notify state
-    var mode by remember(state.notify) { mutableStateOf(state.notify.mode) }
-    var interval by remember(state.notify) { mutableStateOf(state.notify.intervalMin.toString()) }
-    var tgToken by remember(state.notify) { mutableStateOf(state.notify.tgToken) }
-    var tgChatId by remember(state.notify) { mutableStateOf(state.notify.tgChatId) }
-    var proxyPreset by remember(state.notify) { mutableStateOf(state.notify.proxyPreset) }
-    var tgProxyUrl by remember(state.notify) { mutableStateOf(state.notify.tgProxyUrl) }
-    var phone by remember(state.notify) { mutableStateOf(state.notify.phone) }
-    var callMeBotKey by remember(state.notify) { mutableStateOf(state.notify.callMeBotKey) }
-
-    LazyColumn(
+fun SettingsTab() {
+    Column(
+        modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
-        contentPadding = PaddingValues(bottom = 16.dp),
     ) {
-        // 1. Chemistry Presets
-        item {
-            PanelCard {
-                SectionHeader("Chemistry presets", "Quick setup")
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CHEM_PRESETS.forEach { p ->
-                        SmallChipButton(p.label, active = state.settings.cellCount == p.cellCount && state.settings.ovp == p.ovp) {
-                            cells = p.cellCount.toString()
-                            ovp = p.ovp.toString()
-                            uvp = p.uvp.toString()
-                            onSaveSettings(state.settings.copy(cellCount = p.cellCount, ovp = p.ovp, uvp = p.uvp))
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Battery Identity
-        item {
-            PanelCard {
-                SectionHeader("Battery identity", "Stored locally")
-                OutlinedTextField(value = brand, onValueChange = { brand = it }, label = { Text("Cell maker (e.g. EVE, CATL)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Cell model (e.g. LF304)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = batch, onValueChange = { batch = it }, label = { Text("Batch / serial (optional)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = installDate, onValueChange = { installDate = it }, label = { Text("Installed date (YYYY-MM-DD)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = ratedCycles, onValueChange = { ratedCycles = it }, label = { Text("Rated cycle life") }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        onSaveIdentity(
-                            BatteryIdentity(brand.trim(), model.trim(), batch.trim(), installDate.trim(), ratedCycles.toIntOrNull() ?: 6000),
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Save battery identity", color = Color(0xFF0A0B0E), fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
-        // 3. Battery & Protection Thresholds
-        item {
-            PanelCard {
-                SectionHeader("Battery & warning thresholds", "Read-only limits")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("auto" to "Auto", "32" to "32S", "24" to "24S").forEach { (k, lbl) ->
-                        SmallChipButton("Layout: $lbl", active = layout == k) { layout = k }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Flip current polarity (+/-)", color = InkSoft, fontSize = 12.sp)
-                    Switch(checked = flipCurrent, onCheckedChange = { flipCurrent = it })
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = cells, onValueChange = { cells = it }, label = { Text("Cells (S)") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = cap, onValueChange = { cap = it }, label = { Text("Cap (Ah)") }, modifier = Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = ovp, onValueChange = { ovp = it }, label = { Text("OVP (V)") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = ovpr, onValueChange = { ovpr = it }, label = { Text("OVPR (V)") }, modifier = Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = uvp, onValueChange = { uvp = it }, label = { Text("UVP (V)") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = uvpr, onValueChange = { uvpr = it }, label = { Text("UVPR (V)") }, modifier = Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = rcv, onValueChange = { rcv = it }, label = { Text("RCV (V)") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = rfv, onValueChange = { rfv = it }, label = { Text("RFV (V)") }, modifier = Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = maxChg, onValueChange = { maxChg = it }, label = { Text("Max Chg (A)") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = maxDsg, onValueChange = { maxDsg = it }, label = { Text("Max Dsg (A)") }, modifier = Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = driftWarn, onValueChange = { driftWarn = it }, label = { Text("Drift Watch mV") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = driftCrit, onValueChange = { driftCrit = it }, label = { Text("Drift Alert mV") }, modifier = Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = lowSoc, onValueChange = { lowSoc = it }, label = { Text("Low SOC %") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = highTemp, onValueChange = { highTemp = it }, label = { Text("High °C") }, modifier = Modifier.weight(1f))
-                }
-                OutlinedTextField(value = irStep, onValueChange = { irStep = it }, label = { Text("IR step threshold (A)") }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        onSaveSettings(
-                            state.settings.copy(
-                                cellCount = cells.toIntOrNull()?.coerceIn(1, 32) ?: state.settings.cellCount,
-                                capacityAh = cap.toDoubleOrNull() ?: state.settings.capacityAh,
-                                ovp = ovp.toDoubleOrNull() ?: state.settings.ovp,
-                                ovpr = ovpr.toDoubleOrNull() ?: state.settings.ovpr,
-                                uvp = uvp.toDoubleOrNull() ?: state.settings.uvp,
-                                uvpr = uvpr.toDoubleOrNull() ?: state.settings.uvpr,
-                                rcv = rcv.toDoubleOrNull() ?: state.settings.rcv,
-                                rfv = rfv.toDoubleOrNull() ?: state.settings.rfv,
-                                maxChargeA = maxChg.toDoubleOrNull() ?: state.settings.maxChargeA,
-                                maxDischargeA = maxDsg.toDoubleOrNull() ?: state.settings.maxDischargeA,
-                                driftWarnMv = driftWarn.toDoubleOrNull() ?: state.settings.driftWarnMv,
-                                driftCritMv = driftCrit.toDoubleOrNull() ?: state.settings.driftCritMv,
-                                lowSocPct = lowSoc.toIntOrNull()?.coerceIn(1, 50) ?: state.settings.lowSocPct,
-                                highTempC = highTemp.toDoubleOrNull() ?: state.settings.highTempC,
-                                irStepA = irStep.toDoubleOrNull() ?: state.settings.irStepA,
-                                flipCurrent = flipCurrent,
-                                layout = layout,
-                            ),
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Save thresholds", color = Color(0xFF0A0B0E), fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
-        // 4. Remote Alerts (Telegram Proxy Router + WhatsApp Failover)
-        item {
-            PanelCard {
-                SectionHeader("Remote alerts (Telegram & WhatsApp)", state.nextReportLabel)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf("none" to "Off", "tg" to "Telegram", "both" to "TG + WA", "wa" to "WhatsApp").forEach { (k, lbl) ->
-                        SmallChipButton(lbl, active = mode == k) { mode = k }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(value = interval, onValueChange = { interval = it }, label = { Text("Report interval (minutes)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    value = tgToken, onValueChange = { tgToken = it.trim() },
-                    label = { Text("Telegram Bot Token") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(value = tgChatId, onValueChange = { tgChatId = it.trim() }, label = { Text("Telegram Chat ID") }, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf("smart_pk" to "Auto", "custom_cf" to "CF Worker", "corsproxy" to "corsproxy", "allorigins" to "allorigins", "direct" to "Direct")
-                        .forEach { (k, lbl) -> SmallChipButton(lbl, active = proxyPreset == k) { proxyPreset = k } }
-                }
-                OutlinedTextField(value = tgProxyUrl, onValueChange = { tgProxyUrl = it.trim() }, label = { Text("Custom CF Worker URL") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = phone, onValueChange = { phone = it.trim() }, label = { Text("WhatsApp phone (+cc...)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    value = callMeBotKey, onValueChange = { callMeBotKey = it.trim() },
-                    label = { Text("CallMeBot API key") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        onSaveNotify(
-                            state.notify.copy(
-                                mode = mode,
-                                intervalMin = interval.toIntOrNull()?.coerceAtLeast(1) ?: 30,
-                                tgToken = tgToken, tgChatId = tgChatId,
-                                proxyPreset = proxyPreset, tgProxyUrl = tgProxyUrl,
-                                phone = phone, callMeBotKey = callMeBotKey,
-                            ),
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Save alert settings", color = Color(0xFF0A0B0E), fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onTestAlert, modifier = Modifier.weight(1f)) { Text("Test Proxy", color = InkMain, fontSize = 11.sp) }
-                    OutlinedButton(onClick = onSendReportNow, modifier = Modifier.weight(1f)) { Text("Send Now", color = InkMain, fontSize = 11.sp) }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    SmallChipButton("Copy CF Worker code", onClick = onCopyCfWorker)
-                    Text(state.reportStatus, color = InkMuted, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    state.diagLines.joinToString("\n"),
-                    color = InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SubPanelBg, RoundedCornerShape(8.dp))
-                        .border(1.dp, BorderCol, RoundedCornerShape(8.dp))
-                        .padding(8.dp),
-                )
-            }
-        }
-
-        // 5. Export & Raw 300-byte BMS Frame
-        item {
-            PanelCard {
-                SectionHeader("Backup & raw frame capture", "${state.logSamples.size} pts · ${state.irEvents} IR")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallChipButton("Share CSV", active = true, onClick = onExportCsv)
-                    SmallChipButton("Share JSON", onClick = onExportJson)
-                    SmallChipButton("Clear log", danger = true, onClick = onClearLog)
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    state.rawHex,
-                    color = InkMuted, fontFamily = FontFamily.Monospace, fontSize = 9.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SubPanelBg, RoundedCornerShape(8.dp))
-                        .border(1.dp, BorderCol, RoundedCornerShape(8.dp))
-                        .padding(8.dp),
-                )
-            }
+        PanelCard {
+            SectionHeader("ABOUT:")
+            KvRow("Owner", "Qaiser Niazi")
+            KvRow("Email", "netginie1@gmail.com", AccentAmber)
         }
     }
 }

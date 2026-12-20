@@ -334,18 +334,7 @@ private fun BmsRootScreen(
                     onExportCsv = onExportCsv,
                     onClearDays = onClearDays,
                 )
-                4 -> SettingsTab(
-                    state = state,
-                    onSaveSettings = onSaveSettings,
-                    onSaveNotify = onSaveNotify,
-                    onSaveIdentity = onSaveIdentity,
-                    onTestAlert = onTestAlert,
-                    onSendReportNow = onSendReportNow,
-                    onCopyCfWorker = onCopyCfWorker,
-                    onExportJson = onExportJson,
-                    onExportCsv = onExportCsv,
-                    onClearLog = onClearLog,
-                )
+                4 -> SettingsTab()
             }
         }
     }
