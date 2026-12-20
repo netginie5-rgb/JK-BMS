@@ -212,6 +212,14 @@ object JkProtocol {
         return 50.0
     }
 
+    /**
+     * Linear battery capacity percentage between configured low (0%) and high (100%) voltages.
+     */
+    fun voltageSocPct(voltage: Double, lowV: Double, highV: Double): Double {
+        val span = max(0.001, highV - lowV)
+        return (((voltage - lowV) / span) * 100.0).coerceIn(0.0, 100.0)
+    }
+
     fun computeIrDayMedian(ir: Map<String, IrDayRecord>, key: String): List<Double>? {
         val samples = ir[key]?.samples ?: return null
         if (samples.size < 8) return null

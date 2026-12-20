@@ -132,6 +132,14 @@ fun LiveTab(
         val avg = r.avgCellV
         val ovM = (s.ovp - r.highV) * 1000.0
         val uvM = (r.lowV - s.uvp) * 1000.0
+        val packLowV = s.uvp * s.cellCount
+        val packHighV = s.ovp * s.cellCount
+        val vPctPack = JkProtocol.voltageSocPct(r.packV, packLowV, packHighV)
+        val vPctLow = JkProtocol.voltageSocPct(r.lowV, s.uvp, s.ovp)
+        val vPctHigh = JkProtocol.voltageSocPct(r.highV, s.uvp, s.ovp)
+        val vEstAh = (vPctLow / 100.0) * s.capacityAh
+        val vGapPct = vPctPack - r.socPct
+        val vPctCol = if (vPctLow <= s.lowSocPct) BadRed else if (vPctLow <= 25.0) WarnAmber else InfoBlue
         val ahPct = (r.remAh / max(1.0, s.capacityAh)) * 100.0
         val socGap = r.socPct - ahPct
         val dk = state.days[JkProtocol.todayKey()] ?: DayRecord()
@@ -281,6 +289,13 @@ fun LiveTab(
                         fontFamily = FontFamily.Monospace,
                     )
                 }
+                Spacer(Modifier.height(5.dp))
+                LoadBar(
+                    "Volt % (${JkProtocol.fmt(packLowV, 1)}–${JkProtocol.fmt(packHighV, 1)}V)",
+                    "Pack ${JkProtocol.fmt(vPctPack, 0)}% · Lo ${JkProtocol.fmt(vPctLow, 0)}% · Hi ${JkProtocol.fmt(vPctHigh, 0)}% (~${JkProtocol.fmt(vEstAh, 0)}Ah)",
+                    vPctPack,
+                    vPctCol,
+                )
             }
         }
 
@@ -303,14 +318,20 @@ fun LiveTab(
             val row3 = listOf(
                 Triple("HI CELL", "C${r.highIndex + 1} ${JkProtocol.fmt(r.highV, 3)}", InfoBlue),
                 Triple("LO CELL", "C${r.lowIndex + 1} ${JkProtocol.fmt(r.lowV, 3)}", WarnAmber),
-                Triple("USED 24H", usedTxt, InkMain),
+                Triple("VOLT %", "${JkProtocol.fmt(vPctPack, 0)}% (${signedVal(vGapPct, 0)})", vPctCol),
                 Triple("CYCLES", "$cycCount/$ratedCycles", InkMain),
             )
+            val row4 = listOf(
+                Triple("HI V%", "${JkProtocol.fmt(vPctHigh, 0)}% (${JkProtocol.fmt(s.ovp, 2)}V)", InfoBlue),
+                Triple("LO V%", "${JkProtocol.fmt(vPctLow, 0)}% (${JkProtocol.fmt(s.uvp, 2)}V)", vPctCol),
+                Triple("V EST AH", "${JkProtocol.fmt(vEstAh, 0)}/${s.capacityAh.toInt()}", AccentAmber),
+                Triple("USED 24H", usedTxt, InkMain),
+            )
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(row1, row2, row3).forEach { cols ->
+                listOf(row1, row2, row3, row4).forEach { cols ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        cols.forEach { (lbl, val, col) ->
-                            MicroTile(lbl, val, valueColor = col, modifier = Modifier.weight(1f))
+                        cols.forEach { (lbl, value, col) ->
+                            MicroTile(lbl, value, valueColor = col, modifier = Modifier.weight(1f))
                         }
                     }
                 }

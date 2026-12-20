@@ -562,11 +562,20 @@ fun AodOverlay(state: BmsUiState, onDismiss: () -> Unit) {
                     fontSize = 24.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
+                val vLow = state.settings.uvp * state.settings.cellCount
+                val vHigh = state.settings.ovp * state.settings.cellCount
+                val vPct = JkProtocol.voltageSocPct(r.packV, vLow, vHigh)
                 Text(
                     "${signedVal(r.powerW, 0)} W  ·  Δ${JkProtocol.fmt(r.spreadMv, 0)} mV  ·  ${JkProtocol.fmt(r.maxTempC, 1)} °C",
                     color = InkSoft,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 15.sp,
+                )
+                Text(
+                    "Volt %: ${JkProtocol.fmt(vPct, 0)}% (${JkProtocol.fmt(vLow, 1)}–${JkProtocol.fmt(vHigh, 1)}V)",
+                    color = InfoBlue,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp,
                 )
                 Text(
                     "${r.stateLabel} · ${state.etaText}",
