@@ -1,0 +1,465 @@
+package com.jkbms.monitor.bms
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class BmsStorage(context: Context) {
+    private val prefs = context.getSharedPreferences("jk_bms_pro_native", Context.MODE_PRIVATE)
+
+    fun saveLastDevice(address: String, name: String) {
+        prefs.edit().putString("last_addr", address).putString("last_name", name).apply()
+    }
+
+    fun loadLastDevice(): Pair<String, String>? {
+        val addr = prefs.getString("last_addr", null) ?: return null
+        return addr to (prefs.getString("last_name", "JK BMS") ?: "JK BMS")
+    }
+
+    fun saveSettings(s: BmsSettings) {
+        val o = JSONObject().apply {
+            put("cellCount", s.cellCount); put("capacityAh", s.capacityAh)
+            put("ovp", s.ovp); put("ovpr", s.ovpr); put("rcv", s.rcv); put("soc100", s.soc100)
+            put("uvp", s.uvp); put("uvpr", s.uvpr); put("soc0", s.soc0); put("pwroff", s.pwroff)
+            put("rfv", s.rfv); put("rcvH", s.rcvH); put("balDelta", s.balDelta)
+            put("topBal", s.topBal); put("balMaxA", s.balMaxA)
+            put("maxChargeA", s.maxChargeA); put("maxDischargeA", s.maxDischargeA)
+            put("chgOtp", s.chgOtp); put("chgOtpr", s.chgOtpr); put("chgUtp", s.chgUtp); put("chgUtpr", s.chgUtpr)
+            put("dsgOtp", s.dsgOtp); put("dsgOtpr", s.dsgOtpr); put("cmosOtp", s.cmosOtp)
+            put("scpUs", s.scpUs); put("scprS", s.scprS); put("canProto", s.canProto)
+            put("layout", s.layout); put("flipCurrent", s.flipCurrent); put("irStepA", s.irStepA)
+            put("driftWarnMv", s.driftWarnMv); put("driftCritMv", s.driftCritMv)
+            put("lowSocPct", s.lowSocPct); put("highTempC", s.highTempC)
+        }
+        prefs.edit().putString("settings", o.toString()).apply()
+    }
+
+    fun loadSettings(): BmsSettings {
+        val raw = prefs.getString("settings", null) ?: return BmsSettings()
+        return try {
+            val o = JSONObject(raw)
+            val d = BmsSettings()
+            BmsSettings(
+                cellCount = o.optInt("cellCount", d.cellCount).coerceIn(1, 32),
+                capacityAh = o.optDouble("capacityAh", d.capacityAh),
+                ovp = o.optDouble("ovp", d.ovp),
+                ovpr = o.optDouble("ovpr", d.ovpr),
+                rcv = o.optDouble("rcv", d.rcv),
+                soc100 = o.optDouble("soc100", d.soc100),
+                uvp = o.optDouble("uvp", d.uvp),
+                uvpr = o.optDouble("uvpr", d.uvpr),
+                soc0 = o.optDouble("soc0", d.soc0),
+                pwroff = o.optDouble("pwroff", d.pwroff),
+                rfv = o.optDouble("rfv", d.rfv),
+                rcvH = o.optDouble("rcvH", d.rcvH),
+                balDelta = o.optDouble("balDelta", d.balDelta),
+                topBal = o.optDouble("topBal", d.topBal),
+                balMaxA = o.optDouble("balMaxA", d.balMaxA),
+                maxChargeA = o.optDouble("maxChargeA", d.maxChargeA),
+                maxDischargeA = o.optDouble("maxDischargeA", d.maxDischargeA),
+                chgOtp = o.optDouble("chgOtp", d.chgOtp),
+                chgOtpr = o.optDouble("chgOtpr", d.chgOtpr),
+                chgUtp = o.optDouble("chgUtp", d.chgUtp),
+                chgUtpr = o.optDouble("chgUtpr", d.chgUtpr),
+                dsgOtp = o.optDouble("dsgOtp", d.dsgOtp),
+                dsgOtpr = o.optDouble("dsgOtpr", d.dsgOtpr),
+                cmosOtp = o.optDouble("cmosOtp", d.cmosOtp),
+                scpUs = o.optInt("scpUs", d.scpUs),
+                scprS = o.optInt("scprS", d.scprS),
+                canProto = o.optString("canProto", d.canProto),
+                layout = o.optString("layout", d.layout),
+                flipCurrent = o.optBoolean("flipCurrent", d.flipCurrent),
+                irStepA = o.optDouble("irStepA", d.irStepA),
+                driftWarnMv = o.optDouble("driftWarnMv", d.driftWarnMv),
+                driftCritMv = o.optDouble("driftCritMv", d.driftCritMv),
+                lowSocPct = o.optInt("lowSocPct", d.lowSocPct).coerceIn(1, 50),
+                highTempC = o.optDouble("highTempC", d.highTempC),
+            )
+        } catch (_: Throwable) { BmsSettings() }
+    }
+
+    fun saveNotify(n: NotifySettings) {
+        val o = JSONObject().apply {
+            put("mode", n.mode); put("phone", n.phone); put("callMeBotKey", n.callMeBotKey)
+            put("tgToken", n.tgToken); put("tgChatId", n.tgChatId)
+            put("proxyPreset", n.proxyPreset); put("tgProxyUrl", n.tgProxyUrl)
+            put("intervalMin", n.intervalMin); put("systemNotify", n.systemNotify)
+            put("soundAlert", n.soundAlert)
+        }
+        prefs.edit().putString("notify", o.toString()).apply()
+    }
+
+    fun loadNotify(): NotifySettings {
+        val raw = prefs.getString("notify", null) ?: return NotifySettings()
+        return try {
+            val o = JSONObject(raw)
+            val d = NotifySettings()
+            NotifySettings(
+                mode = o.optString("mode", d.mode),
+                phone = o.optString("phone", d.phone),
+                callMeBotKey = o.optString("callMeBotKey", d.callMeBotKey),
+                tgToken = o.optString("tgToken", d.tgToken),
+                tgChatId = o.optString("tgChatId", d.tgChatId),
+                proxyPreset = o.optString("proxyPreset", d.proxyPreset),
+                tgProxyUrl = o.optString("tgProxyUrl", d.tgProxyUrl),
+                intervalMin = o.optInt("intervalMin", d.intervalMin).coerceAtLeast(1),
+                systemNotify = o.optBoolean("systemNotify", d.systemNotify),
+                soundAlert = o.optBoolean("soundAlert", d.soundAlert),
+            )
+        } catch (_: Throwable) { NotifySettings() }
+    }
+
+    fun saveIdentity(id: BatteryIdentity) {
+        val o = JSONObject().apply {
+            put("brand", id.brand); put("model", id.model); put("batch", id.batch)
+            put("installDate", id.installDate); put("ratedCycles", id.ratedCycles)
+        }
+        prefs.edit().putString("identity", o.toString()).apply()
+    }
+
+    fun loadIdentity(): BatteryIdentity {
+        val raw = prefs.getString("identity", null) ?: return BatteryIdentity()
+        return try {
+            val o = JSONObject(raw)
+            BatteryIdentity(
+                brand = o.optString("brand", ""),
+                model = o.optString("model", ""),
+                batch = o.optString("batch", ""),
+                installDate = o.optString("installDate", ""),
+                ratedCycles = o.optInt("ratedCycles", 6000).coerceAtLeast(500),
+            )
+        } catch (_: Throwable) { BatteryIdentity() }
+    }
+
+    fun saveDeviceInfo(info: BmsDeviceInfo) {
+        val o = JSONObject().apply {
+            put("vendor", info.vendor); put("hw", info.hw); put("sw", info.sw)
+            put("pwron", info.powerOnCount); put("name", info.name)
+            put("made", info.manufactured); put("serial", info.serial)
+        }
+        prefs.edit().putString("device_info", o.toString()).apply()
+    }
+
+    fun loadDeviceInfo(): BmsDeviceInfo? {
+        val raw = prefs.getString("device_info", null) ?: return null
+        return try {
+            val o = JSONObject(raw)
+            BmsDeviceInfo(
+                vendor = o.optString("vendor"), hw = o.optString("hw"), sw = o.optString("sw"),
+                powerOnCount = o.optLong("pwron"), name = o.optString("name"),
+                manufactured = o.optString("made"), serial = o.optString("serial"),
+            )
+        } catch (_: Throwable) { null }
+    }
+
+    fun saveLifetime(l: LifetimeStats) {
+        val o = JSONObject().apply {
+            put("conn", l.connSec); put("chg", l.chgSec); put("dis", l.disSec); put("idle", l.idleSec)
+            put("ahIn", l.ahIn); put("ahOut", l.ahOut); put("whIn", l.whIn); put("whOut", l.whOut)
+            put("first", l.firstMs)
+        }
+        prefs.edit().putString("lifetime", o.toString()).apply()
+    }
+
+    fun loadLifetime(): LifetimeStats {
+        val raw = prefs.getString("lifetime", null) ?: return LifetimeStats()
+        return try {
+            val o = JSONObject(raw)
+            LifetimeStats(
+                connSec = o.optDouble("conn", 0.0), chgSec = o.optDouble("chg", 0.0),
+                disSec = o.optDouble("dis", 0.0), idleSec = o.optDouble("idle", 0.0),
+                ahIn = o.optDouble("ahIn", 0.0), ahOut = o.optDouble("ahOut", 0.0),
+                whIn = o.optDouble("whIn", 0.0), whOut = o.optDouble("whOut", 0.0),
+                firstMs = o.optLong("first", 0L),
+            )
+        } catch (_: Throwable) { LifetimeStats() }
+    }
+
+    fun saveActual(a: ActualEngineState) {
+        val o = JSONObject().apply {
+            put("init", a.init); put("socPct", a.socPct ?: JSONObject.NULL)
+            put("remAh", a.remAh ?: JSONObject.NULL); put("capEstAh", a.capEstAh)
+            put("ahIn", a.ahIn); put("ahOut", a.ahOut); put("whIn", a.whIn); put("whOut", a.whOut)
+            put("netAh", a.netAh); put("netWh", a.netWh); put("lastMs", a.lastMs)
+            put("lastI", a.lastI); put("lastV", a.lastV); put("samples", a.samples)
+            put("restSec", a.restSec); put("ocvSocPct", a.ocvSocPct ?: JSONObject.NULL)
+            put("driftVsBmsPct", a.driftVsBmsPct ?: JSONObject.NULL)
+            put("status", a.status); put("lastCalLabel", a.lastCalLabel)
+        }
+        prefs.edit().putString("actual", o.toString()).apply()
+    }
+
+    fun loadActual(defaultCap: Double): ActualEngineState {
+        val raw = prefs.getString("actual", null) ?: return ActualEngineState(capEstAh = defaultCap)
+        return try {
+            val o = JSONObject(raw)
+            ActualEngineState(
+                init = o.optBoolean("init", false),
+                socPct = if (o.isNull("socPct")) null else o.optDouble("socPct"),
+                remAh = if (o.isNull("remAh")) null else o.optDouble("remAh"),
+                capEstAh = o.optDouble("capEstAh", defaultCap),
+                ahIn = o.optDouble("ahIn", 0.0), ahOut = o.optDouble("ahOut", 0.0),
+                whIn = o.optDouble("whIn", 0.0), whOut = o.optDouble("whOut", 0.0),
+                netAh = o.optDouble("netAh", 0.0), netWh = o.optDouble("netWh", 0.0),
+                lastMs = o.optLong("lastMs", 0L), lastI = o.optDouble("lastI", 0.0),
+                lastV = o.optDouble("lastV", 0.0), samples = o.optInt("samples", 0),
+                restSec = o.optDouble("restSec", 0.0),
+                ocvSocPct = if (o.isNull("ocvSocPct")) null else o.optDouble("ocvSocPct"),
+                driftVsBmsPct = if (o.isNull("driftVsBmsPct")) null else o.optDouble("driftVsBmsPct"),
+                status = o.optString("status", "Waiting for BMS telemetry"),
+                lastCalLabel = o.optString("lastCalLabel", "Not anchored yet"),
+            )
+        } catch (_: Throwable) { ActualEngineState(capEstAh = defaultCap) }
+    }
+
+    fun saveDays(days: Map<String, DayRecord>) {
+        val root = JSONObject()
+        days.forEach { (k, d) ->
+            root.put(k, JSONObject().apply {
+                put("n", d.n); put("ai", d.ai); put("ao", d.ao); put("wi", d.wi); put("wo", d.wo)
+                put("sp", d.sp); put("hi", d.hi); put("lo", d.lo); put("pk", d.pk)
+                put("tm", d.tm); put("jump", d.jump); put("irMax", d.irMax)
+            })
+        }
+        prefs.edit().putString("days", root.toString()).apply()
+    }
+
+    fun loadDays(): Map<String, DayRecord> {
+        val raw = prefs.getString("days", null) ?: return emptyMap()
+        return try {
+            val root = JSONObject(raw)
+            val map = mutableMapOf<String, DayRecord>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val o = root.getJSONObject(k)
+                map[k] = DayRecord(
+                    n = o.optInt("n"), ai = o.optDouble("ai"), ao = o.optDouble("ao"),
+                    wi = o.optDouble("wi"), wo = o.optDouble("wo"), sp = o.optDouble("sp"),
+                    hi = o.optDouble("hi"), lo = o.optDouble("lo", 9.0), pk = o.optDouble("pk"),
+                    tm = o.optDouble("tm"), jump = o.optInt("jump"), irMax = o.optDouble("irMax"),
+                )
+            }
+            map
+        } catch (_: Throwable) { emptyMap() }
+    }
+
+    fun saveIrDays(ir: Map<String, IrDayRecord>) {
+        val root = JSONObject()
+        ir.forEach { (k, rec) ->
+            val arr = JSONArray()
+            rec.samples.forEach { s ->
+                val inner = JSONArray()
+                s.forEach { inner.put(it) }
+                arr.put(inner)
+            }
+            root.put(k, JSONObject().put("n", rec.n).put("s", arr))
+        }
+        prefs.edit().putString("ir_days", root.toString()).apply()
+    }
+
+    fun loadIrDays(): Map<String, IrDayRecord> {
+        val raw = prefs.getString("ir_days", null) ?: return emptyMap()
+        return try {
+            val root = JSONObject(raw)
+            val map = mutableMapOf<String, IrDayRecord>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val o = root.getJSONObject(k)
+                val arr = o.optJSONArray("s") ?: JSONArray()
+                val samples = List(arr.length()) { i ->
+                    val inner = arr.getJSONArray(i)
+                    List(inner.length()) { j -> inner.getDouble(j) }
+                }
+                map[k] = IrDayRecord(o.optInt("n"), samples)
+            }
+            map
+        } catch (_: Throwable) { emptyMap() }
+    }
+
+    fun saveCapTests(list: List<CapacityTestRecord>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(JSONObject().put("t", it.timestampMs).put("ah", it.ah).put("T", it.avgTempC).put("I", it.avgCurrentA))
+        }
+        prefs.edit().putString("cap_tests", arr.toString()).apply()
+    }
+
+    fun loadCapTests(): List<CapacityTestRecord> {
+        val raw = prefs.getString("cap_tests", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                CapacityTestRecord(o.optLong("t"), o.optDouble("ah"), o.optDouble("T"), o.optDouble("I"))
+            }
+        } catch (_: Throwable) { emptyList() }
+    }
+
+    fun saveTcapHist(list: List<TcapSample>) {
+        val arr = JSONArray()
+        list.takeLast(600).forEach {
+            arr.put(JSONObject().put("t", it.timestampMs).put("c", it.tcapAh).put("v", it.packV))
+        }
+        prefs.edit().putString("tcap_hist", arr.toString()).apply()
+    }
+
+    fun loadTcapHist(): List<TcapSample> {
+        val raw = prefs.getString("tcap_hist", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                TcapSample(o.optLong("t"), o.optDouble("c"), o.optDouble("v"))
+            }
+        } catch (_: Throwable) { emptyList() }
+    }
+
+    fun saveAlerts(list: List<AlertRecord>) {
+        val arr = JSONArray()
+        list.take(100).forEach {
+            arr.put(
+                JSONObject()
+                    .put("id", it.id).put("t", it.timestampMs)
+                    .put("sev", it.severity.name).put("title", it.title)
+                    .put("detail", it.detail).put("ack", it.acknowledged),
+            )
+        }
+        prefs.edit().putString("alerts", arr.toString()).apply()
+    }
+
+    fun loadAlerts(): List<AlertRecord> {
+        val raw = prefs.getString("alerts", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                val sev = try { Severity.valueOf(o.optString("sev", "OK")) } catch (_: Throwable) { Severity.OK }
+                AlertRecord(
+                    id = o.optString("id", "$i"),
+                    timestampMs = o.optLong("t"),
+                    severity = sev,
+                    title = o.optString("title"),
+                    detail = o.optString("detail"),
+                    acknowledged = o.optBoolean("ack", false),
+                )
+            }
+        } catch (_: Throwable) { emptyList() }
+    }
+
+    fun saveLogSamples(list: List<LogSample>) {
+        val arr = JSONArray()
+        list.takeLast(1500).forEach { s ->
+            val row = JSONArray().apply {
+                put(s.epochSec); put(s.packV); put(s.currentA); put(s.socPct); put(s.remAh); put(s.temp1C)
+                s.cells.forEach { put(it) }
+            }
+            arr.put(row)
+        }
+        prefs.edit().putString("log_samples", arr.toString()).apply()
+    }
+
+    fun loadLogSamples(): List<LogSample> {
+        val raw = prefs.getString("log_samples", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i ->
+                val r = arr.getJSONArray(i)
+                val cells = if (r.length() > 6) List(r.length() - 6) { j -> r.getDouble(6 + j) } else emptyList()
+                LogSample(
+                    epochSec = r.getLong(0), packV = r.getDouble(1), currentA = r.getDouble(2),
+                    socPct = r.getInt(3), remAh = r.getDouble(4), temp1C = r.getDouble(5), cells = cells,
+                )
+            }
+        } catch (_: Throwable) { emptyList() }
+    }
+
+    fun saveSnapshot(r: BmsReading, pwrHist: List<Double>, rawHex: String) {
+        val cellsArr = JSONArray().apply { r.cells.forEach { put(it) } }
+        val wireArr = JSONArray().apply { r.wireResMohm.forEach { put(it) } }
+        val pwrArr = JSONArray().apply { pwrHist.takeLast(90).forEach { put(it) } }
+        val o = JSONObject().apply {
+            put("t", r.timestampMs); put("cells", cellsArr); put("sum", r.cellSumV); put("pv", r.packV)
+            put("cur", r.currentA); put("soc", r.socPct); put("rem", r.remAh); put("nom", r.nomAh)
+            put("t1", r.temp1C); put("t2", r.temp2C); put("tmos", r.tempMosC); put("bal", r.balanceA)
+            put("cyc", r.cycles); put("run", r.runtimeSec); put("chg", r.chargeOn); put("dis", r.dischargeOn)
+            put("balAct", r.balanceActive); put("tcap", r.totalCapAh); put("soh", r.sohPct)
+            put("err", r.errorMask); put("wire", wireArr); put("hi", r.highV); put("lo", r.lowV)
+            put("hiI", r.highIndex); put("loI", r.lowIndex); put("sp", r.spreadMv)
+            put("bad", r.layoutMismatch); put("layout", r.layoutUsed)
+            put("pwrHist", pwrArr); put("rawHex", rawHex)
+        }
+        prefs.edit().putString("last_snapshot", o.toString()).apply()
+    }
+
+    fun loadSnapshot(): Triple<BmsReading, List<Double>, String>? {
+        val raw = prefs.getString("last_snapshot", null) ?: return null
+        return try {
+            val o = JSONObject(raw)
+            val cArr = o.getJSONArray("cells")
+            val cells = List(cArr.length()) { cArr.getDouble(it) }
+            val wArr = o.optJSONArray("wire") ?: JSONArray()
+            val wire = List(wArr.length()) { wArr.getInt(it) }
+            val pArr = o.optJSONArray("pwrHist") ?: JSONArray()
+            val pwr = List(pArr.length()) { pArr.getDouble(it) }
+            val r = BmsReading(
+                timestampMs = o.optLong("t"), cells = cells, cellSumV = o.optDouble("sum"),
+                packV = o.optDouble("pv"), currentA = o.optDouble("cur"), socPct = o.optInt("soc"),
+                remAh = o.optDouble("rem"), nomAh = o.optDouble("nom"), temp1C = o.optDouble("t1"),
+                temp2C = o.optDouble("t2"), tempMosC = o.optDouble("tmos"), balanceA = o.optDouble("bal"),
+                cycles = o.optLong("cyc"), runtimeSec = o.optLong("run"),
+                chargeOn = o.optBoolean("chg"), dischargeOn = o.optBoolean("dis"),
+                balanceActive = o.optBoolean("balAct"), totalCapAh = o.optDouble("tcap"),
+                sohPct = o.optInt("soh"), errorMask = o.optInt("err"), wireResMohm = wire,
+                highV = o.optDouble("hi"), lowV = o.optDouble("lo"), highIndex = o.optInt("hiI"),
+                lowIndex = o.optInt("loI"), spreadMv = o.optDouble("sp"),
+                layoutMismatch = o.optBoolean("bad"), layoutUsed = o.optString("layout", "32"),
+            )
+            Triple(r, pwr, o.optString("rawHex", ""))
+        } catch (_: Throwable) { null }
+    }
+
+    fun exportCsv(samples: List<LogSample>, cellCount: Int): String {
+        val df = SimpleDateFormat("yyyy-MM-dd,HH:mm:ss", Locale.US)
+        val header = "date,time,ts,pack_V,cur_A,soc,rem_Ah,temp_C," +
+            (1..cellCount).joinToString(",") { "c$it" }
+        val sb = StringBuilder(header).append('\n')
+        samples.forEach { s ->
+            sb.append(df.format(Date(s.epochSec * 1000L)))
+                .append(',').append(s.epochSec)
+                .append(',').append(JkProtocol.fmt(s.packV, 2))
+                .append(',').append(JkProtocol.fmt(s.currentA, 2))
+                .append(',').append(s.socPct)
+                .append(',').append(JkProtocol.fmt(s.remAh, 1))
+                .append(',').append(JkProtocol.fmt(s.temp1C, 1))
+            s.cells.forEach { c -> sb.append(',').append(JkProtocol.fmt(c, 3)) }
+            sb.append('\n')
+        }
+        return sb.toString()
+    }
+
+    fun exportBackupJson(state: BmsUiState): String {
+        val root = JSONObject()
+        root.put("exportedAt", System.currentTimeMillis())
+        root.put("samples", state.logSamples.size)
+        root.put("daysCount", state.days.size)
+        val daysObj = JSONObject()
+        state.days.forEach { (k, d) ->
+            daysObj.put(k, JSONObject().put("ai", d.ai).put("ao", d.ao).put("wi", d.wi).put("wo", d.wo)
+                .put("sp", d.sp).put("pk", d.pk).put("tm", d.tm).put("irMax", d.irMax))
+        }
+        root.put("days", daysObj)
+        val capArr = JSONArray()
+        state.capTests.forEach {
+            capArr.put(JSONObject().put("t", it.timestampMs).put("ah", it.ah).put("T", it.avgTempC).put("I", it.avgCurrentA))
+        }
+        root.put("capacityTests", capArr)
+        root.put("identity", JSONObject().put("brand", state.identity.brand).put("model", state.identity.model)
+            .put("batch", state.identity.batch).put("date", state.identity.installDate).put("cycles", state.identity.ratedCycles))
+        return root.toString(2)
+    }
+}

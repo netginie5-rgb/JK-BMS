@@ -19,6 +19,9 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -31,13 +34,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 /**
- * Persistent native Android Foreground Service for JK BMS Bluetooth LE.
- * Stays connected in the background (screen off / app switched) without browser refresh drops.
- * Strictly read-only: only sends 0x97 (info) and 0x96 (telemetry) query frames.
+ * Full-featured persistent native Android Foreground Service for JK BMS Bluetooth LE.
+ * Strictly read-only: only sends 0x97 (device info) and 0x96 (cell telemetry) frames.
  */
 @SuppressLint("MissingPermission")
 class BmsBleService : Service() {
@@ -51,16 +59,6 @@ class BmsBleService : Service() {
         private val SERVICE_UUID = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private val CHAR_UUID = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
         private val CCCD_UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
-
-        private const val PREFS = "jk_bms_native_prefs"
-        private const val KEY_LAST_ADDR = "last_addr"
-        private const val KEY_LAST_NAME = "last_name"
-        private const val KEY_CELLS = "cells"
-        private const val KEY_CAP = "cap"
-        private const val KEY_OVP = "ovp"
-        private const val KEY_UVP = "uvp"
-        private const val KEY_TEMP = "temp"
-        private const val KEY_SOC = "soc"
     }
 
     inner class LocalBinder : Binder() {
@@ -72,24 +70,79 @@ class BmsBleService : Service() {
     private val _state = MutableStateFlow(BmsUiState())
     val state: StateFlow<BmsUiState> = _state.asStateFlow()
 
+    private lateinit var storage: BmsStorage
     private var btAdapter: BluetoothAdapter? = null
     private var gatt: BluetoothGatt? = null
     private var txChar: BluetoothGattCharacteristic? = null
+
     private val rxBuf = mutableListOf<Byte>()
-    private var lastRxMs = 0L
-    private var lastAlertMs = 0L
-    private var lastAlertSig = ""
+    private val hiCounts = mutableMapOf<Int, Int>()
+    private val loCounts = mutableMapOf<Int, Int>()
+
     private var prevReading: BmsReading? = null
+    private var prev2Reading: BmsReading? = null
+    private var tcapHist = mutableListOf<TcapSample>()
+
+    private var fullCycleDrawn: Double? = null
+    private var fullCycleSamples = 0
+    private var fullCycleTempSum = 0.0
+    private var fullCycleCurSum = 0.0
+
     private var reconnectAddr: String? = null
     private var userDisconnected = false
+    private var lostAtMs = 0L
+    private var lastRxMs = 0L
+    private var lastLogMs = 0L
+    private var lastSaveMs = 0L
+    private var lastSnapSaveMs = 0L
+    private var lastAlertMs = 0L
+    private var lastAlertSig = ""
+    private var lastSentMs = 0L
 
-    private val watchdogRunnable = object : Runnable {
+    private val tickRunnable = object : Runnable {
         override fun run() {
+            val s = _state.value
             val now = System.currentTimeMillis()
+            val n = s.notify
+
+            // Update next report countdown
+            val nextLbl = when {
+                n.mode == "none" -> "Alerts off"
+                lastSentMs == 0L -> "Next: –"
+                else -> {
+                    val left = max(0L, lastSentMs + n.intervalMin * 60_000L - now)
+                    "Next: ${left / 60_000L}m ${(left % 60_000L) / 1000L}s"
+                }
+            }
+            if (nextLbl != s.nextReportLabel) {
+                _state.update { it.copy(nextReportLabel = nextLbl) }
+            }
+
+            // Read-only stall watchdog (>15s without frame)
             if (gatt != null && txChar != null && now - lastRxMs > 15_000L) {
                 sendReadOnly(0x96.toByte())
             }
-            handler.postDelayed(this, 5_000L)
+
+            // Periodic remote report dispatch
+            val lastR = s.reading
+            if (lastR != null && !s.isSavedSnapshot && n.mode != "none" &&
+                lastSentMs > 0L && now - lastSentMs >= n.intervalMin * 60_000L
+            ) {
+                lastSentMs = now
+                if (now - lastR.timestampMs < 60_000L) {
+                    val report = JkProtocol.formatStatusReport(
+                        lastR, s.cells, s.etaText, s.usage24h, s.dcirMohm, "${n.intervalMin}m",
+                    )
+                    AlertRouter.sendExternalAsync(n, report, ::appendDiag)
+                } else {
+                    val mins = ((now - lastR.timestampMs) / 60_000L).coerceAtLeast(1L)
+                    AlertRouter.sendExternalAsync(
+                        n, "No data from JK BMS for $mins min. Check Bluetooth.", ::appendDiag,
+                    )
+                }
+            }
+
+            handler.postDelayed(this, 1_000L)
         }
     }
 
@@ -102,25 +155,71 @@ class BmsBleService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        storage = BmsStorage(this)
         createNotificationChannels()
         val mgr = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         btAdapter = mgr.adapter
-        loadSettings()
 
-        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val savedAddr = prefs.getString(KEY_LAST_ADDR, null)
-        val savedName = prefs.getString(KEY_LAST_NAME, "") ?: ""
-        if (savedAddr != null) {
-            reconnectAddr = savedAddr
-            _state.update {
-                it.copy(
-                    deviceAddress = savedAddr,
-                    deviceName = savedName,
-                    statusNote = "Previously paired with $savedName",
-                )
-            }
-        }
-        handler.postDelayed(watchdogRunnable, 5_000L)
+        val settings = storage.loadSettings()
+        val notify = storage.loadNotify()
+        val identity = storage.loadIdentity()
+        val deviceInfo = storage.loadDeviceInfo()
+        val lifetime = storage.loadLifetime()
+        val actual = storage.loadActual(settings.capacityAh)
+        val days = storage.loadDays()
+        val irDays = storage.loadIrDays()
+        val capTests = storage.loadCapTests()
+        val alerts = storage.loadAlerts()
+        val logSamples = storage.loadLogSamples()
+        tcapHist = storage.loadTcapHist().toMutableList()
+        val lastDev = storage.loadLastDevice()
+        val snap = storage.loadSnapshot()
+
+        val initialReading = snap?.first
+        val initialCells = initialReading?.let {
+            JkProtocol.evaluateCells(it, settings, irDays, hiCounts, loCounts)
+        }.orEmpty()
+        val initialWarnPair = initialReading?.let {
+            JkProtocol.evaluateWarnings(it, settings, initialCells)
+        } ?: (emptyList<ProtectionWarning>() to Severity.OK)
+        val initialUsage = JkProtocol.computeUsage24h(tcapHist, logSamples, initialReading)
+        val initialEta = initialReading?.let { JkProtocol.computeEtaText(it, settings.capacityAh) } ?: "Standby"
+
+        if (lastDev != null) reconnectAddr = lastDev.first
+
+        _state.value = BmsUiState(
+            deviceAddress = lastDev?.first.orEmpty(),
+            deviceName = lastDev?.second.orEmpty(),
+            reading = initialReading,
+            isSavedSnapshot = initialReading != null,
+            powerHistory = snap?.second.orEmpty(),
+            rawHex = snap?.third?.ifBlank { "No 300-byte BMS frame received yet" }
+                ?: "No 300-byte BMS frame received yet",
+            lastRxMs = initialReading?.timestampMs ?: 0L,
+            deviceInfo = deviceInfo,
+            cells = initialCells,
+            warnings = initialWarnPair.first,
+            severity = initialWarnPair.second,
+            alertHistory = alerts,
+            days = days,
+            irDays = irDays,
+            capTests = capTests,
+            logSamples = logSamples,
+            lifetime = lifetime,
+            actual = actual,
+            usage24h = initialUsage,
+            etaText = initialEta,
+            settings = settings,
+            notify = notify,
+            identity = identity,
+            nextReportLabel = if (notify.mode == "none") "Alerts off" else "Next: –",
+            statusNote = if (lastDev != null) {
+                "Previously paired with ${lastDev.second}. Tap Scan BMS or Reconnect."
+            } else {
+                "Close the official JK app first, then tap Scan BMS (read-only)."
+            },
+        )
+        handler.postDelayed(tickRunnable, 1_000L)
     }
 
     fun promoteToForeground() {
@@ -130,23 +229,22 @@ class BmsBleService : Service() {
                 startForeground(
                     NOTIF_STATUS_ID,
                     notif,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
                 )
             } else {
                 startForeground(NOTIF_STATUS_ID, notif)
             }
         } catch (_: Throwable) {
-            // Permission missing or background start restricted; service remains bound while app is open
+            // Permission missing or background start restricted
         }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        return START_STICKY
-    }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
+        persistAll()
         handler.removeCallbacksAndMessages(null)
         stopScan()
         try {
@@ -158,33 +256,162 @@ class BmsBleService : Service() {
         super.onDestroy()
     }
 
-    private fun loadSettings() {
-        val p = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        _state.update {
-            it.copy(
-                settings = BmsSettings(
-                    cellCount = p.getInt(KEY_CELLS, 16),
-                    capacityAh = p.getFloat(KEY_CAP, 300f).toDouble(),
-                    ovp = p.getFloat(KEY_OVP, 3.45f).toDouble(),
-                    uvp = p.getFloat(KEY_UVP, 3.19f).toDouble(),
-                    highTempC = p.getFloat(KEY_TEMP, 45f).toDouble(),
-                    lowSocPct = p.getInt(KEY_SOC, 15),
-                ),
+    private fun persistAll() {
+        val s = _state.value
+        storage.saveDays(s.days)
+        storage.saveIrDays(s.irDays)
+        storage.saveCapTests(s.capTests)
+        storage.saveLifetime(s.lifetime)
+        storage.saveActual(s.actual)
+        storage.saveLogSamples(s.logSamples)
+        storage.saveTcapHist(tcapHist)
+        storage.saveAlerts(s.alertHistory)
+        s.reading?.let { storage.saveSnapshot(it, s.powerHistory, s.rawHex) }
+    }
+
+    private fun appendDiag(line: String) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        _state.update { it.copy(diagLines = (it.diagLines + "[$ts] $line").takeLast(12)) }
+    }
+
+    // ---- Settings & Actions ----
+
+    fun updateSettings(next: BmsSettings) {
+        val clean = next.copy(
+            cellCount = next.cellCount.coerceIn(1, 32),
+            irStepA = next.irStepA.coerceAtLeast(5.0),
+            driftWarnMv = next.driftWarnMv.coerceAtLeast(5.0),
+            driftCritMv = max(next.driftWarnMv + 5.0, next.driftCritMv),
+            lowSocPct = next.lowSocPct.coerceIn(1, 50),
+        )
+        storage.saveSettings(clean)
+        _state.update { s ->
+            val r = s.reading
+            val cells = r?.let { JkProtocol.evaluateCells(it, clean, s.irDays, hiCounts, loCounts) } ?: s.cells
+            val warnPair = r?.let { JkProtocol.evaluateWarnings(it, clean, cells) } ?: (s.warnings to s.severity)
+            val eta = r?.let { JkProtocol.computeEtaText(it, clean.capacityAh) } ?: s.etaText
+            s.copy(
+                settings = clean,
+                cells = cells,
+                warnings = warnPair.first,
+                severity = warnPair.second,
+                etaText = eta,
             )
         }
     }
 
-    fun updateSettings(next: BmsSettings) {
-        _state.update { it.copy(settings = next) }
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_CELLS, next.cellCount)
-            .putFloat(KEY_CAP, next.capacityAh.toFloat())
-            .putFloat(KEY_OVP, next.ovp.toFloat())
-            .putFloat(KEY_UVP, next.uvp.toFloat())
-            .putFloat(KEY_TEMP, next.highTempC.toFloat())
-            .putInt(KEY_SOC, next.lowSocPct)
-            .apply()
+    fun updateNotify(next: NotifySettings) {
+        val prev = _state.value.notify
+        val clean = next.copy(
+            intervalMin = next.intervalMin.coerceAtLeast(1),
+            tgProxyUrl = next.tgProxyUrl.trim().trimEnd('/'),
+        )
+        if (prev.proxyPreset != clean.proxyPreset || prev.tgProxyUrl != clean.tgProxyUrl) {
+            AlertRouter.resetRouteMemory()
+        }
+        storage.saveNotify(clean)
+        _state.update {
+            it.copy(
+                notify = clean,
+                nextReportLabel = if (clean.mode == "none") "Alerts off" else it.nextReportLabel,
+            )
+        }
     }
+
+    fun updateIdentity(next: BatteryIdentity) {
+        val clean = next.copy(ratedCycles = next.ratedCycles.coerceAtLeast(500))
+        storage.saveIdentity(clean)
+        _state.update { it.copy(identity = clean) }
+    }
+
+    fun anchorActual(pct: Int) {
+        val s = _state.value
+        val cap = max(1.0, if (s.actual.capEstAh > 1.0) s.actual.capEstAh else s.settings.capacityAh)
+        val next = s.actual.copy(
+            init = true,
+            capEstAh = cap,
+            socPct = pct.toDouble(),
+            remAh = if (pct == 100) cap else 0.0,
+            lastCalLabel = "Manual $pct% anchor",
+            driftVsBmsPct = s.reading?.let { pct.toDouble() - it.socPct },
+        )
+        storage.saveActual(next)
+        _state.update { it.copy(actual = next) }
+    }
+
+    fun resetActual() {
+        val next = ActualEngineState(
+            capEstAh = _state.value.settings.capacityAh,
+            lastCalLabel = "Reset",
+        )
+        storage.saveActual(next)
+        _state.update { it.copy(actual = next) }
+    }
+
+    fun acknowledgeAlert(id: String) {
+        _state.update { s ->
+            val updated = s.alertHistory.map { if (it.id == id) it.copy(acknowledged = true) else it }
+            storage.saveAlerts(updated)
+            s.copy(alertHistory = updated)
+        }
+    }
+
+    fun clearAlerts() {
+        storage.saveAlerts(emptyList())
+        _state.update { it.copy(alertHistory = emptyList()) }
+    }
+
+    fun clearDays() {
+        storage.saveDays(emptyMap())
+        _state.update { it.copy(days = emptyMap()) }
+    }
+
+    fun clearLog() {
+        storage.saveLogSamples(emptyList())
+        _state.update { it.copy(logSamples = emptyList()) }
+    }
+
+    fun exportCsvString(): String =
+        storage.exportCsv(_state.value.logSamples, _state.value.settings.cellCount)
+
+    fun exportBackupJsonString(): String = storage.exportBackupJson(_state.value)
+
+    fun sendTestAlert() {
+        val s = _state.value
+        if (s.notify.systemNotify) {
+            pushAlertNotification("JK BMS Test Alert", "Native Android protection alert channel is working.", Severity.OK)
+        }
+        if (s.notify.soundAlert) playTone(critical = false)
+        recordAlert(Severity.OK, "Test notification triggered", "Verified local notification and alert routing.")
+        if (s.notify.mode != "none") {
+            _state.update { it.copy(reportStatus = "Routing…") }
+            AlertRouter.sendExternalAsync(s.notify, "JK BMS Monitor test alert.", ::appendDiag) { ok, msg ->
+                _state.update { it.copy(reportStatus = if (ok) "Sent OK" else "Failed: $msg") }
+            }
+        } else {
+            _state.update { it.copy(reportStatus = "Local alert fired") }
+        }
+    }
+
+    fun sendReportNow() {
+        val s = _state.value
+        val r = s.reading ?: run {
+            _state.update { it.copy(reportStatus = "Connect BMS first") }
+            return
+        }
+        if (s.notify.mode == "none") {
+            _state.update { it.copy(reportStatus = "Enable Telegram or WhatsApp first") }
+            return
+        }
+        lastSentMs = System.currentTimeMillis()
+        _state.update { it.copy(reportStatus = "Routing…") }
+        val report = JkProtocol.formatStatusReport(r, s.cells, s.etaText, s.usage24h, s.dcirMohm, "now")
+        AlertRouter.sendExternalAsync(s.notify, report, ::appendDiag) { ok, msg ->
+            _state.update { it.copy(reportStatus = if (ok) "Report Sent" else "Failed: $msg") }
+        }
+    }
+
+    // ---- BLE Scanning & Connection ----
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -217,9 +444,7 @@ class BmsBleService : Service() {
                 statusNote = "Scanning nearby JK BMS devices…",
             )
         }
-        val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         try {
             scanner.startScan(null, settings, scanCallback)
             handler.postDelayed({ stopScan() }, 12_000L)
@@ -241,10 +466,7 @@ class BmsBleService : Service() {
         val adapter = btAdapter ?: return
         userDisconnected = false
         reconnectAddr = address
-        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_LAST_ADDR, address)
-            .putString(KEY_LAST_NAME, name)
-            .apply()
+        storage.saveLastDevice(address, name)
 
         _state.update {
             it.copy(
@@ -270,6 +492,7 @@ class BmsBleService : Service() {
     fun disconnectUser() {
         userDisconnected = true
         handler.removeCallbacks(reconnectRunnable)
+        persistAll()
         try {
             gatt?.disconnect()
             gatt?.close()
@@ -278,7 +501,11 @@ class BmsBleService : Service() {
         gatt = null
         txChar = null
         _state.update {
-            it.copy(connState = "Disconnected", statusNote = "Disconnected.")
+            it.copy(
+                connState = "Disconnected",
+                isSavedSnapshot = it.reading != null,
+                statusNote = "Disconnected.",
+            )
         }
         updateStatusNotification("Disconnected")
     }
@@ -292,27 +519,34 @@ class BmsBleService : Service() {
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                _state.update {
-                    it.copy(connState = "Discovering", statusNote = "Discovering JK BMS BLE services…")
-                }
+                _state.update { it.copy(connState = "Discovering", statusNote = "Discovering JK BMS services…") }
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 txChar = null
-                try {
-                    g.close()
-                } catch (_: Throwable) {
-                }
+                try { g.close() } catch (_: Throwable) {}
                 if (gatt === g) gatt = null
+                persistAll()
                 val note = if (userDisconnected) "Disconnected" else "Link lost — auto-reconnecting…"
                 _state.update {
                     it.copy(
                         connState = if (userDisconnected) "Disconnected" else "Retrying",
+                        isSavedSnapshot = it.reading != null,
                         statusNote = note,
                     )
                 }
                 updateStatusNotification(note)
                 if (!userDisconnected) {
-                    pushAlertNotification("JK BMS Disconnected", "Bluetooth dropped. Retrying automatically.", Severity.WARN)
+                    if (lostAtMs == 0L) {
+                        lostAtMs = System.currentTimeMillis()
+                        recordAlert(Severity.WARN, "BMS disconnected", "Bluetooth link lost. Retrying automatically.")
+                        if (_state.value.notify.systemNotify) {
+                            pushAlertNotification("JK BMS Disconnected", "Bluetooth dropped. Retrying automatically.", Severity.WARN)
+                        }
+                        if (_state.value.notify.soundAlert) playTone(critical = false)
+                        if (_state.value.notify.mode != "none") {
+                            AlertRouter.sendExternalAsync(_state.value.notify, "BMS disconnected. Retrying…", ::appendDiag)
+                        }
+                    }
                     scheduleReconnect()
                 }
             }
@@ -321,13 +555,11 @@ class BmsBleService : Service() {
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             val svc = g.getService(SERVICE_UUID) ?: run {
                 _state.update { it.copy(connState = "Failed", statusNote = "0xFFE0 BLE service not found.") }
-                g.disconnect()
-                return
+                g.disconnect(); return
             }
             val ch = svc.getCharacteristic(CHAR_UUID) ?: run {
                 _state.update { it.copy(connState = "Failed", statusNote = "0xFFE1 BLE characteristic not found.") }
-                g.disconnect()
-                return
+                g.disconnect(); return
             }
             txChar = ch
             g.setCharacteristicNotification(ch, true)
@@ -343,9 +575,20 @@ class BmsBleService : Service() {
                 }
             }
             lastRxMs = System.currentTimeMillis()
+            if (lostAtMs > 0L) {
+                lostAtMs = 0L
+                recordAlert(Severity.OK, "BMS reconnected", "Resumed live read-only stream.")
+                if (_state.value.notify.systemNotify) {
+                    pushAlertNotification("JK BMS Reconnected", "Live battery telemetry resumed.", Severity.OK)
+                }
+                if (_state.value.notify.mode != "none") {
+                    AlertRouter.sendExternalAsync(_state.value.notify, "BMS reconnected.", ::appendDiag)
+                }
+            }
             _state.update {
                 it.copy(
                     connState = "Connected",
+                    isSavedSnapshot = false,
                     statusNote = "Live read-only stream active (${it.deviceName})",
                 )
             }
@@ -360,11 +603,7 @@ class BmsBleService : Service() {
             onBytesReceived(value)
         }
 
-        override fun onCharacteristicChanged(
-            g: BluetoothGatt,
-            ch: BluetoothGattCharacteristic,
-            value: ByteArray,
-        ) {
+        override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) {
             onBytesReceived(value)
         }
     }
@@ -400,68 +639,317 @@ class BmsBleService : Service() {
 
         val frame = rxBuf.take(300).toByteArray()
         rxBuf.clear()
-        lastRxMs = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        lastRxMs = now
         val type = frame[4].toInt() and 0xFF
         val hex = JkProtocol.toHex(frame)
 
         if (type == 3) {
             val info = JkProtocol.parseDeviceInfo(frame)
-            _state.update { it.copy(deviceInfo = info, rawHex = hex) }
+            storage.saveDeviceInfo(info)
+            _state.update { it.copy(deviceInfo = info, rawHex = hex, lastRxMs = now) }
         } else if (type == 2) {
-            val settings = _state.value.settings
-            val r = JkProtocol.decodeTelemetry(frame, settings)
-            val cells = JkProtocol.evaluateCells(r, settings)
-            val (warnings, sev) = JkProtocol.evaluateWarnings(r, settings, cells)
+            val r = JkProtocol.decodeTelemetry(frame, _state.value.settings)
+            processReading(r, hex)
+        }
+    }
 
-            var ahIn = _state.value.sessionAhIn
-            var ahOut = _state.value.sessionAhOut
-            prevReading?.let { prev ->
-                val dtHr = min((r.timestampMs - prev.timestampMs) / 3_600_000.0, 0.01)
-                if (r.currentA >= 0) ahIn += r.currentA * dtHr else ahOut += -r.currentA * dtHr
+    private fun processReading(r: BmsReading, hex: String) {
+        val s = _state.value
+        val cfg = s.settings
+        val n = s.notify
+        val prev = prevReading
+        val prev2 = prev2Reading
+        val dk = JkProtocol.todayKey(r.timestampMs)
+
+        // Daily record
+        val daysMap = s.days.toMutableMap()
+        val curDay = daysMap[dk] ?: DayRecord()
+        var ai = curDay.ai; var ao = curDay.ao; var wi = curDay.wi; var wo = curDay.wo
+        var jump = curDay.jump; var irMax = curDay.irMax
+        var sessIn = s.sessionAhIn; var sessOut = s.sessionAhOut
+
+        // IR step capture
+        var irMap = s.irDays
+        var nextDcir = s.dcirMohm
+        var nextIrEvents = s.irEvents
+
+        // Capacity test tracking
+        var capList = s.capTests
+
+        if (prev != null) {
+            val dtHr = min((r.timestampMs - prev.timestampMs) / 3_600_000.0, 0.005)
+            if (r.currentA > 0) {
+                val ah = r.currentA * dtHr
+                ai += ah; wi += ah * r.packV; sessIn += ah
+            } else {
+                val ah = -r.currentA * dtHr
+                ao += ah; wo += ah * r.packV; sessOut += ah
             }
-            prevReading = r
+            fullCycleDrawn?.let { drawn ->
+                fullCycleDrawn = drawn - r.currentA * dtHr
+                fullCycleSamples++
+                fullCycleTempSum += r.temp1C
+                fullCycleCurSum += r.currentA
+            }
+            if (abs(r.socPct - prev.socPct) >= 5) jump++
 
-            val nextPowerHist = (_state.value.powerHistory + r.powerW).takeLast(90)
-            _state.update {
-                it.copy(
-                    connState = "Connected",
-                    reading = r,
-                    cells = cells,
-                    warnings = warnings,
-                    severity = sev,
-                    sessionAhIn = ahIn,
-                    sessionAhOut = ahOut,
-                    powerHistory = nextPowerHist,
-                    rawHex = hex,
+            if (prev2 != null) {
+                val di = prev.currentA - prev2.currentA
+                if (abs(di) >= cfg.irStepA &&
+                    prev.timestampMs - prev2.timestampMs < 5000L &&
+                    r.timestampMs - prev.timestampMs < 5000L &&
+                    abs(r.currentA - prev.currentA) <= 4.0
+                ) {
+                    val inst = (abs((prev.packV - prev2.packV) / di) / max(1, cfg.cellCount)) * 1000.0
+                    if (inst > 0.02 && inst < 5.0) {
+                        nextDcir = if (nextDcir != null) nextDcir * 0.85 + inst * 0.15 else inst
+                        nextIrEvents++
+                        irMax = max(irMax, inst)
+                        val tf = 1.0 + 0.02 * (25.0 - prev.temp1C)
+                        val sample = prev.cells.mapIndexed { j, v ->
+                            ((v - prev2.cells.getOrElse(j) { v }) / di) * 1000.0 / tf
+                        }
+                        val existing = irMap[dk] ?: IrDayRecord()
+                        val updatedSamples = (existing.samples + listOf(sample)).takeLast(60)
+                        val mutIr = irMap.toMutableMap()
+                        mutIr[dk] = IrDayRecord(existing.n + 1, updatedSamples)
+                        irMap = mutIr
+                    }
+                }
+            }
+        }
+
+        daysMap[dk] = DayRecord(
+            n = curDay.n + 1, ai = ai, ao = ao, wi = wi, wo = wo,
+            sp = max(curDay.sp, r.spreadMv), hi = max(curDay.hi, r.highV),
+            lo = min(curDay.lo, r.lowV), pk = max(curDay.pk, abs(r.powerW)),
+            tm = max(curDay.tm, r.maxTempC), jump = jump, irMax = irMax,
+        )
+
+        hiCounts[r.highIndex] = (hiCounts[r.highIndex] ?: 0) + 1
+        loCounts[r.lowIndex] = (loCounts[r.lowIndex] ?: 0) + 1
+
+        if (r.highV >= cfg.ovp - 0.015 && abs(r.currentA) < 2.0) {
+            fullCycleDrawn = 0.0; fullCycleSamples = 0; fullCycleTempSum = 0.0; fullCycleCurSum = 0.0
+        } else if (fullCycleDrawn != null && r.currentA < -1.0 && r.lowV <= cfg.uvp + 0.03 &&
+            (fullCycleDrawn ?: 0.0) > cfg.capacityAh * 0.3 && fullCycleSamples > 0
+        ) {
+            val rec = CapacityTestRecord(
+                timestampMs = r.timestampMs,
+                ah = fullCycleDrawn ?: 0.0,
+                avgTempC = fullCycleTempSum / fullCycleSamples,
+                avgCurrentA = fullCycleCurSum / fullCycleSamples,
+            )
+            capList = capList + rec
+            storage.saveCapTests(capList)
+            fullCycleDrawn = null
+        }
+
+        // Lifetime stats
+        var lf = s.lifetime
+        if (prev != null) {
+            val ds = min((r.timestampMs - prev.timestampMs) / 1000.0, 10.0)
+            if (ds > 0) {
+                lf = lf.copy(
+                    connSec = lf.connSec + ds,
+                    firstMs = if (lf.firstMs == 0L) prev.timestampMs else lf.firstMs,
+                    chgSec = lf.chgSec + if (r.currentA > 0.5) ds else 0.0,
+                    disSec = lf.disSec + if (r.currentA < -0.5) ds else 0.0,
+                    idleSec = lf.idleSec + if (abs(r.currentA) <= 0.5) ds else 0.0,
+                    ahIn = lf.ahIn + if (r.currentA > 0.5) r.currentA * ds / 3600.0 else 0.0,
+                    whIn = lf.whIn + if (r.currentA > 0.5) r.currentA * r.packV * ds / 3600.0 else 0.0,
+                    ahOut = lf.ahOut + if (r.currentA < -0.5) -r.currentA * ds / 3600.0 else 0.0,
+                    whOut = lf.whOut + if (r.currentA < -0.5) -r.currentA * r.packV * ds / 3600.0 else 0.0,
                 )
             }
+        }
 
-            updateStatusNotification(
-                "SOC ${r.socPct}% · ${"%.2f".format(r.packV)} V · ${"%.1f".format(r.currentA)} A · Δ${"%.0f".format(r.spreadMv)} mV",
-            )
-
-            val now = System.currentTimeMillis()
-            val sig = warnings.joinToString("|") { it.title }
-            val hasCrit = sev == Severity.CRITICAL
-            if (hasCrit && (sig != lastAlertSig || now - lastAlertMs > 900_000L)) {
-                lastAlertSig = sig
-                lastAlertMs = now
-                val summary = warnings.joinToString(" · ") { it.title }
-                _state.update { s ->
-                    s.copy(
-                        alertHistory = (listOf(AlertRecord(now, Severity.CRITICAL, "Protection alert", summary)) + s.alertHistory).take(80),
-                    )
+        // BMS tcap history (every 5 min)
+        if (r.totalCapAh > 0 && r.totalCapAh < 1e7) {
+            val lastT = tcapHist.lastOrNull()?.timestampMs ?: 0L
+            if (tcapHist.isEmpty() || r.timestampMs - lastT > 300_000L) {
+                tcapHist.add(TcapSample(r.timestampMs, r.totalCapAh, r.packV))
+                if (tcapHist.size > 600) {
+                    val cut48 = r.timestampMs - 172_800_000L
+                    tcapHist = tcapHist.filter { it.timestampMs >= cut48 }.toMutableList()
                 }
-                pushAlertNotification("JK BMS Protection Alert", summary, Severity.CRITICAL)
-            } else if (!hasCrit && lastAlertSig.isNotEmpty()) {
-                lastAlertSig = ""
-                _state.update { s ->
-                    s.copy(
-                        alertHistory = (listOf(AlertRecord(now, Severity.OK, "Status cleared", "All battery readings returned to safe limits.")) + s.alertHistory).take(80),
-                    )
-                }
-                pushAlertNotification("JK BMS Normal", "All battery readings are back within safe bounds.", Severity.OK)
             }
+        }
+
+        // Periodic 30s sample log
+        var logs = s.logSamples
+        if (r.timestampMs - lastLogMs > 30_000L) {
+            lastLogMs = r.timestampMs
+            val row = LogSample(r.timestampMs / 1000L, r.packV, r.currentA, r.socPct, r.remAh, r.temp1C, r.cells)
+            logs = (logs + row).takeLast(1500)
+        }
+
+        // Independent Trapezoidal Charge/Discharge Engine
+        val nomCap = max(1.0, cfg.capacityAh)
+        val ocvSoc = JkProtocol.lfpCellOcvToSoc(r.avgCellV)
+        var act = s.actual.copy(ocvSocPct = ocvSoc, capEstAh = max(1.0, s.actual.capEstAh.takeIf { it > 1.0 } ?: nomCap))
+        if (!act.init) {
+            val seed = if (r.socPct in 1..100) r.socPct.toDouble() else ocvSoc
+            act = act.copy(
+                init = true, socPct = seed, remAh = (seed / 100.0) * act.capEstAh,
+                lastMs = r.timestampMs, lastI = r.currentA, lastV = r.packV,
+                lastCalLabel = "Seeded once (awaiting OCV anchor)",
+            )
+        } else {
+            val dtSec = ((r.timestampMs - act.lastMs) / 1000.0).coerceIn(0.0, 30.0)
+            if (dtSec > 0.0) {
+                val iAvg = (act.lastI + r.currentA) / 2.0
+                val vAvg = (act.lastV + r.packV) / 2.0
+                val dtHr = dtSec / 3600.0
+                var rem = act.remAh ?: 0.0
+                var rest = act.restSec
+                var ahIn = act.ahIn; var whIn = act.whIn; var ahOut = act.ahOut; var whOut = act.whOut
+                var netAh = act.netAh; var netWh = act.netWh
+                var status = act.status
+                var calLbl = act.lastCalLabel
+
+                if (iAvg >= 0) {
+                    val dAh = iAvg * dtHr; val dWh = vAvg * dAh
+                    ahIn += dAh; whIn += dWh; netAh += dAh; netWh += dWh
+                    rem += dAh * act.coulombEff
+                    rest = 0.0; status = "Charging (∫I·dt)"
+                } else {
+                    val absI = abs(iAvg)
+                    val pf = (max(absI, 0.1) / max(nomCap * 0.05, 1.0)).pow(act.peukert - 1.0).coerceIn(1.0, 1.25)
+                    val dAh = absI * dtHr; val dWh = vAvg * dAh
+                    ahOut += dAh; whOut += dWh; netAh -= dAh; netWh -= dWh
+                    rem -= dAh * pf
+                    rest = if (absI < 1.0) rest + dtSec else 0.0
+                    status = if (absI < 1.0) "Resting / light load" else "Discharging (∫I·dt + Peukert)"
+                }
+                if (r.highV >= cfg.ovp - 0.01 && abs(r.currentA) < 6.0) {
+                    rem = act.capEstAh; calLbl = "Anchored 100% @ OVP"
+                } else if (r.lowV <= cfg.uvp + 0.01 && r.currentA <= 0.0) {
+                    rem = 0.0; calLbl = "Anchored 0% @ UVP"
+                } else if (rest >= 900.0 && abs(r.currentA) < 0.5) {
+                    val target = (ocvSoc / 100.0) * act.capEstAh
+                    rem = rem * 0.98 + target * 0.02
+                    calLbl = "Soft OCV trim (15m rest)"
+                }
+                rem = rem.coerceIn(0.0, act.capEstAh)
+                val socEst = (rem / act.capEstAh) * 100.0
+                act = act.copy(
+                    remAh = rem, socPct = socEst, ahIn = ahIn, whIn = whIn,
+                    ahOut = ahOut, whOut = whOut, netAh = netAh, netWh = netWh,
+                    restSec = rest, driftVsBmsPct = socEst - r.socPct,
+                    status = status, lastCalLabel = calLbl,
+                    lastMs = r.timestampMs, lastI = r.currentA, lastV = r.packV,
+                    samples = act.samples + 1,
+                )
+            }
+        }
+
+        val cells = JkProtocol.evaluateCells(r, cfg, irMap, hiCounts, loCounts)
+        val (warnings, sev) = JkProtocol.evaluateWarnings(r, cfg, cells)
+        val usage24h = JkProtocol.computeUsage24h(tcapHist, logs, r)
+        val eta = JkProtocol.computeEtaText(r, cfg.capacityAh)
+        val pwrHist = (s.powerHistory + r.powerW).takeLast(90)
+
+        prev2Reading = prev
+        prevReading = r
+
+        _state.update {
+            it.copy(
+                connState = "Connected",
+                isSavedSnapshot = false,
+                reading = r,
+                cells = cells,
+                warnings = warnings,
+                severity = sev,
+                days = daysMap,
+                irDays = irMap,
+                capTests = capList,
+                logSamples = logs,
+                lifetime = lf,
+                actual = act,
+                usage24h = usage24h,
+                etaText = eta,
+                dcirMohm = nextDcir,
+                irEvents = nextIrEvents,
+                fullCycleDrawnAh = fullCycleDrawn,
+                sessionAhIn = sessIn,
+                sessionAhOut = sessOut,
+                powerHistory = pwrHist,
+                rawHex = hex,
+                lastRxMs = r.timestampMs,
+            )
+        }
+
+        // Persist snapshot every 5s, full history every 60s
+        if (r.timestampMs - lastSnapSaveMs > 5_000L) {
+            lastSnapSaveMs = r.timestampMs
+            storage.saveSnapshot(r, pwrHist, hex)
+        }
+        if (r.timestampMs - lastSaveMs > 60_000L) {
+            lastSaveMs = r.timestampMs
+            persistAll()
+        }
+
+        updateStatusNotification(
+            "SOC ${r.socPct}% · ${JkProtocol.fmt(r.packV, 2)} V · ${JkProtocol.fmt(r.currentA, 1)} A · Δ${JkProtocol.fmt(r.spreadMv, 0)} mV",
+        )
+
+        // Dispatch protection alerts & initial remote report
+        val now = r.timestampMs
+        if (lastSentMs == 0L) {
+            lastSentMs = now
+            if (n.mode != "none") {
+                AlertRouter.sendExternalAsync(
+                    n, JkProtocol.formatStatusReport(r, cells, eta, usage24h, nextDcir, "monitoring started"), ::appendDiag,
+                )
+            }
+        }
+        val sig = warnings.joinToString("|") { it.title }
+        val isCrit = sev == Severity.CRITICAL || r.socPct <= cfg.lowSocPct
+        if (isCrit && (sig != lastAlertSig || now - lastAlertMs > 900_000L)) {
+            lastAlertSig = sig; lastAlertMs = now; lastSentMs = now
+            val summary = warnings.joinToString(" · ") { it.title }.ifBlank { "Critical battery alert" }
+            recordAlert(Severity.CRITICAL, "Battery protection alert", summary)
+            if (n.systemNotify) pushAlertNotification("JK BMS Protection Alert", summary, Severity.CRITICAL)
+            if (n.soundAlert) playTone(critical = true)
+            if (n.mode != "none") {
+                val msg = "ALERT\n${warnings.joinToString("\n") { it.title }}\n\n" +
+                    JkProtocol.formatStatusReport(r, cells, eta, usage24h, nextDcir, "alert")
+                AlertRouter.sendExternalAsync(n, msg, ::appendDiag)
+            }
+        } else if (!isCrit && lastAlertSig.isNotEmpty()) {
+            lastAlertSig = ""
+            recordAlert(Severity.OK, "Protection status cleared", "All battery readings returned to safe bounds.")
+            if (n.systemNotify) pushAlertNotification("JK BMS Normal", "All readings are back within safe bounds.", Severity.OK)
+            if (n.mode != "none") {
+                val msg = "OK\n\n" + JkProtocol.formatStatusReport(r, cells, eta, usage24h, nextDcir, "normal")
+                AlertRouter.sendExternalAsync(n, msg, ::appendDiag)
+            }
+        }
+    }
+
+    private fun recordAlert(severity: Severity, title: String, detail: String) {
+        val entry = AlertRecord(
+            id = "${System.currentTimeMillis()}_${(100..999).random()}",
+            timestampMs = System.currentTimeMillis(),
+            severity = severity,
+            title = title,
+            detail = detail,
+        )
+        _state.update { s ->
+            val next = (listOf(entry) + s.alertHistory).take(100)
+            storage.saveAlerts(next)
+            s.copy(alertHistory = next)
+        }
+    }
+
+    private fun playTone(critical: Boolean) {
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_ALARM, 85)
+            tg.startTone(if (critical) ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD else ToneGenerator.TONE_PROP_BEEP, if (critical) 500 else 200)
+            handler.postDelayed({ try { tg.release() } catch (_: Throwable) {} }, 700L)
+        } catch (_: Throwable) {
         }
     }
 
@@ -479,15 +967,11 @@ class BmsBleService : Service() {
         }
     }
 
-    private fun contentPendingIntent(): PendingIntent {
-        val intent = Intent(this, MainActivity::class.java)
-        return PendingIntent.getActivity(
-            this,
-            0,
-            intent,
+    private fun contentPendingIntent(): PendingIntent =
+        PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-    }
 
     private fun buildStatusNotification(text: String): Notification =
         NotificationCompat.Builder(this, CH_STATUS)
@@ -499,12 +983,10 @@ class BmsBleService : Service() {
             .build()
 
     private fun updateStatusNotification(text: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_STATUS_ID, buildStatusNotification(text))
+        getSystemService(NotificationManager::class.java).notify(NOTIF_STATUS_ID, buildStatusNotification(text))
     }
 
     fun pushAlertNotification(title: String, body: String, severity: Severity) {
-        val nm = getSystemService(NotificationManager::class.java)
         val n = NotificationCompat.Builder(this, CH_ALERTS)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentTitle(title)
@@ -514,6 +996,6 @@ class BmsBleService : Service() {
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent())
             .build()
-        nm.notify(NOTIF_ALERT_ID, n)
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ALERT_ID, n)
     }
 }

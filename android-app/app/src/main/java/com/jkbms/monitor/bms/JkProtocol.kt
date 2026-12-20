@@ -1,0 +1,474 @@
+package com.jkbms.monitor.bms
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+object JkProtocol {
+    val ERR_FLAGS = listOf(
+        "Charge overtemperature",
+        "Charge undertemperature",
+        "Coprocessor communication",
+        "Cell undervoltage",
+        "Pack undervoltage",
+        "Discharge overcurrent",
+        "Discharge short circuit",
+        "Discharge overtemperature",
+        "Wire resistance",
+        "MOS overtemperature",
+        "Cell count mismatch",
+        "Current sensor fault",
+        "Cell overvoltage",
+        "Pack overvoltage",
+        "Charge overcurrent",
+        "Charge short circuit",
+    )
+
+    private data class Offsets(
+        val pv: Int,
+        val cur: Int,
+        val t1: Int,
+        val t2: Int,
+        val tmos: Int,
+        val bal: Int,
+        val soc: Int,
+        val rem: Int,
+        val nom: Int,
+        val cyc: Int,
+        val mos: Int,
+        val run: Int,
+        val tcap: Int,
+        val soh: Int,
+        val err: Int,
+        val wire: Int,
+    )
+
+    private val LAYOUT_32 = Offsets(
+        pv = 150, cur = 158, t1 = 162, t2 = 164, tmos = 144,
+        bal = 170, soc = 173, rem = 174, nom = 178, cyc = 182,
+        mos = 198, run = 194, tcap = 186, soh = 190, err = 166, wire = 80,
+    )
+
+    private val LAYOUT_24 = Offsets(
+        pv = 118, cur = 126, t1 = 130, t2 = 132, tmos = 112,
+        bal = 136, soc = 139, rem = 140, nom = 144, cyc = 148,
+        mos = 164, run = 160, tcap = 152, soh = 156, err = 134, wire = 64,
+    )
+
+    /**
+     * Strictly read-only commands:
+     * 0x97 = device info request
+     * 0x96 = live cell telemetry request
+     */
+    fun buildReadCommand(cmd: Byte): ByteArray {
+        val frame = ByteArray(20)
+        frame[0] = 0xAA.toByte()
+        frame[1] = 0x55.toByte()
+        frame[2] = 0x90.toByte()
+        frame[3] = 0xEB.toByte()
+        frame[4] = cmd
+        frame[5] = 0x00
+        var sum = 0
+        for (i in 0 until 19) sum += frame[i].toInt() and 0xFF
+        frame[19] = (sum and 0xFF).toByte()
+        return frame
+    }
+
+    private fun u8(f: ByteArray, o: Int): Int = f[o].toInt() and 0xFF
+    private fun u16(f: ByteArray, o: Int): Int =
+        ByteBuffer.wrap(f, o, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+    private fun s16(f: ByteArray, o: Int): Int =
+        ByteBuffer.wrap(f, o, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt()
+    private fun u32(f: ByteArray, o: Int): Long =
+        ByteBuffer.wrap(f, o, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+    private fun s32(f: ByteArray, o: Int): Int =
+        ByteBuffer.wrap(f, o, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
+    private fun ascii(f: ByteArray, o: Int, len: Int): String {
+        val sb = StringBuilder()
+        for (i in o until min(o + len, f.size)) {
+            val c = f[i].toInt() and 0xFF
+            if (c == 0) break
+            if (c in 32..126) sb.append(c.toChar())
+        }
+        return sb.toString().trim()
+    }
+
+    fun parseDeviceInfo(f: ByteArray): BmsDeviceInfo = BmsDeviceInfo(
+        vendor = ascii(f, 6, 16),
+        hw = ascii(f, 22, 8),
+        sw = ascii(f, 30, 8),
+        powerOnCount = u32(f, 42),
+        name = ascii(f, 46, 16),
+        manufactured = ascii(f, 78, 8),
+        serial = ascii(f, 86, 11),
+    )
+
+    fun decodeTelemetry(f: ByteArray, s: BmsSettings): BmsReading {
+        val n = s.cellCount.coerceIn(1, 32)
+        val cells = List(n) { i -> u16(f, 6 + 2 * i) / 1000.0 }
+        val sum = cells.sum()
+
+        val candidates = when (s.layout) {
+            "32" -> listOf("32" to LAYOUT_32)
+            "24" -> listOf("24" to LAYOUT_24)
+            else -> listOf("32" to LAYOUT_32, "24" to LAYOUT_24)
+        }
+        var best = candidates.first()
+        var bestErr = Double.MAX_VALUE
+        var bestPv = 0.0
+        for (c in candidates) {
+            val pv = u32(f, c.second.pv) / 1000.0
+            val err = abs(pv - sum)
+            if (err < bestErr) {
+                bestErr = err
+                best = c
+                bestPv = pv
+            }
+        }
+        val o = best.second
+        val sign = if (s.flipCurrent) -1.0 else 1.0
+        val current = (s32(f, o.cur) / 1000.0) * sign
+        val bal = s16(f, o.bal) / 1000.0
+        val hi = cells.maxOrNull() ?: 0.0
+        val lo = cells.minOrNull() ?: 0.0
+        val hiI = cells.indexOf(hi).coerceAtLeast(0)
+        val loI = cells.indexOf(lo).coerceAtLeast(0)
+
+        return BmsReading(
+            timestampMs = System.currentTimeMillis(),
+            cells = cells,
+            cellSumV = sum,
+            packV = bestPv,
+            currentA = current,
+            socPct = u8(f, o.soc),
+            remAh = u32(f, o.rem) / 1000.0,
+            nomAh = u32(f, o.nom) / 1000.0,
+            temp1C = s16(f, o.t1) / 10.0,
+            temp2C = s16(f, o.t2) / 10.0,
+            tempMosC = s16(f, o.tmos) / 10.0,
+            balanceA = bal,
+            cycles = u32(f, o.cyc),
+            runtimeSec = u32(f, o.run),
+            chargeOn = u8(f, o.mos) != 0,
+            dischargeOn = u8(f, o.mos + 1) != 0,
+            balanceActive = abs(bal) >= 0.05,
+            totalCapAh = u32(f, o.tcap) / 1000.0,
+            sohPct = u8(f, o.soh),
+            errorMask = u16(f, o.err),
+            wireResMohm = List(n) { i -> u16(f, o.wire + 2 * i) },
+            highV = hi,
+            lowV = lo,
+            highIndex = hiI,
+            lowIndex = loI,
+            spreadMv = (hi - lo) * 1000.0,
+            layoutMismatch = bestErr > 0.5,
+            layoutUsed = best.first,
+        )
+    }
+
+    fun lfpCellOcvToSoc(vCell: Double): Double {
+        val pts = listOf(
+            2.80 to 0.0,
+            3.00 to 5.0,
+            3.15 to 10.0,
+            3.20 to 15.0,
+            3.25 to 25.0,
+            3.28 to 40.0,
+            3.30 to 60.0,
+            3.32 to 80.0,
+            3.35 to 90.0,
+            3.40 to 97.0,
+            3.45 to 100.0,
+        )
+        if (vCell <= pts.first().first) return 0.0
+        if (vCell >= pts.last().first) return 100.0
+        for (i in 1 until pts.size) {
+            val (v0, s0) = pts[i - 1]
+            val (v1, s1) = pts[i]
+            if (vCell <= v1) return s0 + ((vCell - v0) / (v1 - v0)) * (s1 - s0)
+        }
+        return 50.0
+    }
+
+    fun computeIrDayMedian(ir: Map<String, IrDayRecord>, key: String): List<Double>? {
+        val samples = ir[key]?.samples ?: return null
+        if (samples.size < 8) return null
+        val cols = samples.first().size
+        return List(cols) { j ->
+            val sorted = samples.mapNotNull { it.getOrNull(j) }.sorted()
+            if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2]
+        }
+    }
+
+    fun getLatestCellIr(ir: Map<String, IrDayRecord>): List<Double>? {
+        val stacked = ir.keys.sorted().takeLast(3).flatMap { ir[it]?.samples.orEmpty() }
+        if (stacked.size < 8) return null
+        val cols = stacked.first().size
+        return List(cols) { j ->
+            val sorted = stacked.mapNotNull { it.getOrNull(j) }.sorted()
+            if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2]
+        }
+    }
+
+    fun evaluateCells(
+        r: BmsReading,
+        s: BmsSettings,
+        ir: Map<String, IrDayRecord>,
+        hiCounts: Map<Int, Int>,
+        loCounts: Map<Int, Int>,
+    ): List<CellStatus> {
+        val avg = r.avgCellV
+        val irArr = getLatestCellIr(ir)
+        val medIr = irArr?.sorted()?.let { it.getOrNull(it.size / 2) }?.takeIf { it > 0.0 } ?: 0.0
+
+        val ranks = IntArray(r.cells.size)
+        r.cells.indices.sortedByDescending { r.cells[it] }.forEachIndexed { pos, cellIdx ->
+            ranks[cellIdx] = pos + 1
+        }
+        val totH = max(1, hiCounts.values.sum())
+        val totL = max(1, loCounts.values.sum())
+
+        return r.cells.mapIndexed { idx, v ->
+            val devMv = (v - avg) * 1000.0
+            val neighborMv = if (idx > 0) (v - r.cells[idx - 1]) * 1000.0 else null
+            val cellIr = irArr?.getOrNull(idx)?.takeIf { it > 0.02 }
+            val irRatio = if (cellIr != null && medIr > 0.0) cellIr / medIr else 1.0
+            val reasons = mutableListOf<String>()
+            var sev = Severity.OK
+            var label = "Healthy"
+
+            when {
+                v >= s.ovp -> {
+                    sev = Severity.CRITICAL; label = "Over V"; reasons += "At OVP"
+                }
+                v >= s.ovp - 0.003 -> {
+                    sev = Severity.WARN; label = "Near limit"; reasons += "Near OVP"
+                }
+                v <= s.uvp + 0.015 -> {
+                    sev = Severity.CRITICAL; label = "Low V"; reasons += "Near UVP"
+                }
+                abs(devMv) >= s.driftCritMv -> {
+                    sev = Severity.CRITICAL; label = "Imbalance"
+                    reasons += "${if (devMv >= 0) "+" else ""}${"%.0f".format(Locale.US, devMv)} mV"
+                }
+                irRatio >= 1.5 -> {
+                    sev = Severity.CRITICAL; label = "High IR"
+                    reasons += "${"%.1f".format(Locale.US, irRatio)}x IR"
+                }
+                abs(devMv) >= s.driftWarnMv -> {
+                    sev = Severity.WARN; label = "Drift"
+                    reasons += "${if (devMv >= 0) "+" else ""}${"%.0f".format(Locale.US, devMv)} mV"
+                }
+                irRatio >= 1.25 -> {
+                    sev = Severity.WARN; label = "Weak IR"
+                    reasons += "${"%.1f".format(Locale.US, irRatio)}x IR"
+                }
+                v <= s.uvp + 0.04 -> {
+                    sev = Severity.WARN; label = "Low"; reasons += "Low V"
+                }
+            }
+            if (sev == Severity.OK && avg >= s.ovp - 0.03) {
+                label = when {
+                    r.currentA >= 3.0 -> "Charging"
+                    r.socPct >= 90 -> "Full"
+                    else -> "Healthy"
+                }
+            }
+            val role = if (r.balanceActive) {
+                when (idx) {
+                    r.highIndex -> "BAL -"
+                    r.lowIndex -> "BAL +"
+                    else -> ""
+                }
+            } else ""
+
+            CellStatus(
+                index = idx,
+                voltage = v,
+                devMv = devMv,
+                neighborMv = neighborMv,
+                cellIrMohm = cellIr,
+                irRatio = irRatio,
+                severity = sev,
+                label = label,
+                reasons = reasons,
+                balRole = role,
+                rank = ranks[idx],
+                hiPct = (((hiCounts[idx] ?: 0).toDouble() / totH) * 100.0).roundToInt(),
+                loPct = (((loCounts[idx] ?: 0).toDouble() / totL) * 100.0).roundToInt(),
+            )
+        }
+    }
+
+    fun activeAlarms(errMask: Int): List<String> =
+        ERR_FLAGS.filterIndexed { i, _ -> (errMask and (1 shl i)) != 0 }
+
+    fun evaluateWarnings(
+        r: BmsReading,
+        s: BmsSettings,
+        cells: List<CellStatus>,
+    ): Pair<List<ProtectionWarning>, Severity> {
+        val list = mutableListOf<ProtectionWarning>()
+        val avg = r.avgCellV
+        val ovM = (s.ovp - r.highV) * 1000.0
+        val uvM = (r.lowV - s.uvp) * 1000.0
+        val ahP = (r.remAh / max(1.0, s.capacityAh)) * 100.0
+        val socGap = r.socPct - ahP
+        val tMax = r.maxTempC
+
+        activeAlarms(r.errorMask).forEachIndexed { idx, name ->
+            list += ProtectionWarning(
+                "hw_$idx", "BMS_ALARM", Severity.CRITICAL,
+                "BMS alarm: $name",
+                "Reported directly by the JK BMS protection register.",
+            )
+        }
+        if (r.layoutMismatch) {
+            list += ProtectionWarning(
+                "layout", "LAYOUT", Severity.CRITICAL,
+                "Cell sum mismatch",
+                "Sum ${fmt(r.cellSumV, 2)} V differs from pack ${fmt(r.packV, 2)} V. Check layout in Settings.",
+            )
+        }
+        if (ovM <= 0) {
+            list += ProtectionWarning("ovp", "OVP", Severity.CRITICAL, "Cell overvoltage limit reached", "C${r.highIndex + 1} at ${fmt(r.highV, 3)} V (limit ${fmt(s.ovp, 3)} V)")
+        } else if (ovM < 3) {
+            list += ProtectionWarning("ovp_w", "OVP", Severity.WARN, "Overvoltage ${fmt(ovM, 0)} mV away", "Highest cell C${r.highIndex + 1} at ${fmt(r.highV, 3)} V")
+        }
+        if (uvM <= 0) {
+            list += ProtectionWarning("uvp", "UVP", Severity.CRITICAL, "Cell undervoltage limit reached", "C${r.lowIndex + 1} at ${fmt(r.lowV, 3)} V (limit ${fmt(s.uvp, 3)} V)")
+        } else if (uvM < 40) {
+            list += ProtectionWarning("uvp_w", "UVP", Severity.WARN, "Undervoltage ${fmt(uvM, 0)} mV away", "Lowest cell C${r.lowIndex + 1} at ${fmt(r.lowV, 3)} V")
+        }
+        if (tMax >= s.highTempC) {
+            list += ProtectionWarning("temp", "TEMP", Severity.CRITICAL, "High temperature ${fmt(tMax, 1)} °C", "T1 ${fmt(r.temp1C, 1)} · T2 ${fmt(r.temp2C, 1)} · MOS ${fmt(r.tempMosC, 1)} °C")
+        } else if (tMax >= s.highTempC - 8) {
+            list += ProtectionWarning("temp_w", "TEMP", Severity.WARN, "Elevated temperature ${fmt(tMax, 1)} °C", "Approaching ${fmt(s.highTempC, 0)} °C alert limit.")
+        }
+        if (r.currentA > s.maxChargeA) {
+            list += ProtectionWarning("chg_oc", "CHG_I", Severity.CRITICAL, "Charge overcurrent", "${fmt(r.currentA, 1)} A exceeds ${fmt(s.maxChargeA, 0)} A")
+        }
+        if (r.currentA < -s.maxDischargeA) {
+            list += ProtectionWarning("dsg_oc", "DSG_I", Severity.CRITICAL, "Discharge overcurrent", "${fmt(-r.currentA, 1)} A exceeds ${fmt(s.maxDischargeA, 0)} A")
+        }
+        if (r.spreadMv >= s.driftCritMv) {
+            list += ProtectionWarning("drift", "DRIFT", Severity.CRITICAL, "High cell imbalance (${fmt(r.spreadMv, 0)} mV)", "C${r.highIndex + 1} (${fmt(r.highV, 3)} V) vs C${r.lowIndex + 1} (${fmt(r.lowV, 3)} V)")
+        } else if (r.spreadMv >= s.driftWarnMv) {
+            list += ProtectionWarning("drift_w", "DRIFT", Severity.WARN, "Cell drift detected (${fmt(r.spreadMv, 0)} mV)", "Above ${fmt(s.driftWarnMv, 0)} mV watch threshold.")
+        }
+        if (r.socPct <= s.lowSocPct) {
+            list += ProtectionWarning("soc", "SOC", Severity.CRITICAL, "Low battery charge (${r.socPct}%)", "${fmt(r.remAh, 1)} Ah remaining (limit ${s.lowSocPct}%).")
+        }
+        if (avg >= s.ovp - 0.03 && abs(r.currentA) < 3.0 && r.socPct < 90) {
+            list += ProtectionWarning("cal_top", "CAL", Severity.WARN, "Possible SOC calibration drift", "Cells sit near ${fmt(avg, 3)} V at low current while BMS reads ${r.socPct}%.")
+        }
+        if (abs(socGap) >= 8.0) {
+            list += ProtectionWarning("cal_ah", "CAL", Severity.WARN, "SOC vs remaining Ah mismatch", "BMS reads ${r.socPct}% while remaining Ah equals ${fmt(ahP, 0)}% of ${fmt(s.capacityAh, 0)} Ah.")
+        }
+        val badCells = cells.filter { it.severity == Severity.CRITICAL }
+        if (badCells.isNotEmpty()) {
+            list += ProtectionWarning(
+                "cells_bad", "CELL", Severity.CRITICAL,
+                "${badCells.size} cell(s) need attention",
+                badCells.joinToString(", ") { "C${it.index + 1} (${it.label})" },
+            )
+        }
+        val hasCrit = list.any { it.severity == Severity.CRITICAL }
+        val hasWarn = list.any { it.severity == Severity.WARN } || cells.any { it.severity == Severity.WARN }
+        val overall = when {
+            hasCrit -> Severity.CRITICAL
+            hasWarn -> Severity.WARN
+            else -> Severity.OK
+        }
+        return list to overall
+    }
+
+    fun computeEtaText(r: BmsReading, capAh: Double): String = when {
+        r.currentA < -0.5 -> {
+            val h = max(0.0, r.remAh - capAh * 0.05) / -r.currentA
+            "${floor(h).toInt()}h ${((h % 1.0) * 60.0).roundToInt()}m to 5%"
+        }
+        r.currentA > 0.5 -> {
+            val h = max(0.0, capAh - r.remAh) / r.currentA
+            "${floor(h).toInt()}h ${((h % 1.0) * 60.0).roundToInt()}m to 100%"
+        }
+        else -> "Standby"
+    }
+
+    fun computeUsage24h(tcapHist: List<TcapSample>, log: List<LogSample>, last: BmsReading?): Usage24h {
+        val cut = System.currentTimeMillis() - 86_400_000L
+        if (tcapHist.size >= 2 && last != null && last.totalCapAh > 0 && last.totalCapAh < 1e7) {
+            val recent = tcapHist.filter { it.timestampMs >= cut }
+            if (recent.size >= 2) {
+                val oldest = recent.first()
+                val dAh = last.totalCapAh - oldest.tcapAh
+                if (dAh >= 0) {
+                    val avgV = (last.packV + oldest.packV) / 2.0
+                    return Usage24h(
+                        whOut24 = dAh * avgV,
+                        ahOut24 = dAh,
+                        pts = recent.size,
+                        source = "bms_tcap",
+                        spanHours = (last.timestampMs - oldest.timestampMs) / 3_600_000.0,
+                    )
+                }
+            }
+        }
+        var whOut = 0.0; var whIn = 0.0; var ahOut = 0.0; var ahIn = 0.0; var pts = 0
+        for (i in 1 until log.size) {
+            val a = log[i - 1]; val b = log[i]
+            val t0 = a.epochSec * 1000L; val t1 = b.epochSec * 1000L
+            if (t1 < cut) continue
+            val s = max(t0, cut)
+            if (t1 <= s) continue
+            val h = min((t1 - s) / 3_600_000.0, 0.25)
+            if (b.currentA < 0) {
+                val ah = -b.currentA * h
+                ahOut += ah; whOut += ah * b.packV
+            } else if (b.currentA > 0) {
+                val ah = b.currentA * h
+                ahIn += ah; whIn += ah * b.packV
+            }
+            pts++
+        }
+        return Usage24h(whOut, whIn, ahOut, ahIn, pts, "log")
+    }
+
+    fun formatStatusReport(
+        r: BmsReading,
+        cells: List<CellStatus>,
+        eta: String,
+        usage24h: Usage24h,
+        dcir: Double?,
+        tag: String,
+    ): String {
+        val ts = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(r.timestampMs))
+        val weak = cells.filter { it.severity != Severity.OK }.joinToString(",") { "C${it.index + 1}(${it.label})" }
+        val used24 = if (usage24h.pts > 0) {
+            "\nUsed 24h: ${fmt(usage24h.whOut24, 0)} Wh (${fmt(usage24h.whOut24 / 1000.0, 2)} kWh) | In: ${fmt(usage24h.whIn24 / 1000.0, 2)} kWh"
+        } else ""
+        val irLine = if (dcir != null) "\nIR: ${fmt(dcir, 2)} mΩ" else ""
+        return "BMS $tag ($ts)\n" +
+            "SOC: ${r.socPct}% (${fmt(r.remAh, 1)} Ah / ${fmt((r.remAh * r.packV) / 1000.0, 2)} kWh)\n" +
+            "Pack: ${fmt(r.packV, 2)}V | ${fmt(r.currentA, 1)}A | ${fmt(r.powerW, 0)}W$used24\n" +
+            "Cells: ${fmt(r.lowV, 3)}-${fmt(r.highV, 3)}V (Δ ${fmt(r.spreadMv, 0)}mV)\n" +
+            "Balancer: ${if (r.balanceActive) "${fmt(abs(r.balanceA), 2)}A C${r.highIndex + 1}->C${r.lowIndex + 1}" else "Idle"}\n" +
+            "Temps: T1 ${fmt(r.temp1C, 1)} / T2 ${fmt(r.temp2C, 1)} / MOS ${fmt(r.tempMosC, 1)}°C\n" +
+            "Health: ${weak.ifBlank { "All Healthy" }} | $eta$irLine"
+    }
+
+    fun toHex(f: ByteArray): String = f.joinToString(" ") { "%02x".format(it) }
+
+    fun todayKey(ts: Long = System.currentTimeMillis()): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ts))
+
+    fun fmt(v: Double, dec: Int): String = String.format(Locale.US, "%.${dec}f", v)
+}
