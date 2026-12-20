@@ -410,7 +410,11 @@ class EpeverManager(private val context: Context) {
                     }
                 }
 
-                if (detectedWire == null || detectedProfile == null || detectedSlave == null) {
+                val activeWire: String = detectedWire ?: ""
+                var activeProfile: String = detectedProfile ?: ""
+                var activeSlave: Int = detectedSlave ?: 0
+
+                if (activeWire.isEmpty() || activeProfile.isEmpty() || activeSlave <= 0) {
                     // Fallback: keep trying user's preferred/default instead of giving up permanently
                     _state.update {
                         it.copy(
@@ -421,10 +425,6 @@ class EpeverManager(private val context: Context) {
                     Thread.sleep(2_500L)
                     continue
                 }
-
-                val activeWire = detectedWire
-                var activeProfile = detectedProfile
-                var activeSlave = detectedSlave
 
                 _state.update {
                     it.copy(
@@ -776,7 +776,9 @@ class EpeverManager(private val context: Context) {
             }
 
             val allSvcs = g.services.orEmpty().joinToString(", ") { shortUuid(it.uuid) }
-            if (notifyC == null || writeC == null) {
+            val finalNotify: BluetoothGattCharacteristic? = notifyC
+            val finalWrite: BluetoothGattCharacteristic? = writeC
+            if (finalNotify == null || finalWrite == null) {
                 _state.update {
                     it.copy(
                         connState = "Failed",
@@ -787,12 +789,12 @@ class EpeverManager(private val context: Context) {
                 return
             }
 
-            bleNotifyChar = notifyC
-            bleWriteChar = writeC
-            g.setCharacteristicNotification(notifyC, true)
-            val cccd = notifyC.getDescriptor(CCCD_UUID)
+            bleNotifyChar = finalNotify
+            bleWriteChar = finalWrite
+            g.setCharacteristicNotification(finalNotify, true)
+            val cccd = finalNotify.getDescriptor(CCCD_UUID)
             if (cccd != null) {
-                val valBytes = if ((notifyC.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+                val valBytes = if ((finalNotify.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
                     BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                 } else {
                     BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
