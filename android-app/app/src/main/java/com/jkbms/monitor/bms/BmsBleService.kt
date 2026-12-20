@@ -135,8 +135,8 @@ class BmsBleService : Service() {
             } else {
                 startForeground(NOTIF_STATUS_ID, notif)
             }
-        } catch (_: SecurityException) {
-            // Permission not granted yet; service remains bound while app is open
+        } catch (_: Throwable) {
+            // Permission missing or background start restricted; service remains bound while app is open
         }
     }
 
@@ -255,6 +255,7 @@ class BmsBleService : Service() {
             )
         }
         updateStatusNotification("Connecting to $name…")
+        promoteToForeground()
 
         try {
             gatt?.close()
