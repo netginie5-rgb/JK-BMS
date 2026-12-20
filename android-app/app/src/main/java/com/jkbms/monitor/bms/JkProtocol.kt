@@ -222,22 +222,28 @@ object JkProtocol {
 
     fun computeIrDayMedian(ir: Map<String, IrDayRecord>, key: String): List<Double>? {
         val samples = ir[key]?.samples ?: return null
-        if (samples.size < 8) return null
-        val cols = samples.first().size
-        return List(cols) { j ->
-            val sorted = samples.mapNotNull { it.getOrNull(j) }.sorted()
+        if (samples.size < 3) return null
+        val cols = samples.maxOfOrNull { it.size } ?: return null
+        val out = List(cols) { j ->
+            val sorted = samples.mapNotNull { row ->
+                row.getOrNull(j)?.takeIf { it.isFinite() && it in 0.02..8.0 }
+            }.sorted()
             if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2]
         }
+        return if (out.count { it > 0.02 } >= max(1, (cols + 1) / 2)) out else null
     }
 
     fun getLatestCellIr(ir: Map<String, IrDayRecord>): List<Double>? {
         val stacked = ir.keys.sorted().takeLast(3).flatMap { ir[it]?.samples.orEmpty() }
-        if (stacked.size < 8) return null
-        val cols = stacked.first().size
-        return List(cols) { j ->
-            val sorted = stacked.mapNotNull { it.getOrNull(j) }.sorted()
+        if (stacked.size < 3) return null
+        val cols = stacked.maxOfOrNull { it.size } ?: return null
+        val out = List(cols) { j ->
+            val sorted = stacked.mapNotNull { row ->
+                row.getOrNull(j)?.takeIf { it.isFinite() && it in 0.02..8.0 }
+            }.sorted()
             if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2]
         }
+        return if (out.count { it > 0.02 } >= max(1, (cols + 1) / 2)) out else null
     }
 
     fun evaluateCells(
@@ -246,10 +252,11 @@ object JkProtocol {
         ir: Map<String, IrDayRecord>,
         hiCounts: Map<Int, Int>,
         loCounts: Map<Int, Int>,
+        remoteCellIr: List<Double>? = null,
     ): List<CellStatus> {
         val avg = r.avgCellV
-        val irArr = getLatestCellIr(ir)
-        val medIr = irArr?.sorted()?.let { it.getOrNull(it.size / 2) }?.takeIf { it > 0.0 } ?: 0.0
+        val irArr = remoteCellIr?.takeIf { it.any { v -> v > 0.02 } } ?: getLatestCellIr(ir)
+        val medIr = irArr?.filter { it > 0.02 }?.sorted()?.let { it.getOrNull(it.size / 2) } ?: 0.0
 
         val ranks = IntArray(r.cells.size)
         r.cells.indices.sortedByDescending { r.cells[it] }.forEachIndexed { pos, cellIdx ->

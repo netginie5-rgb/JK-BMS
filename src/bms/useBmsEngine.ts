@@ -438,39 +438,75 @@ export function useBmsEngine() {
         }
 
         if (prev2) {
+          const stepThresh = Math.max(5, Math.min(S.ir_step || 8, 8));
           const A = prev2;
           const B = prev;
-          const di = B.i - A.i;
-          if (
-            Math.abs(di) >= S.ir_step &&
-            B.t - A.t < 5000 &&
-            r.t - B.t < 5000 &&
-            Math.abs(r.i - B.i) <= 4
-          ) {
-            const inst = (Math.abs((B.pv - A.pv) / di) / Math.max(1, S.n)) * 1000;
-            if (inst > 0.02 && inst < 5) {
-              nextDcir = nextDcir ? nextDcir * 0.85 + inst * 0.15 : inst;
-              dcirRef.current = nextDcir;
-              setDcir(nextDcir);
-              setIrEvents((v) => v + 1);
-              d.irMax = Math.max(d.irMax || 0, inst);
+          const dtAB = B.t - A.t;
+          const dtBR = r.t - B.t;
+          const dtAR = r.t - A.t;
+          const diAB = B.i - A.i;
+          const diAR = r.i - A.i;
 
-              const tf = 1 + 0.02 * (25 - B.t1);
-              const existing = irRef.current[dk] || {
-                n: 0,
-                b: 0,
-                a: r.cells.map(() => 0),
-                s: [],
-              };
-              const a = existing.a.map((val, j) => val + ((B.cells[j] - A.cells[j]) * di) / tf);
-              const sample = B.cells.map((v, j) => +((((v - A.cells[j]) / di) * 1000) / tf).toFixed(3));
-              const s = [...(existing.s || []), sample].slice(-60);
-              nextIr = {
-                ...irRef.current,
-                [dk]: { n: existing.n + 1, b: existing.b + di * di, a, s },
-              };
-              irRef.current = nextIr;
-              irAdded = true;
+          // Case 1: 1-frame step (A -> B) with steady plateau at r
+          const steadyStep =
+            dtAB > 0 &&
+            dtAB < 8000 &&
+            dtBR >= 0 &&
+            dtBR < 8000 &&
+            Math.abs(diAB) >= stepThresh &&
+            Math.abs(r.i - B.i) <= Math.max(4, Math.abs(diAB) * 0.15);
+
+          // Case 2: 2-frame ramp step (A -> B -> r where B lies between A and r)
+          const rampStep =
+            !steadyStep &&
+            dtAB > 0 &&
+            dtBR > 0 &&
+            dtAR < 10000 &&
+            Math.abs(diAR) >= stepThresh &&
+            (B.i - A.i) * (r.i - B.i) >= 0;
+
+          if (steadyStep || rampStep) {
+            const end = steadyStep ? B : r;
+            const di = steadyStep ? diAB : diAR;
+            const inst = (Math.abs((end.pv - A.pv) / di) / Math.max(1, S.n)) * 1000;
+            if (Number.isFinite(inst) && inst >= 0.02 && inst <= 8.0) {
+              const tf = Math.max(0.7, Math.min(1.4, 1 + 0.02 * (25 - end.t1)));
+              let validCells = 0;
+              const sample = end.cells.map((v, j) => {
+                const aV = A.cells[j];
+                if (aV === undefined) return -1;
+                const rc = (((v - aV) / di) * 1000) / tf;
+                if (Number.isFinite(rc) && rc >= 0.02 && rc <= 8.0) {
+                  validCells++;
+                  return +rc.toFixed(3);
+                }
+                return -1;
+              });
+              const minRequired = Math.max(1, Math.ceil(end.cells.length * 0.75));
+              if (validCells >= minRequired) {
+                nextDcir = nextDcir ? nextDcir * 0.85 + inst * 0.15 : inst;
+                dcirRef.current = nextDcir;
+                setDcir(nextDcir);
+                setIrEvents((v) => v + 1);
+                d.irMax = Math.max(d.irMax || 0, inst);
+
+                const existing = irRef.current[dk] || {
+                  n: 0,
+                  b: 0,
+                  a: end.cells.map(() => 0),
+                  s: [],
+                };
+                const a = existing.a.map((val, j) =>
+                  sample[j] >= 0.02 ? val + ((end.cells[j] - A.cells[j]) * di) / tf : val,
+                );
+                const s = [...(existing.s || []), sample].slice(-60);
+                nextIr = {
+                  ...irRef.current,
+                  [dk]: { n: existing.n + 1, b: existing.b + di * di, a, s },
+                };
+                irRef.current = nextIr;
+                irAdded = true;
+              }
             }
           }
         }

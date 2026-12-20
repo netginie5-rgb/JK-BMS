@@ -48,7 +48,7 @@ data class BmsSettings(
     val canProto: String = "002 - PYLON-low-voltage-V1.5",
     val layout: String = "auto", // auto | 32 | 24
     val flipCurrent: Boolean = false,
-    val irStepA: Double = 20.0,
+    val irStepA: Double = 8.0,
     val driftWarnMv: Double = 9.0,
     val driftCritMv: Double = 25.0,
     val lowSocPct: Int = 15,
@@ -297,6 +297,8 @@ data class BmsUiState(
     val remoteLastSyncMs: Long = 0L,
     val remoteHostPlatform: String = "",
     val remoteWarningSummary: String = "",
+    val remoteIrSamples: Int = 0,
+    val remoteCellIr: List<Double> = emptyList(),
     val settings: BmsSettings = BmsSettings(),
     val notify: NotifySettings = NotifySettings(),
     val identity: BatteryIdentity = BatteryIdentity(),

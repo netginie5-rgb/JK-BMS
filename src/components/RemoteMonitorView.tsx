@@ -14,11 +14,13 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
+import { formatDriftTime, nominalPackVoltage } from '../bms/protocol';
 import {
   buildWatchUrl,
   deleteUserMonitor,
   isValidStreamId,
   optNum,
+  parseRemoteExtras,
   saveUserMonitor,
   subscribeBmsStream,
   subscribeEpeverStream,
@@ -492,47 +494,155 @@ export function RemoteMonitorView({
           </div>
 
           {/* Cell Matrix */}
-          <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
-            <div className="mb-2 flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">
-              <span>Cell Matrix ({remote.cells.length}S)</span>
-              <span className="font-mono font-normal text-[#8a94a6]">
-                {remote.balanceActive ? `BAL ${fmt(Math.abs(remote.balanceA), 2)} A` : 'BAL Idle'}
-              </span>
-            </div>
-            <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
-              {remote.cells.map((v, idx) => {
-                const devMv = (v - avgCell) * 1000;
-                const pct = Math.max(6, Math.min(100, ((v - minCell) / spanV) * 100));
-                const isHi = idx === remote.highIndex;
-                const isLo = idx === remote.lowIndex;
-                return (
-                  <div
-                    key={idx}
-                    className={`rounded-md border bg-[#191d26] p-1.5 font-mono ${
-                      isHi
-                        ? 'border-[#38bdf8]/70'
-                        : isLo
-                          ? 'border-[#fb923c]/70'
-                          : 'border-[#272d3b]'
-                    }`}
-                  >
-                    <div className="flex justify-between text-[9px] text-[#8a94a6]">
-                      <span className="font-bold text-[#cbd5e1]">C{idx + 1}</span>
-                      <span>{isHi ? 'HI' : isLo ? 'LO' : ''}</span>
-                    </div>
-                    <div className="text-xs font-bold text-[#f3f4f6]">{fmt(v, 3)}</div>
-                    <div className="my-0.5 h-1 w-full rounded bg-[#252b37]">
-                      <div
-                        className="h-full rounded bg-[#f59e0b]"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                    <div className="text-[9px] text-[#8a94a6]">{signed(devMv, 0)}mV</div>
+          {(() => {
+            const extras = parseRemoteExtras(remote.extrasJson);
+            const cellIrArr = extras?.cellIr || [];
+            const driftMap = extras?.dr || {};
+            const half = Math.max(1, Math.ceil(remote.cells.length / 2));
+            return (
+              <>
+                <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+                  <div className="mb-2 flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">
+                    <span>Cell Matrix ({remote.cells.length}S)</span>
+                    <span className="font-mono font-normal text-[#8a94a6]">
+                      {remote.balanceActive ? `BAL ${fmt(Math.abs(remote.balanceA), 2)} A` : 'BAL Idle'}
+                      {extras?.ir?.d ? ` · IR ${fmt(extras.ir.d, 2)} mΩ` : extras?.ir?.s !== undefined ? ` · IR ${extras.ir.s}/3` : ''}
+                    </span>
                   </div>
-                );
-              })}
-            </div>
-          </section>
+                  <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+                    {remote.cells.map((v, idx) => {
+                      const devV = v - avgCell;
+                      const pct = Math.max(6, Math.min(100, ((v - minCell) / spanV) * 100));
+                      const isHi = idx === remote.highIndex;
+                      const isLo = idx === remote.lowIndex;
+                      const cTemp = idx < half ? remote.temp1C : remote.temp2C;
+                      const cIr = cellIrArr[idx];
+                      const dSec = driftMap[String(idx)] || 0;
+                      return (
+                        <div
+                          key={idx}
+                          className={`rounded-md border bg-[#191d26] p-1.5 font-mono ${
+                            isHi
+                              ? 'border-[#38bdf8]/70'
+                              : isLo
+                                ? 'border-[#fb923c]/70'
+                                : 'border-[#272d3b]'
+                          }`}
+                        >
+                          <div className="flex justify-between text-[9px] text-[#8a94a6]">
+                            <span className="font-bold text-[#cbd5e1]">C{idx + 1}</span>
+                            <span>{isHi ? 'HI' : isLo ? 'LO' : ''}</span>
+                          </div>
+                          <div className="text-xs font-bold text-[#f3f4f6]">{fmt(v, 3)}</div>
+                          <div className="my-0.5 h-1 w-full rounded bg-[#252b37]">
+                            <div
+                              className="h-full rounded bg-[#f59e0b]"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <div className="text-[9px] text-[#cbd5e1]">{signed(devV, 3)}V</div>
+                          <div className="flex justify-between text-[8.5px] text-[#8a94a6]">
+                            <span>{fmt(cTemp, 1)}°</span>
+                            <span>{cIr && cIr > 0.02 ? `${fmt(cIr, 1)}mΩ` : ''}</span>
+                          </div>
+                          {dSec >= 1 && (
+                            <div className="text-[8.5px] text-[#fbbf24]">D {formatDriftTime(dSec)}</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* Combined Energy, Independent ∫I·dt, Consumption Projections & Device Identity */}
+                <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#272d3b] pb-2">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">
+                      Energy, Projections &amp; Device Identity
+                    </span>
+                    <span className="font-mono text-[10px] text-[#38bdf8]">
+                      {extras ? extras.act?.cal || 'Synced' : 'Update host app for full stats'}
+                    </span>
+                  </div>
+                  {(() => {
+                    const dk = extras?.dk;
+                    const act = extras?.act;
+                    const lf = extras?.lf;
+                    const dev = extras?.dev;
+                    const id = extras?.id;
+                    const u24 = extras?.u24;
+                    const hrs = lf ? lf.c / 3600 : 0;
+                    const kWhPerHr = lf && hrs > 0.05 ? lf.wo / 1000 / hrs : 0;
+                    const ahPerHr = lf && hrs > 0.05 ? lf.ao / hrs : 0;
+                    const kWh24 = u24 && u24.p > 0 ? u24.wo / 1000 : kWhPerHr * 24;
+                    const ah24 = u24 && u24.p > 0 ? u24.ao : ahPerHr * 24;
+                    const kDay = kWhPerHr * 24;
+                    const aDay = ahPerHr * 24;
+                    const kInDay = lf && hrs > 0.05 ? (lf.wi / 1000 / hrs) * 24 : 0;
+                    const aInDay = lf && hrs > 0.05 ? (lf.ai / hrs) * 24 : 0;
+                    const nomV = nominalPackVoltage(remote.cellCount, remote.ovp);
+                    const storedKwh = (remote.remAh * nomV) / 1000;
+                    const backupHrs = kDay > 0.05 ? storedKwh / (kDay / 24) : null;
+                    const eqCycles = lf ? lf.ao / Math.max(1, remote.capacityAh) : 0;
+                    const cycCount = Math.max(remote.cycles, Math.floor(eqCycles));
+                    const ratedCycles = id?.rc || 6000;
+                    const maker = [id?.br, id?.mo].filter(Boolean).join(' ') || '–';
+                    const fmtH = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 60)}m`);
+                    const fmtDH = (s: number) => `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+                    const row = (lbl: string, val: string, valCls = 'text-[#f3f4f6]') => (
+                      <div className="flex items-baseline justify-between gap-2 border-b border-[#272d3b]/60 py-1 text-[11px] last:border-b-0">
+                        <span className="text-[#8a94a6]">{lbl}</span>
+                        <span className={`font-mono text-right ${valCls}`}>{val}</span>
+                      </div>
+                    );
+                    return (
+                      <div className="grid gap-3 md:grid-cols-3">
+                        <div>
+                          <div className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-[#38bdf8]">
+                            Energy &amp; Independent ∫I·dt
+                          </div>
+                          {row('Today Ah (in/out)', dk ? `${fmt(dk.ai, 1)} / ${fmt(dk.ao, 1)}` : '–')}
+                          {row('Today kWh (in/out)', dk ? `${fmt(dk.wi / 1000, 2)} / ${fmt(dk.wo / 1000, 2)}` : '–')}
+                          {row('Session Ah', extras?.sess ? `${fmt(extras.sess[0], 2)} / ${fmt(extras.sess[1], 2)}` : '–')}
+                          {row('Peak W / Full Drawn', `${dk ? `${fmt(dk.pk, 0)}W` : '–'} · ${extras?.fcd !== undefined ? `${fmt(extras.fcd, 1)}Ah` : '–'}`)}
+                          {row('∫I·dt SOC / Rem', act?.soc !== undefined ? `${fmt(act.soc, 1)}% (${fmt(act.rem ?? 0, 1)}/${fmt(act.cap, 0)}Ah)` : '–', 'text-[#f59e0b]')}
+                          {row('Act In / Out (Ah)', act ? `${fmt(act.ai, 1)} / ${fmt(act.ao, 1)}` : '–', 'text-[#34d399]')}
+                          {row('Net Bal / Drift', `${act ? `${signed(act.na, 2)}Ah` : '–'} · ${act?.dr !== undefined ? `${signed(act.dr, 1)}%` : '–'}`)}
+                          {row('OCV Ref', act?.ocv !== undefined ? `${fmt(act.ocv, 0)}%` : '–')}
+                        </div>
+                        <div>
+                          <div className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-[#38bdf8]">
+                            Consumption Projections ({fmt(hrs, 1)}h)
+                          </div>
+                          {row('Per hour', lf ? `${fmt(kWhPerHr * 1000, 0)}Wh / ${fmt(ahPerHr, 1)}A` : '–')}
+                          {row('Per 24h', lf || (u24 && u24.p > 0) ? `${fmt(kWh24, 2)} kWh (${fmt(ah24, 1)}Ah)` : '–')}
+                          {row('Avg/day', lf ? `${fmt(kDay, 2)} kWh (${fmt(aDay, 1)}Ah)` : '–')}
+                          {row('Proj/wk', lf ? `${fmt(kDay * 7, 1)} kWh` : '–')}
+                          {row('Proj/mo (30d)', lf ? `${fmt(kDay * 30, 1)} kWh` : '–')}
+                          {row('Chg/day', lf ? `${fmt(kInDay, 2)} kWh (${fmt(aInDay, 1)}Ah)` : '–')}
+                          {row('Net/day / Cover', lf ? `${signed(kInDay - kDay, 2)} kWh · ${kDay > 0.05 ? `${fmt((kInDay / kDay) * 100, 0)}%` : '–'}` : '–')}
+                          {row('Avg load / Backup', `${lf && lf.d > 60 ? `${fmt(lf.wo / (lf.d / 3600), 0)}W` : '–'} · ${backupHrs ? `${fmt(backupHrs, 1)}h` : '–'}`)}
+                        </div>
+                        <div>
+                          <div className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-[#38bdf8]">
+                            Device, Identity &amp; Lifetime
+                          </div>
+                          {row('Cell ID / In svc', `${maker} · ${id?.dt || '–'}`)}
+                          {row('BMS uptime', fmtDH(remote.runtimeSec))}
+                          {row('Log time', lf ? fmtH(lf.c) : '–')}
+                          {row('D / C / I', lf ? `${fmtH(lf.d)} / ${fmtH(lf.ch)} / ${fmtH(lf.i)}` : '–')}
+                          {row('Cycles / Life %', `${cycCount}/${ratedCycles} (${fmt((cycCount / ratedCycles) * 100, 1)}%)`)}
+                          {row('Log kWh (out/in)', lf ? `${fmt(lf.wo / 1000, 2)} / ${fmt(lf.wi / 1000, 2)}` : '–')}
+                          {row('BMS / Vendor', `${dev?.nm || remote.deviceName} · ${dev?.vn || '–'}`)}
+                          {row('HW / SW / Serial', `${dev?.hw || '–'}/${dev?.sw || '–'} · ${dev?.sn || '–'}`)}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </section>
+              </>
+            );
+          })()}
         </div>
       )}
 

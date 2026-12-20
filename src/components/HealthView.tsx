@@ -132,19 +132,19 @@ export function HealthView({
           <span className="text-xs text-[#8b99ab]">
             {latestIr
               ? `Avg ${latestIr.mean.toFixed(3)} mΩ · ${latestIr.steps} load steps`
-              : `Auto-captures load steps ≥ ${settings.ir_step} A`}
+              : `Auto-captures load steps ≥ ${Math.max(5, Math.min(settings.ir_step || 8, 8))} A`}
           </span>
         </div>
 
         {latestIr ? (
           (() => {
-            const med = [...latestIr.vals].sort((a, b) => a - b)[latestIr.vals.length >> 1] || 0.1;
+            const med = [...latestIr.vals].filter((v) => v > 0.02).sort((a, b) => a - b)[Math.floor(latestIr.vals.filter((v) => v > 0.02).length / 2)] || 0.1;
             const maxVal = Math.max(1, ...latestIr.vals);
             return (
               <div className="grid grid-cols-4 gap-2 sm:grid-cols-8 lg:grid-cols-16">
                 {latestIr.vals.map((rawVal, idx) => {
                   const val = Math.max(0, rawVal);
-                  const ratio = val / med;
+                  const ratio = val > 0.02 ? val / med : 0;
                   const pct = Math.max(8, Math.min(100, (val / maxVal) * 100));
                   const barCls =
                     ratio > 1.5 ? 'bg-[#ef4444]' : ratio > 1.25 ? 'bg-[#f59e0b]' : 'bg-[#14b8a6]';
@@ -155,12 +155,12 @@ export function HealthView({
                       key={idx}
                       className="flex flex-col items-center gap-1.5 rounded-lg border border-[#222d3d] bg-[#0b1017] p-2 font-mono tabular-nums"
                     >
-                      <span className="text-[11px] font-semibold text-[#e6ecf2]">{val.toFixed(2)}</span>
+                      <span className="text-[11px] font-semibold text-[#e6ecf2]">{val > 0.02 ? val.toFixed(2) : '–'}</span>
                       <div className="flex h-24 w-full items-end overflow-hidden rounded bg-[#161e29] p-0.5">
                         <div className={`w-full rounded-sm ${barCls}`} style={{ height: `${pct}%` }} />
                       </div>
                       <span className="text-[11px] text-[#8b99ab]">C{idx + 1}</span>
-                      <span className={`text-[10px] font-semibold ${txtCls}`}>{ratio.toFixed(1)}x</span>
+                      <span className={`text-[10px] font-semibold ${txtCls}`}>{ratio > 0 ? `${ratio.toFixed(1)}x` : '–'}</span>
                     </div>
                   );
                 })}
@@ -169,7 +169,7 @@ export function HealthView({
           })()
         ) : (
           <p className="rounded-lg border border-[#222d3d] bg-[#0b1017] p-5 text-sm text-[#8b99ab]">
-            Switch a load of at least {settings.ir_step} A on or off while connected. Median per-cell IR bars appear after 8 clean load steps.
+            Switch a load of at least {Math.max(5, Math.min(settings.ir_step || 8, 8))} A on or off while connected. Median per-cell IR bars appear after 3 clean load steps.
           </p>
         )}
       </section>

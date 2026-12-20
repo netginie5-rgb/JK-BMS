@@ -145,21 +145,33 @@ export function lfpCellOcvToSoc(vCell: number): number {
 
 export function computeIrDayMedian(ir: Record<string, IrDayRecord>, key: string): number[] | null {
   const q = ir[key];
-  if (!q || !q.s || q.s.length < 8) return null;
-  return q.s[0].map((_, j) => {
-    const sorted = q.s.map((x) => x[j]).sort((a, b) => a - b);
-    return sorted[sorted.length >> 1];
+  if (!q || !q.s || q.s.length < 3) return null;
+  const cols = q.s.reduce((m, row) => Math.max(m, row.length), 0);
+  if (cols === 0) return null;
+  const out = Array.from({ length: cols }, (_, j) => {
+    const sorted = q.s
+      .map((x) => x[j])
+      .filter((v) => Number.isFinite(v) && v >= 0.02 && v <= 8.0)
+      .sort((a, b) => a - b);
+    return sorted.length ? sorted[sorted.length >> 1] : 0;
   });
+  return out.filter((v) => v > 0.02).length >= Math.max(1, Math.ceil(cols / 2)) ? out : null;
 }
 
 export function getLatestCellIR(ir: Record<string, IrDayRecord>): number[] | null {
   const ks = Object.keys(ir).sort().slice(-3);
   const stacked = ks.flatMap((k) => ir[k].s || []);
-  if (stacked.length < 8) return null;
-  return stacked[0].map((_, j) => {
-    const sorted = stacked.map((x) => x[j]).sort((a, b) => a - b);
-    return sorted[sorted.length >> 1];
+  if (stacked.length < 3) return null;
+  const cols = stacked.reduce((m, row) => Math.max(m, row.length), 0);
+  if (cols === 0) return null;
+  const out = Array.from({ length: cols }, (_, j) => {
+    const sorted = stacked
+      .map((x) => x[j])
+      .filter((v) => Number.isFinite(v) && v >= 0.02 && v <= 8.0)
+      .sort((a, b) => a - b);
+    return sorted.length ? sorted[sorted.length >> 1] : 0;
   });
+  return out.filter((v) => v > 0.02).length >= Math.max(1, Math.ceil(cols / 2)) ? out : null;
 }
 
 export function evaluateCells(
@@ -171,7 +183,8 @@ export function evaluateCells(
 ): CellEvaluation[] {
   const avg = r.sum / Math.max(1, r.cells.length);
   const irArr = getLatestCellIR(ir);
-  const medIR = irArr ? [...irArr].sort((a, b) => a - b)[irArr.length >> 1] || 0.1 : 0;
+  const validIr = irArr ? irArr.filter((v) => v > 0.02).sort((a, b) => a - b) : [];
+  const medIR = validIr.length ? validIr[validIr.length >> 1] : 0;
 
   const ranks: number[] = [];
   [...r.cells.keys()]

@@ -55,15 +55,9 @@ fun LiveTab(
     onAnchorActual: (Int) -> Unit,
     onResetActual: () -> Unit,
     onGoAlerts: () -> Unit,
-    onStartRemoteHost: () -> Unit,
-    onStartRemoteWatch: (String) -> Unit,
-    onStopRemote: () -> Unit,
-    onCopyRemoteCode: (String) -> Unit,
-    onShareRemoteLink: (String) -> Unit,
+    onGoRemote: () -> Unit,
     onResetDriftTimers: () -> Unit = {},
 ) {
-    var showCloudPanel by remember { mutableStateOf(state.remoteMode != "off") }
-    var watchInput by remember(state.remoteWatchId) { mutableStateOf(state.remoteWatchId) }
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -125,33 +119,20 @@ fun LiveTab(
             }
             item {
                 PanelCard {
-                    SectionHeader("Remote Watch (Another Phone)", state.remoteStatus)
+                    SectionHeader("Remote Monitoring", state.remoteStatus)
                     Text(
-                        "Enter the pairing code from the phone connected to your JK BMS via Bluetooth to monitor live over the internet.",
+                        "Monitor another phone's JK BMS & EPEVER inverter live over the internet, or share this phone's live readings from the Remote tab at the bottom.",
                         color = InkMuted,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                     )
                     Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = watchInput,
-                        onValueChange = { watchInput = it.trim() },
-                        label = { Text("Pairing code (jk-...)", fontSize = 11.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(
-                            onClick = { onStartRemoteWatch(watchInput) },
-                            colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
-                            modifier = Modifier.weight(1f).height(36.dp),
-                            contentPadding = PaddingValues(vertical = 2.dp),
-                        ) {
-                            Text("Watch Live", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                        if (state.remoteMode == "viewer") {
-                            SmallChipButton("Stop", danger = true, onClick = onStopRemote)
-                        }
+                    Button(
+                        onClick = onGoRemote,
+                        colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
+                        modifier = Modifier.fillMaxWidth().height(36.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                    ) {
+                        Text("Open Remote Tab", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -196,11 +177,17 @@ fun LiveTab(
             val arr = JkProtocol.computeIrDayMedian(state.irDays, k)
             if (arr.isNullOrEmpty()) 0.0 else arr.average()
         }
-        val irNow = if (irDayKeys.isNotEmpty()) meanIrOf(irDayKeys.last()) else state.dcirMohm
+        val irNow = when {
+            state.remoteMode == "viewer" && state.remoteCellIr.any { it > 0.02 } ->
+                state.remoteCellIr.filter { it > 0.02 }.average()
+            irDayKeys.isNotEmpty() -> meanIrOf(irDayKeys.last())
+            else -> state.dcirMohm
+        }
         val irChg = if (irDayKeys.size > 1 && meanIrOf(irDayKeys.first()) > 0) {
             ((meanIrOf(irDayKeys.last()) / meanIrOf(irDayKeys.first())) - 1.0) * 100.0
         } else null
-        val irSamples = state.irDays.keys.sorted().takeLast(3).sumOf { state.irDays[it]?.samples?.size ?: 0 }
+        val irSamples = if (state.remoteMode == "viewer") state.remoteIrSamples
+        else state.irDays.keys.sorted().takeLast(3).sumOf { state.irDays[it]?.samples?.size ?: 0 }
 
         val hrs = state.lifetime.connSec / 3600.0
         val kWhPerHr = if (hrs > 0.05) state.lifetime.whOut / 1000.0 / hrs else 0.0
@@ -327,9 +314,7 @@ fun LiveTab(
                         "viewer" -> "Remote ●"
                         else -> "Remote"
                     }
-                    SmallChipButton(cloudLabel, active = showCloudPanel || state.remoteMode != "off") {
-                        showCloudPanel = !showCloudPanel
-                    }
+                    SmallChipButton(cloudLabel, active = state.remoteMode != "off", onClick = onGoRemote)
                     if (state.warnings.isNotEmpty()) {
                         SmallChipButton("${state.warnings.size} Warn →", danger = state.severity == Severity.CRITICAL, active = state.severity == Severity.WARN, onClick = onGoAlerts)
                     }
@@ -352,60 +337,6 @@ fun LiveTab(
             }
         }
 
-        if (showCloudPanel) {
-            item {
-                PanelCard(borderColor = if (state.remoteMode != "off") InfoBlue.copy(alpha = 0.65f) else BorderCol) {
-                    SectionHeader(
-                        "Remote Monitoring (Cloud Sync)",
-                        "${state.remoteMode.uppercase()} · ${state.remoteStatus}",
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (state.remoteMode == "host") {
-                            SmallChipButton("Stop Hosting", danger = true, onClick = onStopRemote)
-                            SmallChipButton("Copy Code", active = true) { onCopyRemoteCode(state.remoteHostId) }
-                            SmallChipButton("Share Link", active = true) { onShareRemoteLink(state.remoteHostId) }
-                        } else {
-                            SmallChipButton("Host This BMS", active = true, onClick = onStartRemoteHost)
-                            if (state.remoteMode == "viewer") {
-                                SmallChipButton("Stop Watch", danger = true, onClick = onStopRemote)
-                            }
-                        }
-                    }
-                    if (state.remoteMode == "host" && state.remoteHostId.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Pairing Code: ${state.remoteHostId}",
-                            color = AccentAmber,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            "Other phone can paste this code in Remote Watch OR open the shared link in any browser.",
-                            color = InkMuted,
-                            style = tightStyle(11f, 1.08f, 0f),
-                        )
-                    } else {
-                        Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedTextField(
-                                value = watchInput,
-                                onValueChange = { watchInput = it.trim() },
-                                label = { Text("Watch pairing code", fontSize = 10.sp) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            SmallChipButton("Watch", active = true) { onStartRemoteWatch(watchInput) }
-                        }
-                    }
-                }
-            }
-        }
-
         // 2. 12 Micro-KPI Tiles in just 3 tight 4-column rows!
         item {
             val usedWh = if (state.usage24h.pts > 0) state.usage24h.whOut24 else dk.wo
@@ -419,7 +350,7 @@ fun LiveTab(
             val row2 = listOf(
                 Triple("HEALTHY", "${r.cells.size - weakCells - badCells}/${r.cells.size}", if (badCells > 0) BadRed else if (weakCells > 0) WarnAmber else GoodGreen),
                 Triple("SOH ($sohSource)", "$sohPctVal%", if (sohPctVal < 80) BadRed else if (sohPctVal < 90) WarnAmber else AccentAmber),
-                Triple("CELL IR", irNow?.let { "${JkProtocol.fmt(it, 2)}mΩ" } ?: "$irSamples/8", if (irChg != null && irChg > 20) WarnAmber else InkMain),
+                Triple("CELL IR", irNow?.let { "${JkProtocol.fmt(it, 2)}mΩ" } ?: "$irSamples/3", if (irChg != null && irChg > 20) WarnAmber else InkMain),
                 Triple("SOC GAP", "${signedVal(socGap, 0)}%", if (abs(socGap) >= 8) WarnAmber else GoodGreen),
             )
             val row3 = listOf(
@@ -591,11 +522,22 @@ fun LiveTab(
             }
         }
 
-        // 5. High-Density Charge/Discharge + Independent ∫I·dt Engine
+        // 5. Unified Energy & Independent ∫I·dt + Consumption Projections + Device Identity Panel
         item {
             val a = state.actual
+            val info = state.deviceInfo
+            val isRemote = state.remoteMode == "viewer"
             PanelCard {
-                SectionHeader("Energy & Independent ∫I·dt Engine", a.lastCalLabel)
+                SectionHeader(
+                    "Energy, Projections & Identity",
+                    if (isRemote) "Remote · ${JkProtocol.fmt(hrs, 1)}h" else a.lastCalLabel,
+                )
+                Text(
+                    "ENERGY & INDEPENDENT ∫I·dt ENGINE",
+                    color = InfoBlue,
+                    style = tightStyle(10f, 1.05f, 0.25f),
+                    fontWeight = FontWeight.Bold,
+                )
                 DensePairRow("Today Ah", "${JkProtocol.fmt(dk.ai, 1)}/${JkProtocol.fmt(dk.ao, 1)}", "Today kWh", "${JkProtocol.fmt(dk.wi / 1000.0, 2)}/${JkProtocol.fmt(dk.wo / 1000.0, 2)}")
                 DensePairRow("Sess Ah", "${JkProtocol.fmt(state.sessionAhIn, 2)}/${JkProtocol.fmt(state.sessionAhOut, 2)}", "Eff today", if (dk.wi > 50) "${JkProtocol.fmt((dk.wo / dk.wi) * 100.0, 0)}%" else "–")
                 DensePairRow("Peak W", "${JkProtocol.fmt(dk.pk, 0)}W", "Full Drawn", state.fullCycleDrawnAh?.let { "${JkProtocol.fmt(it, 1)}Ah" } ?: "–")
@@ -606,29 +548,45 @@ fun LiveTab(
                     "Drift/BMS", a.driftVsBmsPct?.let { "${signedVal(it, 1)}%" } ?: "–",
                     InkMain, if (a.driftVsBmsPct != null && abs(a.driftVsBmsPct) >= 8) WarnAmber else GoodGreen,
                 )
-                Spacer(Modifier.height(5.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SmallChipButton("Anchor 100%") { onAnchorActual(100) }
-                    SmallChipButton("Anchor 0%") { onAnchorActual(0) }
-                    SmallChipButton("Reset", danger = true) { onResetActual() }
-                    Spacer(Modifier.weight(1f))
-                    Text("OCV ${a.ocvSocPct?.let { "${JkProtocol.fmt(it, 0)}%" } ?: "–"}", color = InkMuted, style = tightStyle(11f, 1.08f, 0f), fontFamily = FontFamily.Monospace)
+                if (!isRemote) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SmallChipButton("Anchor 100%") { onAnchorActual(100) }
+                        SmallChipButton("Anchor 0%") { onAnchorActual(0) }
+                        SmallChipButton("Reset", danger = true) { onResetActual() }
+                        Spacer(Modifier.weight(1f))
+                        Text("OCV ${a.ocvSocPct?.let { "${JkProtocol.fmt(it, 0)}%" } ?: "–"}", color = InkMuted, style = tightStyle(11f, 1.08f, 0f), fontFamily = FontFamily.Monospace)
+                    }
+                } else {
+                    DensePairRow("Anchor", a.lastCalLabel.take(18), "OCV Ref", a.ocvSocPct?.let { "${JkProtocol.fmt(it, 0)}%" } ?: "–")
                 }
-            }
-        }
 
-        // 6. Compact Consumption Projections + Device Info
-        item {
-            val info = state.deviceInfo
-            PanelCard {
-                SectionHeader("Consumption projections", "${JkProtocol.fmt(hrs, 1)}h logged")
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(BorderCol))
+                Spacer(Modifier.height(5.dp))
+
+                Text(
+                    "CONSUMPTION PROJECTIONS · ${JkProtocol.fmt(hrs, 1)}H LOGGED",
+                    color = InfoBlue,
+                    style = tightStyle(10f, 1.05f, 0.25f),
+                    fontWeight = FontWeight.Bold,
+                )
                 DensePairRow("Per hour", "${JkProtocol.fmt(kWhPerHr * 1000.0, 0)}Wh/${JkProtocol.fmt(ahPerHr, 1)}A", "Per 24h", formatEnergyPair(kWh24, ah24))
                 DensePairRow("Avg/day", formatEnergyPair(kDay, aDay), "Proj/wk", formatEnergyPair(kDay * 7, aDay * 7))
                 DensePairRow("Proj/mo", formatEnergyPair(kDay * 30, aDay * 30), "Chg/day", formatEnergyPair(kInDay, aInDay))
                 DensePairRow("Net/day", "${signedVal(kInDay - kDay, 2)} kWh", "Cover", if (kDay > 0.05) "${JkProtocol.fmt((kInDay / kDay) * 100.0, 0)}%" else "–")
                 DensePairRow("Avg load", if (state.lifetime.disSec > 60) "${JkProtocol.fmt(state.lifetime.whOut / (state.lifetime.disSec / 3600.0), 0)}W" else "–", "Backup", backupHrs?.let { "${JkProtocol.fmt(it, 1)}h" } ?: "–")
+
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(BorderCol))
                 Spacer(Modifier.height(5.dp))
-                SectionHeader("Device, Identity & Lifetime", "$cycCount/$ratedCycles cyc")
+
+                Text(
+                    "DEVICE, IDENTITY & LIFETIME · $cycCount/$ratedCycles CYC",
+                    color = InfoBlue,
+                    style = tightStyle(10f, 1.05f, 0.25f),
+                    fontWeight = FontWeight.Bold,
+                )
                 DensePairRow("Cell ID", maker, "In svc", state.identity.installDate.ifBlank { "–" })
                 DensePairRow("Uptime", formatDaysHours(r.runtimeSec), "Log time", formatHours(state.lifetime.connSec))
                 DensePairRow("D/C/I", "${formatHours(state.lifetime.disSec)}/${formatHours(state.lifetime.chgSec)}/${formatHours(state.lifetime.idleSec)}", "Eq cyc", JkProtocol.fmt(eqCycles, 2))
@@ -701,7 +659,12 @@ fun HealthTab(state: BmsUiState) {
         val vals = JkProtocol.computeIrDayMedian(state.irDays, k) ?: return@mapNotNull null
         Triple(k, vals, state.irDays[k]?.samples?.size ?: 0)
     }
-    val latestIr = irDays.lastOrNull()
+    val latestIr = when {
+        state.remoteMode == "viewer" && state.remoteCellIr.any { it > 0.02 } ->
+            Triple("Remote", state.remoteCellIr, state.remoteIrSamples)
+        else -> irDays.lastOrNull()
+    }
+    val effStepA = min(state.settings.irStepA, 8.0).coerceAtLeast(5.0).toInt()
     val flagged = state.cells.count { it.severity != Severity.OK }
 
     LazyColumn(
@@ -759,30 +722,31 @@ fun HealthTab(state: BmsUiState) {
         item {
             PanelCard {
                 SectionHeader(
-                    if (latestIr != null) "Per-cell IR (${latestIr.first.takeLast(5)})" else "Cell internal resistance",
-                    if (latestIr != null) "${latestIr.third} steps" else "≥ ${state.settings.irStepA.toInt()}A",
+                    if (latestIr != null) "Per-cell IR (${latestIr.first.takeLast(6)})" else "Cell internal resistance",
+                    if (latestIr != null) "${latestIr.third} steps" else "≥ ${effStepA}A",
                 )
                 if (latestIr != null) {
                     val vals = latestIr.second
-                    val med = vals.sorted().getOrNull(vals.size / 2)?.takeIf { it > 0 } ?: 0.1
+                    val validSorted = vals.filter { it > 0.02 }.sorted()
+                    val med = validSorted.getOrNull(validSorted.size / 2)?.takeIf { it > 0 } ?: 0.1
                     val mx = max(0.5, vals.maxOrNull() ?: 1.0)
                     vals.forEachIndexed { idx, raw ->
                         val v = max(0.0, raw)
-                        val ratio = v / med
+                        val ratio = if (v > 0.02) v / med else 0.0
                         val col = if (ratio > 1.5) BadRed else if (ratio > 1.25) WarnAmber else AccentAmber
                         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("C${idx + 1}", color = InkMuted, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.05f, 0f), modifier = Modifier.width(34.dp))
                             Box(Modifier.weight(1f).height(7.dp).background(TrackBg, RoundedCornerShape(3.dp))) {
-                                Box(Modifier.fillMaxWidth((v / mx).coerceIn(0.06, 1.0).toFloat()).height(7.dp).background(col, RoundedCornerShape(3.dp)))
+                                Box(Modifier.fillMaxWidth((v / mx).coerceIn(0.04, 1.0).toFloat()).height(7.dp).background(col, RoundedCornerShape(3.dp)))
                             }
                             Spacer(Modifier.width(6.dp))
-                            Text("${JkProtocol.fmt(v, 2)}mΩ", color = InkMain, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.05f, 0f), modifier = Modifier.width(62.dp))
-                            Text("${JkProtocol.fmt(ratio, 1)}x", color = col, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.05f, 0f), modifier = Modifier.width(36.dp))
+                            Text(if (v > 0.02) "${JkProtocol.fmt(v, 2)}mΩ" else "–", color = InkMain, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.05f, 0f), modifier = Modifier.width(62.dp))
+                            Text(if (ratio > 0.0) "${JkProtocol.fmt(ratio, 1)}x" else "–", color = col, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.05f, 0f), modifier = Modifier.width(36.dp))
                         }
                     }
                 } else {
                     Text(
-                        "Switch a load ≥ ${state.settings.irStepA.toInt()} A on/off while connected. Median IR bars appear after 8 clean steps.",
+                        "Switch a load ≥ $effStepA A on/off while connected. Median per-cell IR bars appear after 3 clean steps (supports ramp transitions).",
                         color = InkMuted, fontSize = 11.sp,
                     )
                 }
@@ -840,3 +804,134 @@ fun HealthTab(state: BmsUiState) {
         }
     }
 }
+
+@Composable
+fun RemoteTab(
+    state: BmsUiState,
+    onStartRemoteHost: () -> Unit,
+    onStartRemoteWatch: (String) -> Unit,
+    onStopRemote: () -> Unit,
+    onCopyRemoteCode: (String) -> Unit,
+    onShareRemoteLink: (String) -> Unit,
+    onGoLive: () -> Unit,
+) {
+    var watchInput by remember(state.remoteWatchId) { mutableStateOf(state.remoteWatchId) }
+    val lastSyncLabel = if (state.remoteLastSyncMs > 0L) {
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(state.remoteLastSyncMs))
+    } else "Never"
+
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item {
+            PanelCard(borderColor = if (state.remoteMode != "off") InfoBlue.copy(alpha = 0.7f) else BorderCol) {
+                SectionHeader("Remote Monitoring (Cloud Sync)", "${state.remoteMode.uppercase()} · ${state.remoteStatus}")
+                DensePairRow(
+                    "Mode",
+                    when (state.remoteMode) {
+                        "host" -> "Host (Broadcasting)"
+                        "viewer" -> "Viewer (Watching)"
+                        else -> "Off"
+                    },
+                    "Last sync",
+                    lastSyncLabel,
+                    if (state.remoteMode == "host") GoodGreen else if (state.remoteMode == "viewer") InfoBlue else InkMuted,
+                    InkSoft,
+                )
+                if (state.remoteHostPlatform.isNotBlank() && state.remoteMode == "viewer") {
+                    DensePairRow("Host device", state.deviceName.ifBlank { "JK BMS" }, "Platform", state.remoteHostPlatform.uppercase())
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Share live JK BMS telemetry, Energy & ∫I·dt counters, Consumption Projections, Device Identity, Per-Cell IR, and EPEVER inverter readings between phones.",
+                    color = InkMuted,
+                    fontSize = 11.5.sp,
+                )
+                if (state.remoteMode == "viewer" && state.reading != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = onGoLive,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
+                        modifier = Modifier.fillMaxWidth().height(36.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                    ) {
+                        Text("Open Live Remote Telemetry", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        item {
+            PanelCard(borderColor = if (state.remoteMode == "host") GoodGreen.copy(alpha = 0.65f) else BorderCol) {
+                SectionHeader("Host Mode (Broadcast This Phone)", if (state.remoteMode == "host") "LIVE" else "Idle")
+                Text(
+                    "When connected to your JK BMS via Bluetooth, start Host Mode to publish live data and full Energy / Projections / Identity details to the cloud.",
+                    color = InkMuted,
+                    fontSize = 11.5.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (state.remoteMode == "host") {
+                        SmallChipButton("Stop Hosting", danger = true, onClick = onStopRemote)
+                        SmallChipButton("Copy Code", active = true) { onCopyRemoteCode(state.remoteHostId) }
+                        SmallChipButton("Share Link", active = true) { onShareRemoteLink(state.remoteHostId) }
+                    } else {
+                        Button(
+                            onClick = onStartRemoteHost,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
+                            modifier = Modifier.weight(1f).height(36.dp),
+                            contentPadding = PaddingValues(vertical = 2.dp),
+                        ) {
+                            Text("Host This BMS", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (state.remoteHostId.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Pairing Code: ${state.remoteHostId}",
+                        color = AccentAmber,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        item {
+            PanelCard(borderColor = if (state.remoteMode == "viewer") InfoBlue.copy(alpha = 0.65f) else BorderCol) {
+                SectionHeader("Watch Mode (Another Phone)", if (state.remoteMode == "viewer") state.remoteStatus else "Ready")
+                Text(
+                    "Paste the pairing code from the host phone connected to your JK BMS to watch live over WiFi or mobile data.",
+                    color = InkMuted,
+                    fontSize = 11.5.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = watchInput,
+                    onValueChange = { watchInput = it.trim() },
+                    label = { Text("Pairing code (jk-...)", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        onClick = { onStartRemoteWatch(watchInput) },
+                        colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
+                        modifier = Modifier.weight(1f).height(36.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                    ) {
+                        Text("Watch Live", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    if (state.remoteMode == "viewer") {
+                        SmallChipButton("Stop", danger = true, onClick = onStopRemote)
+                    }
+                }
+            }
+        }
+    }
+}
+

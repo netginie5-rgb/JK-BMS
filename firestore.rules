@@ -39,7 +39,7 @@ service cloud.firestore {
     }
 
     function isValidBmsStream(data) {
-      let keys = [
+      let requiredKeys = [
         'streamId', 'seq', 'deviceName', 'cellCount', 'capacityAh',
         'ovp', 'uvp', 'packV', 'cellSumV', 'currentA', 'powerW',
         'socPct', 'remAh', 'nomAh', 'temp1C', 'temp2C', 'tempMosC',
@@ -49,8 +49,18 @@ service cloud.firestore {
         'cells', 'severity', 'warningSummary', 'etaText', 'connState',
         'updatedAtMs', 'hostPlatform'
       ];
-      return data.keys().hasAll(keys)
-        && data.keys().hasOnly(keys)
+      let allowedKeys = [
+        'streamId', 'seq', 'deviceName', 'cellCount', 'capacityAh',
+        'ovp', 'uvp', 'packV', 'cellSumV', 'currentA', 'powerW',
+        'socPct', 'remAh', 'nomAh', 'temp1C', 'temp2C', 'tempMosC',
+        'balanceA', 'balanceActive', 'chargeOn', 'dischargeOn',
+        'cycles', 'runtimeSec', 'sohPct', 'totalCapAh', 'errorMask',
+        'spreadMv', 'highV', 'lowV', 'highIndex', 'lowIndex',
+        'cells', 'severity', 'warningSummary', 'etaText', 'connState',
+        'updatedAtMs', 'hostPlatform', 'extrasJson'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
         && isValidStreamId(data.streamId)
         && isNumInRange(data.seq, 0, 1000000000000)
         && isBoundedStr(data.deviceName, 48)
@@ -91,7 +101,8 @@ service cloud.firestore {
         && isBoundedStr(data.etaText, 48)
         && isBoundedStr(data.connState, 32)
         && isNumInRange(data.updatedAtMs, 0, 9999999999999)
-        && data.hostPlatform in ['android', 'web'];
+        && data.hostPlatform in ['android', 'web']
+        && (!('extrasJson' in data) || isBoundedStr(data.extrasJson, 4096));
     }
 
     function isValidSavedMonitor(data, userId, streamId) {
@@ -131,7 +142,7 @@ service cloud.firestore {
           'cycles', 'runtimeSec', 'sohPct', 'totalCapAh', 'errorMask',
           'spreadMv', 'highV', 'lowV', 'highIndex', 'lowIndex',
           'cells', 'severity', 'warningSummary', 'etaText', 'connState',
-          'updatedAtMs', 'hostPlatform'
+          'updatedAtMs', 'hostPlatform', 'extrasJson'
         ]);
       allow delete: if false;
     }

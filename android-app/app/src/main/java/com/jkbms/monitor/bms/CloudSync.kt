@@ -37,6 +37,20 @@ object CloudSync {
         val etaText: String,
         val hostPlatform: String,
         val updatedAtMs: Long,
+        val todayDay: DayRecord? = null,
+        val sessionAhIn: Double = 0.0,
+        val sessionAhOut: Double = 0.0,
+        val fullCycleDrawnAh: Double? = null,
+        val usage24h: Usage24h? = null,
+        val actual: ActualEngineState? = null,
+        val lifetime: LifetimeStats? = null,
+        val deviceInfo: BmsDeviceInfo? = null,
+        val identity: BatteryIdentity? = null,
+        val dcirMohm: Double? = null,
+        val irEvents: Int = 0,
+        val irSamples: Int = 0,
+        val cellIr: List<Double> = emptyList(),
+        val cellDriftSec: Map<Int, Double> = emptyMap(),
     )
 
     fun isValidStreamId(id: String): Boolean = STREAM_REGEX.matches(id.trim())
@@ -80,6 +94,7 @@ object CloudSync {
         severity: Severity,
         etaText: String,
         connState: String,
+        extrasJson: String = "",
         onDone: (Boolean, String) -> Unit,
     ) {
         if (!isValidStreamId(streamId)) {
@@ -143,6 +158,9 @@ object CloudSync {
                     put("connState", strField(connState.ifBlank { "Connected" }, 32))
                     put("updatedAtMs", intField(System.currentTimeMillis(), 0L, 9_999_999_999_999L))
                     put("hostPlatform", strField("android", 12))
+                    if (extrasJson.isNotBlank() && extrasJson.length <= 4096) {
+                        put("extrasJson", strField(extrasJson, 4096))
+                    }
                 }
                 val body = JSONObject().put("fields", fields).toString()
 
@@ -166,6 +184,136 @@ object CloudSync {
             } finally {
                 try { conn?.disconnect() } catch (_: Throwable) {}
             }
+        }
+    }
+
+    private fun roundD(v: Double, dec: Int = 2): Double {
+        if (!v.isFinite()) return 0.0
+        val factor = when (dec) {
+            0 -> 1.0
+            1 -> 10.0
+            2 -> 100.0
+            else -> 1000.0
+        }
+        return kotlin.math.round(v * factor) / factor
+    }
+
+    fun buildExtrasJson(s: BmsUiState): String {
+        return try {
+            val dk = s.days[JkProtocol.todayKey()] ?: DayRecord()
+            val irArr = JkProtocol.getLatestCellIr(s.irDays)
+            val irSamples = s.irDays.keys.sorted().takeLast(3).sumOf { s.irDays[it]?.samples?.size ?: 0 }
+            val o = JSONObject().apply {
+                put(
+                    "dk",
+                    JSONObject()
+                        .put("n", dk.n)
+                        .put("ai", roundD(dk.ai, 2))
+                        .put("ao", roundD(dk.ao, 2))
+                        .put("wi", roundD(dk.wi, 1))
+                        .put("wo", roundD(dk.wo, 1))
+                        .put("sp", roundD(dk.sp, 1))
+                        .put("hi", roundD(dk.hi, 3))
+                        .put("lo", roundD(dk.lo, 3))
+                        .put("pk", roundD(dk.pk, 0))
+                        .put("tm", roundD(dk.tm, 1))
+                        .put("j", dk.jump)
+                        .put("irM", roundD(dk.irMax, 2)),
+                )
+                put("sess", JSONArray().put(roundD(s.sessionAhIn, 2)).put(roundD(s.sessionAhOut, 2)))
+                s.fullCycleDrawnAh?.let { put("fcd", roundD(it, 1)) }
+                put(
+                    "u24",
+                    JSONObject()
+                        .put("wo", roundD(s.usage24h.whOut24, 1))
+                        .put("wi", roundD(s.usage24h.whIn24, 1))
+                        .put("ao", roundD(s.usage24h.ahOut24, 2))
+                        .put("ai", roundD(s.usage24h.ahIn24, 2))
+                        .put("p", s.usage24h.pts)
+                        .put("s", s.usage24h.source.take(12))
+                        .put("h", roundD(s.usage24h.spanHours, 1)),
+                )
+                val a = s.actual
+                put(
+                    "act",
+                    JSONObject()
+                        .put("in", a.init)
+                        .apply { a.socPct?.let { put("soc", roundD(it, 1)) } }
+                        .apply { a.remAh?.let { put("rem", roundD(it, 1)) } }
+                        .put("cap", roundD(a.capEstAh, 1))
+                        .put("ai", roundD(a.ahIn, 2))
+                        .put("ao", roundD(a.ahOut, 2))
+                        .put("wi", roundD(a.whIn, 1))
+                        .put("wo", roundD(a.whOut, 1))
+                        .put("na", roundD(a.netAh, 2))
+                        .put("nw", roundD(a.netWh, 1))
+                        .put("rs", roundD(a.restSec, 0))
+                        .apply { a.ocvSocPct?.let { put("ocv", roundD(it, 1)) } }
+                        .apply { a.driftVsBmsPct?.let { put("dr", roundD(it, 1)) } }
+                        .put("st", a.status.take(40))
+                        .put("cal", a.lastCalLabel.take(40)),
+                )
+                val lf = s.lifetime
+                put(
+                    "lf",
+                    JSONObject()
+                        .put("c", roundD(lf.connSec, 0))
+                        .put("ch", roundD(lf.chgSec, 0))
+                        .put("d", roundD(lf.disSec, 0))
+                        .put("i", roundD(lf.idleSec, 0))
+                        .put("ai", roundD(lf.ahIn, 2))
+                        .put("ao", roundD(lf.ahOut, 2))
+                        .put("wi", roundD(lf.whIn, 1))
+                        .put("wo", roundD(lf.whOut, 1))
+                        .put("f", lf.firstMs),
+                )
+                s.deviceInfo?.let { d ->
+                    put(
+                        "dev",
+                        JSONObject()
+                            .put("vn", d.vendor.take(20))
+                            .put("hw", d.hw.take(16))
+                            .put("sw", d.sw.take(16))
+                            .put("po", d.powerOnCount)
+                            .put("nm", d.name.take(24))
+                            .put("mf", d.manufactured.take(16))
+                            .put("sn", d.serial.take(20)),
+                    )
+                }
+                val id = s.identity
+                put(
+                    "id",
+                    JSONObject()
+                        .put("br", id.brand.take(24))
+                        .put("mo", id.model.take(24))
+                        .put("bt", id.batch.take(20))
+                        .put("dt", id.installDate.take(16))
+                        .put("rc", id.ratedCycles),
+                )
+                put(
+                    "ir",
+                    JSONObject()
+                        .apply { s.dcirMohm?.let { put("d", roundD(it, 3)) } }
+                        .put("e", s.irEvents)
+                        .put("s", irSamples),
+                )
+                if (irArr != null && irArr.isNotEmpty()) {
+                    val ca = JSONArray()
+                    irArr.take(32).forEach { ca.put(roundD(it, 3)) }
+                    put("cellIr", ca)
+                }
+                if (s.cellDriftSec.isNotEmpty()) {
+                    val drObj = JSONObject()
+                    s.cellDriftSec.entries.sortedBy { it.key }.take(32).forEach { (k, v) ->
+                        if (v >= 1.0) drObj.put(k.toString(), roundD(v, 0))
+                    }
+                    if (drObj.length() > 0) put("dr", drObj)
+                }
+            }
+            val raw = o.toString()
+            if (raw.length <= 4096) raw else ""
+        } catch (_: Throwable) {
+            ""
         }
     }
 
@@ -263,6 +411,131 @@ object CloudSync {
                     "WARN" -> Severity.WARN
                     else -> Severity.OK
                 }
+                val extrasRaw = readStr(fields, "extrasJson")
+                var todayDay: DayRecord? = null
+                var sessIn = 0.0
+                var sessOut = 0.0
+                var fcd: Double? = null
+                var u24: Usage24h? = null
+                var act: ActualEngineState? = null
+                var lf: LifetimeStats? = null
+                var dev: BmsDeviceInfo? = null
+                var id: BatteryIdentity? = null
+                var dcirVal: Double? = null
+                var irEvt = 0
+                var irSamp = 0
+                var cellIrList = emptyList<Double>()
+                var driftMap = emptyMap<Int, Double>()
+                if (extrasRaw.isNotBlank()) {
+                    try {
+                        val ex = JSONObject(extrasRaw)
+                        ex.optJSONObject("dk")?.let { o ->
+                            todayDay = DayRecord(
+                                n = o.optInt("n", 0),
+                                ai = o.optDouble("ai", 0.0),
+                                ao = o.optDouble("ao", 0.0),
+                                wi = o.optDouble("wi", 0.0),
+                                wo = o.optDouble("wo", 0.0),
+                                sp = o.optDouble("sp", 0.0),
+                                hi = o.optDouble("hi", 0.0),
+                                lo = o.optDouble("lo", 9.0),
+                                pk = o.optDouble("pk", 0.0),
+                                tm = o.optDouble("tm", 0.0),
+                                jump = o.optInt("j", 0),
+                                irMax = o.optDouble("irM", 0.0),
+                            )
+                        }
+                        ex.optJSONArray("sess")?.let { arr ->
+                            if (arr.length() >= 2) {
+                                sessIn = arr.optDouble(0, 0.0)
+                                sessOut = arr.optDouble(1, 0.0)
+                            }
+                        }
+                        if (ex.has("fcd") && !ex.isNull("fcd")) fcd = ex.optDouble("fcd")
+                        ex.optJSONObject("u24")?.let { o ->
+                            u24 = Usage24h(
+                                whOut24 = o.optDouble("wo", 0.0),
+                                whIn24 = o.optDouble("wi", 0.0),
+                                ahOut24 = o.optDouble("ao", 0.0),
+                                ahIn24 = o.optDouble("ai", 0.0),
+                                pts = o.optInt("p", 0),
+                                source = o.optString("s", "log"),
+                                spanHours = o.optDouble("h", 0.0),
+                            )
+                        }
+                        ex.optJSONObject("act")?.let { o ->
+                            act = ActualEngineState(
+                                init = o.optBoolean("in", false),
+                                socPct = if (o.has("soc") && !o.isNull("soc")) o.optDouble("soc") else null,
+                                remAh = if (o.has("rem") && !o.isNull("rem")) o.optDouble("rem") else null,
+                                capEstAh = o.optDouble("cap", 300.0).coerceAtLeast(1.0),
+                                ahIn = o.optDouble("ai", 0.0),
+                                ahOut = o.optDouble("ao", 0.0),
+                                whIn = o.optDouble("wi", 0.0),
+                                whOut = o.optDouble("wo", 0.0),
+                                netAh = o.optDouble("na", 0.0),
+                                netWh = o.optDouble("nw", 0.0),
+                                restSec = o.optDouble("rs", 0.0),
+                                ocvSocPct = if (o.has("ocv") && !o.isNull("ocv")) o.optDouble("ocv") else null,
+                                driftVsBmsPct = if (o.has("dr") && !o.isNull("dr")) o.optDouble("dr") else null,
+                                status = o.optString("st", "Remote synced"),
+                                lastCalLabel = o.optString("cal", "Remote"),
+                            )
+                        }
+                        ex.optJSONObject("lf")?.let { o ->
+                            lf = LifetimeStats(
+                                connSec = o.optDouble("c", 0.0),
+                                chgSec = o.optDouble("ch", 0.0),
+                                disSec = o.optDouble("d", 0.0),
+                                idleSec = o.optDouble("i", 0.0),
+                                ahIn = o.optDouble("ai", 0.0),
+                                ahOut = o.optDouble("ao", 0.0),
+                                whIn = o.optDouble("wi", 0.0),
+                                whOut = o.optDouble("wo", 0.0),
+                                firstMs = o.optLong("f", 0L),
+                            )
+                        }
+                        ex.optJSONObject("dev")?.let { o ->
+                            dev = BmsDeviceInfo(
+                                vendor = o.optString("vn", ""),
+                                hw = o.optString("hw", ""),
+                                sw = o.optString("sw", ""),
+                                powerOnCount = o.optLong("po", 0L),
+                                name = o.optString("nm", ""),
+                                manufactured = o.optString("mf", ""),
+                                serial = o.optString("sn", ""),
+                            )
+                        }
+                        ex.optJSONObject("id")?.let { o ->
+                            id = BatteryIdentity(
+                                brand = o.optString("br", ""),
+                                model = o.optString("mo", ""),
+                                batch = o.optString("bt", ""),
+                                installDate = o.optString("dt", ""),
+                                ratedCycles = o.optInt("rc", 6000).coerceAtLeast(500),
+                            )
+                        }
+                        ex.optJSONObject("ir")?.let { o ->
+                            if (o.has("d") && !o.isNull("d")) dcirVal = o.optDouble("d")
+                            irEvt = o.optInt("e", 0)
+                            irSamp = o.optInt("s", 0)
+                        }
+                        ex.optJSONArray("cellIr")?.let { arr ->
+                            cellIrList = List(arr.length()) { idx -> arr.optDouble(idx, 0.0) }
+                        }
+                        ex.optJSONObject("dr")?.let { o ->
+                            val m = mutableMapOf<Int, Double>()
+                            val keys = o.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val idx = k.toIntOrNull()
+                                if (idx != null) m[idx] = o.optDouble(k, 0.0)
+                            }
+                            driftMap = m
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
                 onDone(
                     RemoteSnapshot(
                         reading = reading,
@@ -276,6 +549,20 @@ object CloudSync {
                         etaText = readStr(fields, "etaText", "Standby"),
                         hostPlatform = readStr(fields, "hostPlatform", "android"),
                         updatedAtMs = updatedAtMs,
+                        todayDay = todayDay,
+                        sessionAhIn = sessIn,
+                        sessionAhOut = sessOut,
+                        fullCycleDrawnAh = fcd,
+                        usage24h = u24,
+                        actual = act,
+                        lifetime = lf,
+                        deviceInfo = dev,
+                        identity = id,
+                        dcirMohm = dcirVal,
+                        irEvents = irEvt,
+                        irSamples = irSamp,
+                        cellIr = cellIrList,
+                        cellDriftSec = driftMap,
                     ),
                     "Live",
                 )

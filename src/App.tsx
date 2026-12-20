@@ -21,7 +21,9 @@ import { LiveView } from './components/LiveView';
 import { OfflineBanner } from './components/OfflineBanner';
 import { RemoteMonitorView } from './components/RemoteMonitorView';
 import { SettingsView } from './components/SettingsView';
+import { todayKey } from './bms/storage';
 import {
+  buildRemoteExtrasJson,
   buildStreamPayload,
   generateStreamId,
   isValidStreamId,
@@ -116,6 +118,21 @@ export default function App() {
     } catch {
       // Ignore
     }
+    const extrasJson = buildRemoteExtrasJson({
+      todayDay: bms.days[todayKey()],
+      sessionAhIn: bms.sessionAhIn,
+      sessionAhOut: bms.sessionAhOut,
+      fullCycleDrawn: bms.fullCycleDrawn,
+      usage24h: bms.usage24h,
+      actual: bms.actual,
+      lifetime: bms.lifetime,
+      deviceInfo: bms.deviceInfo,
+      identity: bms.identity,
+      dcir: bms.dcir,
+      irEvents: bms.irEvents,
+      ir: bms.ir,
+      cellDriftSec: bms.cellDriftSec,
+    });
     const payload = buildStreamPayload(
       hostStreamId,
       nextSeq,
@@ -126,6 +143,7 @@ export default function App() {
       bms.protection.severity,
       bms.eta,
       bms.connState,
+      extrasJson,
     );
     publishBmsStream(payload)
       .then(() => {
@@ -145,6 +163,19 @@ export default function App() {
     bms.protection.severity,
     bms.eta,
     bms.connState,
+    bms.days,
+    bms.sessionAhIn,
+    bms.sessionAhOut,
+    bms.fullCycleDrawn,
+    bms.usage24h,
+    bms.actual,
+    bms.lifetime,
+    bms.deviceInfo,
+    bms.identity,
+    bms.dcir,
+    bms.irEvents,
+    bms.ir,
+    bms.cellDriftSec,
   ]);
 
   const openAod = () => {

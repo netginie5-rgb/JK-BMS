@@ -197,9 +197,17 @@ class BmsBleService : Service() {
                             ovp = snap.ovp,
                             uvp = snap.uvp,
                         )
-                        val cells = JkProtocol.evaluateCells(snap.reading, mergedSettings, _state.value.irDays, hiCounts, loCounts)
+                        val cells = JkProtocol.evaluateCells(
+                            snap.reading,
+                            mergedSettings,
+                            emptyMap(),
+                            hiCounts,
+                            loCounts,
+                            remoteCellIr = snap.cellIr.takeIf { it.isNotEmpty() },
+                        )
                         val warnPair = JkProtocol.evaluateWarnings(snap.reading, mergedSettings, cells)
                         lastRxMs = snap.updatedAtMs
+                        val todayKey = JkProtocol.todayKey()
                         _state.update { cur ->
                             if (cur.remoteMode != "viewer") cur
                             else cur.copy(
@@ -209,6 +217,7 @@ class BmsBleService : Service() {
                                 isSavedSnapshot = isStale,
                                 settings = mergedSettings,
                                 cells = cells,
+                                cellDriftSec = if (snap.cellDriftSec.isNotEmpty()) snap.cellDriftSec else cur.cellDriftSec,
                                 warnings = warnPair.first,
                                 severity = if (snap.severity == Severity.CRITICAL) Severity.CRITICAL else warnPair.second,
                                 etaText = snap.etaText,
@@ -219,6 +228,19 @@ class BmsBleService : Service() {
                                 remoteLastSyncMs = System.currentTimeMillis(),
                                 remoteHostPlatform = snap.hostPlatform,
                                 remoteWarningSummary = snap.warningSummary,
+                                remoteIrSamples = snap.irSamples,
+                                remoteCellIr = snap.cellIr,
+                                days = snap.todayDay?.let { mapOf(todayKey to it) } ?: cur.days,
+                                sessionAhIn = snap.sessionAhIn,
+                                sessionAhOut = snap.sessionAhOut,
+                                fullCycleDrawnAh = snap.fullCycleDrawnAh,
+                                usage24h = snap.usage24h ?: cur.usage24h,
+                                actual = snap.actual ?: cur.actual,
+                                lifetime = snap.lifetime ?: cur.lifetime,
+                                deviceInfo = snap.deviceInfo ?: cur.deviceInfo,
+                                identity = snap.identity ?: cur.identity,
+                                dcirMohm = snap.dcirMohm ?: cur.dcirMohm,
+                                irEvents = if (snap.irEvents > 0) snap.irEvents else cur.irEvents,
                                 statusNote = "Watching ${snap.deviceName} remotely (${snap.hostPlatform}).",
                             )
                         }
@@ -613,6 +635,7 @@ class BmsBleService : Service() {
         remoteHostSeq++
         val seq = remoteHostSeq
         storage.saveRemoteConfig(BmsStorage.RemoteConfig("host", hostId, seq, _state.value.remoteWatchId))
+        val extrasJson = CloudSync.buildExtrasJson(_state.value)
         CloudSync.publishSnapshotAsync(
             streamId = hostId,
             seq = seq,
@@ -623,6 +646,7 @@ class BmsBleService : Service() {
             severity = sev,
             etaText = eta,
             connState = connState,
+            extrasJson = extrasJson,
         ) { ok, msg ->
             _state.update { cur ->
                 if (cur.remoteMode != "host") cur
@@ -1044,26 +1068,54 @@ class BmsBleService : Service() {
             if (abs(r.socPct - prev.socPct) >= 5) jump++
 
             if (prev2 != null) {
-                val di = prev.currentA - prev2.currentA
-                if (abs(di) >= cfg.irStepA &&
-                    prev.timestampMs - prev2.timestampMs < 5000L &&
-                    r.timestampMs - prev.timestampMs < 5000L &&
-                    abs(r.currentA - prev.currentA) <= 4.0
-                ) {
-                    val inst = (abs((prev.packV - prev2.packV) / di) / max(1, cfg.cellCount)) * 1000.0
-                    if (inst > 0.02 && inst < 5.0) {
-                        nextDcir = if (nextDcir != null) nextDcir * 0.85 + inst * 0.15 else inst
-                        nextIrEvents++
-                        irMax = max(irMax, inst)
-                        val tf = 1.0 + 0.02 * (25.0 - prev.temp1C)
-                        val sample = prev.cells.mapIndexed { j, v ->
-                            ((v - prev2.cells.getOrElse(j) { v }) / di) * 1000.0 / tf
+                val stepThresh = min(cfg.irStepA, 8.0).coerceAtLeast(5.0)
+                val dtAB = prev.timestampMs - prev2.timestampMs
+                val dtBR = r.timestampMs - prev.timestampMs
+                val dtAR = r.timestampMs - prev2.timestampMs
+                val diAB = prev.currentA - prev2.currentA
+                val diAR = r.currentA - prev2.currentA
+
+                // Case 1: clean 1-frame step (prev2 -> prev) with steady plateau at r
+                val steadyStep = dtAB in 1L..7999L &&
+                    dtBR in 0L..7999L &&
+                    abs(diAB) >= stepThresh &&
+                    abs(r.currentA - prev.currentA) <= max(4.0, abs(diAB) * 0.15)
+
+                // Case 2: 2-frame ramp step (prev2 -> prev -> r where prev is mid-transition)
+                val rampStep = !steadyStep &&
+                    dtAB > 0L && dtBR > 0L && dtAR < 10_000L &&
+                    abs(diAR) >= stepThresh &&
+                    (prev.currentA - prev2.currentA) * (r.currentA - prev.currentA) >= 0.0
+
+                if (steadyStep || rampStep) {
+                    val endR = if (steadyStep) prev else r
+                    val di = if (steadyStep) diAB else diAR
+                    val inst = (abs((endR.packV - prev2.packV) / di) / max(1, cfg.cellCount)) * 1000.0
+                    if (inst.isFinite() && inst in 0.02..8.0) {
+                        val tf = (1.0 + 0.02 * (25.0 - endR.temp1C)).coerceIn(0.7, 1.4)
+                        var validCells = 0
+                        val sample = endR.cells.mapIndexed { j, v ->
+                            val aV = prev2.cells.getOrNull(j)
+                            if (aV == null) -1.0
+                            else {
+                                val rc = ((v - aV) / di) * 1000.0 / tf
+                                if (rc.isFinite() && rc in 0.02..8.0) {
+                                    validCells++
+                                    rc
+                                } else -1.0
+                            }
                         }
-                        val existing = irMap[dk] ?: IrDayRecord()
-                        val updatedSamples = (existing.samples + listOf(sample)).takeLast(60)
-                        val mutIr = irMap.toMutableMap()
-                        mutIr[dk] = IrDayRecord(existing.n + 1, updatedSamples)
-                        irMap = mutIr
+                        val minReq = max(1, (endR.cells.size * 3 + 3) / 4) // >= 75% valid cells
+                        if (validCells >= minReq) {
+                            nextDcir = if (nextDcir != null) nextDcir * 0.85 + inst * 0.15 else inst
+                            nextIrEvents++
+                            irMax = max(irMax, inst)
+                            val existing = irMap[dk] ?: IrDayRecord()
+                            val updatedSamples = (existing.samples + listOf(sample)).takeLast(60)
+                            val mutIr = irMap.toMutableMap()
+                            mutIr[dk] = IrDayRecord(existing.n + 1, updatedSamples)
+                            irMap = mutIr
+                        }
                     }
                 }
             }

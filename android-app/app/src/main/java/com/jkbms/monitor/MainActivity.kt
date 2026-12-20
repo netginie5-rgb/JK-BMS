@@ -77,6 +77,7 @@ import com.jkbms.monitor.ui.EpeverTab
 import com.jkbms.monitor.ui.InfoBlue
 import com.jkbms.monitor.ui.InkSoft
 import com.jkbms.monitor.ui.PanelBg
+import com.jkbms.monitor.ui.RemoteTab
 import com.jkbms.monitor.ui.SettingsTab
 import com.jkbms.monitor.ui.SubPanelBg
 import com.jkbms.monitor.ui.WarnAmber
@@ -334,9 +335,16 @@ private fun BmsRootScreen(
         bottomBar = {
             if (activeSource == 0) {
                 NavigationBar(containerColor = PanelBg) {
-                val tabs = listOf("Live" to "L", "Health" to "H", "Alerts" to "A", "History" to "D", "Settings" to "S")
+                val tabs = listOf("Live" to "L", "Health" to "H", "Alerts" to "A", "History" to "D", "Remote" to "R", "Settings" to "S")
                 tabs.forEachIndexed { idx, (label, badge) ->
                     val dot = if (idx == 2 && state.warnings.isNotEmpty()) "${state.warnings.size}" else badge
+                    val iconColor = when {
+                        idx == 2 && state.warnings.isNotEmpty() -> BadRed
+                        idx == 4 && state.remoteMode == "viewer" -> InfoBlue
+                        idx == 4 && state.remoteMode == "host" -> GoodGreen
+                        tab == idx -> AccentTeal
+                        else -> InkMuted
+                    }
                     NavigationBarItem(
                         selected = tab == idx,
                         onClick = { tab = idx },
@@ -344,11 +352,19 @@ private fun BmsRootScreen(
                             Text(
                                 dot,
                                 fontWeight = FontWeight.Bold,
-                                color = if (idx == 2 && state.warnings.isNotEmpty()) BadRed
-                                else if (tab == idx) AccentTeal else InkMuted,
+                                color = iconColor,
                             )
                         },
-                        label = { Text(label, fontSize = 11.5.sp, lineHeight = 12.sp, letterSpacing = 0.sp) },
+                        label = {
+                            Text(
+                                label,
+                                fontSize = 10.sp,
+                                lineHeight = 11.sp,
+                                letterSpacing = 0.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = AccentTeal,
                             selectedTextColor = AccentTeal,
@@ -497,11 +513,7 @@ private fun BmsRootScreen(
                         onAnchorActual = onAnchorActual,
                         onResetActual = onResetActual,
                         onGoAlerts = { tab = 2 },
-                        onStartRemoteHost = onStartRemoteHost,
-                        onStartRemoteWatch = onStartRemoteWatch,
-                        onStopRemote = onStopRemote,
-                        onCopyRemoteCode = onCopyRemoteCode,
-                        onShareRemoteLink = onShareRemoteLink,
+                        onGoRemote = { tab = 4 },
                         onResetDriftTimers = onResetDriftTimers,
                     )
                     1 -> HealthTab(state = state)
@@ -517,7 +529,16 @@ private fun BmsRootScreen(
                         onExportCsv = onExportCsv,
                         onClearDays = onClearDays,
                     )
-                    4 -> SettingsTab()
+                    4 -> RemoteTab(
+                        state = state,
+                        onStartRemoteHost = onStartRemoteHost,
+                        onStartRemoteWatch = onStartRemoteWatch,
+                        onStopRemote = onStopRemote,
+                        onCopyRemoteCode = onCopyRemoteCode,
+                        onShareRemoteLink = onShareRemoteLink,
+                        onGoLive = { tab = 0 },
+                    )
+                    5 -> SettingsTab()
                 }
             }
         }

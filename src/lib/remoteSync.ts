@@ -11,7 +11,20 @@ import {
   limit,
   type Unsubscribe,
 } from 'firebase/firestore';
-import type { BmsReading, BmsSettings, ProtectionWarning, Severity } from '../bms/types';
+import type {
+  ActualEngineState,
+  BatteryIdentity,
+  BmsDeviceInfo,
+  BmsReading,
+  BmsSettings,
+  DayRecord,
+  IrDayRecord,
+  LifetimeStats,
+  ProtectionWarning,
+  Severity,
+  Usage24h,
+} from '../bms/types';
+import { getLatestCellIR } from '../bms/protocol';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 
 export interface RemoteBmsStream {
@@ -53,6 +66,219 @@ export interface RemoteBmsStream {
   connState: string;
   updatedAtMs: number;
   hostPlatform: 'android' | 'web';
+  extrasJson?: string;
+}
+
+export interface RemoteExtras {
+  dk?: {
+    n: number;
+    ai: number;
+    ao: number;
+    wi: number;
+    wo: number;
+    sp: number;
+    hi: number;
+    lo: number;
+    pk: number;
+    tm: number;
+    j: number;
+    irM: number;
+  };
+  sess?: [number, number];
+  fcd?: number;
+  u24?: {
+    wo: number;
+    wi: number;
+    ao: number;
+    ai: number;
+    p: number;
+    s: string;
+    h: number;
+  };
+  act?: {
+    in: boolean;
+    soc?: number;
+    rem?: number;
+    cap: number;
+    ai: number;
+    ao: number;
+    wi: number;
+    wo: number;
+    na: number;
+    nw: number;
+    rs: number;
+    ocv?: number;
+    dr?: number;
+    st: string;
+    cal: string;
+  };
+  lf?: {
+    c: number;
+    ch: number;
+    d: number;
+    i: number;
+    ai: number;
+    ao: number;
+    wi: number;
+    wo: number;
+    f: number;
+  };
+  dev?: {
+    vn: string;
+    hw: string;
+    sw: string;
+    po: number;
+    nm: string;
+    mf: string;
+    sn: string;
+  };
+  id?: {
+    br: string;
+    mo: string;
+    bt: string;
+    dt: string;
+    rc: number;
+  };
+  ir?: {
+    d?: number;
+    e: number;
+    s: number;
+  };
+  cellIr?: number[];
+  dr?: Record<string, number>;
+}
+
+function roundN(v: number, dec = 2): number {
+  if (!Number.isFinite(v)) return 0;
+  const p = 10 ** dec;
+  return Math.round(v * p) / p;
+}
+
+export function buildRemoteExtrasJson(opts: {
+  todayDay?: DayRecord;
+  sessionAhIn: number;
+  sessionAhOut: number;
+  fullCycleDrawn: number | null;
+  usage24h: Usage24h;
+  actual: ActualEngineState;
+  lifetime: LifetimeStats;
+  deviceInfo: BmsDeviceInfo | null;
+  identity: BatteryIdentity;
+  dcir: number | null;
+  irEvents: number;
+  ir: Record<string, IrDayRecord>;
+  cellDriftSec: Record<number, number>;
+}): string {
+  try {
+    const dk = opts.todayDay;
+    const irArr = getLatestCellIR(opts.ir);
+    const irSamples = Object.keys(opts.ir)
+      .sort()
+      .slice(-3)
+      .reduce((acc, k) => acc + (opts.ir[k].s?.length || 0), 0);
+
+    const payload: RemoteExtras = {
+      dk: dk
+        ? {
+            n: dk.n,
+            ai: roundN(dk.ai, 2),
+            ao: roundN(dk.ao, 2),
+            wi: roundN(dk.wi, 1),
+            wo: roundN(dk.wo, 1),
+            sp: roundN(dk.sp, 1),
+            hi: roundN(dk.hi, 3),
+            lo: roundN(dk.lo, 3),
+            pk: roundN(dk.pk, 0),
+            tm: roundN(dk.tm, 1),
+            j: dk.jump,
+            irM: roundN(dk.irMax, 2),
+          }
+        : undefined,
+      sess: [roundN(opts.sessionAhIn, 2), roundN(opts.sessionAhOut, 2)],
+      fcd: opts.fullCycleDrawn !== null ? roundN(opts.fullCycleDrawn, 1) : undefined,
+      u24: {
+        wo: roundN(opts.usage24h.whOut24, 1),
+        wi: roundN(opts.usage24h.whIn24, 1),
+        ao: roundN(opts.usage24h.ahOut24, 2),
+        ai: roundN(opts.usage24h.ahIn24, 2),
+        p: opts.usage24h.pts,
+        s: (opts.usage24h.src || 'log').slice(0, 12),
+        h: roundN(opts.usage24h.spanH || 0, 1),
+      },
+      act: {
+        in: opts.actual.init,
+        soc: opts.actual.socPct !== null ? roundN(opts.actual.socPct, 1) : undefined,
+        rem: opts.actual.remAh !== null ? roundN(opts.actual.remAh, 1) : undefined,
+        cap: roundN(opts.actual.capEstAh || 300, 1),
+        ai: roundN(opts.actual.ahIn, 2),
+        ao: roundN(opts.actual.ahOut, 2),
+        wi: roundN(opts.actual.whIn, 1),
+        wo: roundN(opts.actual.whOut, 1),
+        na: roundN(opts.actual.netAh, 2),
+        nw: roundN(opts.actual.netWh, 1),
+        rs: roundN(opts.actual.restSecs, 0),
+        ocv: opts.actual.ocvSocPct !== null ? roundN(opts.actual.ocvSocPct, 1) : undefined,
+        dr: opts.actual.driftVsBmsPct !== null ? roundN(opts.actual.driftVsBmsPct, 1) : undefined,
+        st: (opts.actual.status || '').slice(0, 40),
+        cal: (opts.actual.lastCalLabel || '').slice(0, 40),
+      },
+      lf: {
+        c: roundN(opts.lifetime.conn, 0),
+        ch: roundN(opts.lifetime.chg, 0),
+        d: roundN(opts.lifetime.dis, 0),
+        i: roundN(opts.lifetime.idle, 0),
+        ai: roundN(opts.lifetime.ahIn, 2),
+        ao: roundN(opts.lifetime.ahOut, 2),
+        wi: roundN(opts.lifetime.whIn, 1),
+        wo: roundN(opts.lifetime.whOut, 1),
+        f: opts.lifetime.first || 0,
+      },
+      dev: opts.deviceInfo
+        ? {
+            vn: (opts.deviceInfo.vendor || '').slice(0, 20),
+            hw: (opts.deviceInfo.hw || '').slice(0, 16),
+            sw: (opts.deviceInfo.sw || '').slice(0, 16),
+            po: opts.deviceInfo.pwron || 0,
+            nm: (opts.deviceInfo.name || '').slice(0, 24),
+            mf: (opts.deviceInfo.made || '').slice(0, 16),
+            sn: (opts.deviceInfo.serial || '').slice(0, 20),
+          }
+        : undefined,
+      id: {
+        br: (opts.identity.brand || '').slice(0, 24),
+        mo: (opts.identity.model || '').slice(0, 24),
+        bt: (opts.identity.batch || '').slice(0, 20),
+        dt: (opts.identity.date || '').slice(0, 16),
+        rc: Math.max(500, opts.identity.cycles || 6000),
+      },
+      ir: {
+        d: opts.dcir !== null ? roundN(opts.dcir, 3) : undefined,
+        e: opts.irEvents,
+        s: irSamples,
+      },
+      cellIr: irArr ? irArr.slice(0, 32).map((v) => roundN(v, 3)) : undefined,
+    };
+    const drEntries = Object.entries(opts.cellDriftSec)
+      .filter(([, v]) => v >= 1)
+      .slice(0, 32);
+    if (drEntries.length > 0) {
+      payload.dr = Object.fromEntries(drEntries.map(([k, v]) => [k, roundN(v, 0)]));
+    }
+    const raw = JSON.stringify(payload);
+    return raw.length <= 4096 ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
+export function parseRemoteExtras(raw?: string): RemoteExtras | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as RemoteExtras) : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface SavedMonitor {
@@ -104,13 +330,14 @@ export function buildStreamPayload(
   severity: Severity,
   etaText: string,
   connState: string,
+  extrasJson?: string,
 ): RemoteBmsStream {
   const cleanCells = reading.cells
     .slice(0, 32)
     .map((v) => clamp(Number(v.toFixed(3)), 0, 10));
   if (cleanCells.length === 0) cleanCells.push(0);
 
-  return {
+  const base: RemoteBmsStream = {
     streamId: streamId.trim().slice(0, 64),
     seq: clamp(Math.floor(seq), 1, 1000000000000),
     deviceName: (deviceName || 'JK BMS').slice(0, 48),
@@ -150,6 +377,10 @@ export function buildStreamPayload(
     updatedAtMs: Date.now(),
     hostPlatform: 'web',
   };
+  if (extrasJson && extrasJson.length <= 4096) {
+    base.extrasJson = extrasJson;
+  }
+  return base;
 }
 
 export async function publishBmsStream(payload: RemoteBmsStream): Promise<void> {
