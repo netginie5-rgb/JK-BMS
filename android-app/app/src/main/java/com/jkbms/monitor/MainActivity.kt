@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.jkbms.monitor.bms.BmsBleService
 import com.jkbms.monitor.bms.BmsUiState
 import com.jkbms.monitor.bms.CF_WORKER_CODE
+import com.jkbms.monitor.bms.CloudSync
 import com.jkbms.monitor.ui.AccentTeal
 import com.jkbms.monitor.ui.AlertsTab
 import com.jkbms.monitor.ui.AodOverlay
@@ -144,6 +145,33 @@ class MainActivity : ComponentActivity() {
                         },
                         onExportCsv = { shareText("jk-bms-log.csv", svc.exportCsvString()) },
                         onExportJson = { shareText("jk-bms-backup.json", svc.exportBackupJsonString()) },
+                        onStartRemoteHost = {
+                            svc.startRemoteHost()
+                            Toast.makeText(this, "Remote hosting enabled", Toast.LENGTH_SHORT).show()
+                        },
+                        onStartRemoteWatch = { code ->
+                            val ok = svc.startRemoteWatch(code)
+                            Toast.makeText(
+                                this,
+                                if (ok) "Watching remote BMS…" else "Enter a valid 16–64 char pairing code",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        onStopRemote = {
+                            svc.stopRemote()
+                            Toast.makeText(this, "Remote sync stopped", Toast.LENGTH_SHORT).show()
+                        },
+                        onCopyRemoteCode = { code ->
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("JK BMS Pairing Code", code))
+                            Toast.makeText(this, "Pairing code copied", Toast.LENGTH_SHORT).show()
+                        },
+                        onShareRemoteLink = { code ->
+                            shareText(
+                                "JK BMS Remote Monitor",
+                                "Monitor my JK BMS live:\n${CloudSync.buildWatchUrl(code)}\n\nPairing Code (for Android APK): $code",
+                            )
+                        },
                     )
                 } else {
                     Box(
@@ -197,6 +225,11 @@ private fun BmsRootScreen(
     onCopyCfWorker: () -> Unit,
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
+    onStartRemoteHost: () -> Unit,
+    onStartRemoteWatch: (String) -> Unit,
+    onStopRemote: () -> Unit,
+    onCopyRemoteCode: (String) -> Unit,
+    onShareRemoteLink: (String) -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var showAod by remember { mutableStateOf(false) }
@@ -274,12 +307,15 @@ private fun BmsRootScreen(
                     val stColor = when {
                         state.connState == "Connected" && state.lastRxAgeSec > 12L -> WarnAmber
                         state.connState == "Connected" -> GoodGreen
+                        state.connState == "Remote" -> com.jkbms.monitor.ui.InfoBlue
+                        state.connState == "Remote (Stale)" -> WarnAmber
                         state.connState in listOf("Retrying", "Connecting", "Discovering") -> WarnAmber
                         state.connState == "Failed" -> BadRed
                         else -> InkMuted
                     }
                     val ageTag = when {
                         state.connState == "Connected" && state.lastRxAgeSec >= 0L -> " · ${state.lastRxAgeSec}s"
+                        state.connState.startsWith("Remote") && state.lastRxAgeSec >= 0L -> " · ${state.lastRxAgeSec}s"
                         state.connState == "Retrying" && state.reconnectAttempt > 0 -> " · #${state.reconnectAttempt}"
                         else -> ""
                     }
@@ -320,6 +356,11 @@ private fun BmsRootScreen(
                     onAnchorActual = onAnchorActual,
                     onResetActual = onResetActual,
                     onGoAlerts = { tab = 2 },
+                    onStartRemoteHost = onStartRemoteHost,
+                    onStartRemoteWatch = onStartRemoteWatch,
+                    onStopRemote = onStopRemote,
+                    onCopyRemoteCode = onCopyRemoteCode,
+                    onShareRemoteLink = onShareRemoteLink,
                 )
                 1 -> HealthTab(state = state)
                 2 -> AlertsTab(

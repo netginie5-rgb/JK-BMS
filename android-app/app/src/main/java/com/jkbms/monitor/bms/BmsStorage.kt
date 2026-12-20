@@ -19,6 +19,29 @@ class BmsStorage(context: Context) {
         return addr to (prefs.getString("last_name", "JK BMS") ?: "JK BMS")
     }
 
+    data class RemoteConfig(
+        val mode: String = "off",
+        val hostId: String = "",
+        val hostSeq: Long = 0L,
+        val watchId: String = "",
+    )
+
+    fun saveRemoteConfig(cfg: RemoteConfig) {
+        prefs.edit()
+            .putString("remote_mode", cfg.mode)
+            .putString("remote_host_id", cfg.hostId)
+            .putLong("remote_host_seq", cfg.hostSeq)
+            .putString("remote_watch_id", cfg.watchId)
+            .apply()
+    }
+
+    fun loadRemoteConfig(): RemoteConfig = RemoteConfig(
+        mode = prefs.getString("remote_mode", "off") ?: "off",
+        hostId = prefs.getString("remote_host_id", "") ?: "",
+        hostSeq = prefs.getLong("remote_host_seq", 0L),
+        watchId = prefs.getString("remote_watch_id", "") ?: "",
+    )
+
     fun saveSettings(s: BmsSettings) {
         val o = JSONObject().apply {
             put("cellCount", s.cellCount); put("capacityAh", s.capacityAh)

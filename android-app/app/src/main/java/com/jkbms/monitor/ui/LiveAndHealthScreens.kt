@@ -55,7 +55,15 @@ fun LiveTab(
     onAnchorActual: (Int) -> Unit,
     onResetActual: () -> Unit,
     onGoAlerts: () -> Unit,
+    onStartRemoteHost: () -> Unit,
+    onStartRemoteWatch: (String) -> Unit,
+    onStopRemote: () -> Unit,
+    onCopyRemoteCode: (String) -> Unit,
+    onShareRemoteLink: (String) -> Unit,
 ) {
+    var showCloudPanel by remember { mutableStateOf(state.remoteMode != "off") }
+    var watchInput by remember(state.remoteWatchId) { mutableStateOf(state.remoteWatchId) }
+
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(6.dp),
         contentPadding = PaddingValues(bottom = 14.dp),
@@ -110,6 +118,38 @@ fun LiveTab(
                             contentPadding = PaddingValues(vertical = 4.dp),
                         ) {
                             Text("Reconnect ${state.deviceName.ifBlank { "JK BMS" }}", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            item {
+                PanelCard {
+                    SectionHeader("Remote Watch (Another Phone)", state.remoteStatus)
+                    Text(
+                        "Enter the pairing code from the phone connected to your JK BMS via Bluetooth to monitor live over the internet.",
+                        color = InkMuted,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = watchInput,
+                        onValueChange = { watchInput = it.trim() },
+                        label = { Text("Pairing code (jk-...)", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { onStartRemoteWatch(watchInput) },
+                            colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
+                            modifier = Modifier.weight(1f).height(36.dp),
+                            contentPadding = PaddingValues(vertical = 2.dp),
+                        ) {
+                            Text("Watch Live", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        if (state.remoteMode == "viewer") {
+                            SmallChipButton("Stop", danger = true, onClick = onStopRemote)
                         }
                     }
                 }
@@ -271,20 +311,27 @@ fun LiveTab(
                 Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SmallChipButton(if (keepAwake) "Awake ON" else "Awake", active = keepAwake, onClick = onToggleAwake)
-                    SmallChipButton("AOD View", onClick = onOpenAod)
+                    SmallChipButton("AOD", onClick = onOpenAod)
+                    val cloudLabel = when (state.remoteMode) {
+                        "host" -> "Host ●"
+                        "viewer" -> "Remote ●"
+                        else -> "Remote"
+                    }
+                    SmallChipButton(cloudLabel, active = showCloudPanel || state.remoteMode != "off") {
+                        showCloudPanel = !showCloudPanel
+                    }
                     if (state.warnings.isNotEmpty()) {
                         SmallChipButton("${state.warnings.size} Warn →", danger = state.severity == Severity.CRITICAL, active = state.severity == Severity.WARN, onClick = onGoAlerts)
-                    } else {
-                        Spacer(Modifier.weight(1f))
                     }
                     Spacer(Modifier.weight(1f))
                     Text(
-                        "OK:${state.framesOk}${if (state.framesBad > 0) " B:${state.framesBad}" else ""} M:${state.negotiatedMtu}",
-                        color = InkMuted,
+                        if (state.remoteMode == "viewer") state.remoteStatus
+                        else "OK:${state.framesOk}${if (state.framesBad > 0) " B:${state.framesBad}" else ""} M:${state.negotiatedMtu}",
+                        color = if (state.remoteMode == "viewer") InfoBlue else InkMuted,
                         fontSize = 9.sp,
                         fontFamily = FontFamily.Monospace,
                     )
@@ -296,6 +343,60 @@ fun LiveTab(
                     vPctPack,
                     vPctCol,
                 )
+            }
+        }
+
+        if (showCloudPanel) {
+            item {
+                PanelCard(borderColor = if (state.remoteMode != "off") InfoBlue.copy(alpha = 0.65f) else BorderCol) {
+                    SectionHeader(
+                        "Remote Monitoring (Cloud Sync)",
+                        "${state.remoteMode.uppercase()} · ${state.remoteStatus}",
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (state.remoteMode == "host") {
+                            SmallChipButton("Stop Hosting", danger = true, onClick = onStopRemote)
+                            SmallChipButton("Copy Code", active = true) { onCopyRemoteCode(state.remoteHostId) }
+                            SmallChipButton("Share Link", active = true) { onShareRemoteLink(state.remoteHostId) }
+                        } else {
+                            SmallChipButton("Host This BMS", active = true, onClick = onStartRemoteHost)
+                            if (state.remoteMode == "viewer") {
+                                SmallChipButton("Stop Watch", danger = true, onClick = onStopRemote)
+                            }
+                        }
+                    }
+                    if (state.remoteMode == "host" && state.remoteHostId.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Pairing Code: ${state.remoteHostId}",
+                            color = AccentAmber,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "Other phone can paste this code in Remote Watch OR open the shared link in any browser.",
+                            color = InkMuted,
+                            fontSize = 9.5.sp,
+                        )
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = watchInput,
+                                onValueChange = { watchInput = it.trim() },
+                                label = { Text("Watch pairing code", fontSize = 10.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SmallChipButton("Watch", active = true) { onStartRemoteWatch(watchInput) }
+                        }
+                    }
+                }
             }
         }
 

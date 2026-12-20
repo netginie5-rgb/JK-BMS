@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "BmsStream": {
+      "title": "BmsStream",
+      "description": "Live non-PII read-only JK BMS telemetry snapshot shared via an unguessable stream ID for remote monitoring.",
+      "type": "object",
+      "properties": {
+        "streamId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unguessable pairing stream identifier."
+        },
+        "seq": {
+          "type": "number",
+          "description": "Monotonically increasing frame publish sequence number."
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "Bluetooth display name of the BMS."
+        },
+        "cellCount": { "type": "number" },
+        "capacityAh": { "type": "number" },
+        "ovp": { "type": "number" },
+        "uvp": { "type": "number" },
+        "packV": { "type": "number" },
+        "cellSumV": { "type": "number" },
+        "currentA": { "type": "number" },
+        "powerW": { "type": "number" },
+        "socPct": { "type": "number" },
+        "remAh": { "type": "number" },
+        "nomAh": { "type": "number" },
+        "temp1C": { "type": "number" },
+        "temp2C": { "type": "number" },
+        "tempMosC": { "type": "number" },
+        "balanceA": { "type": "number" },
+        "balanceActive": { "type": "boolean" },
+        "chargeOn": { "type": "boolean" },
+        "dischargeOn": { "type": "boolean" },
+        "cycles": { "type": "number" },
+        "runtimeSec": { "type": "number" },
+        "sohPct": { "type": "number" },
+        "totalCapAh": { "type": "number" },
+        "errorMask": { "type": "number" },
+        "spreadMv": { "type": "number" },
+        "highV": { "type": "number" },
+        "lowV": { "type": "number" },
+        "highIndex": { "type": "number" },
+        "lowIndex": { "type": "number" },
+        "cells": {
+          "type": "array",
+          "description": "Up to 32 individual cell voltages in volts."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["OK", "WARN", "CRITICAL"]
+        },
+        "warningSummary": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "etaText": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "connState": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "updatedAtMs": { "type": "number" },
+        "hostPlatform": {
+          "type": "string",
+          "enum": ["android", "web"]
+        }
+      },
+      "required": [
+        "streamId",
+        "seq",
+        "deviceName",
+        "cellCount",
+        "capacityAh",
+        "ovp",
+        "uvp",
+        "packV",
+        "cellSumV",
+        "currentA",
+        "powerW",
+        "socPct",
+        "remAh",
+        "nomAh",
+        "temp1C",
+        "temp2C",
+        "tempMosC",
+        "balanceA",
+        "balanceActive",
+        "chargeOn",
+        "dischargeOn",
+        "cycles",
+        "runtimeSec",
+        "sohPct",
+        "totalCapAh",
+        "errorMask",
+        "spreadMv",
+        "highV",
+        "lowV",
+        "highIndex",
+        "lowIndex",
+        "cells",
+        "severity",
+        "warningSummary",
+        "etaText",
+        "connState",
+        "updatedAtMs",
+        "hostPlatform"
+      ]
+    },
+    "SavedMonitor": {
+      "title": "SavedMonitor",
+      "description": "User-owned bookmark linking a Google account to a JK BMS remote monitoring stream ID.",
+      "type": "object",
+      "properties": {
+        "streamId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["streamId", "label", "ownerId", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/bms_streams/{streamId}": {
+      "schema": { "$ref": "BmsStream" },
+      "description": "Non-PII live telemetry snapshots addressed by unguessable 16-64 char stream IDs. Listing is disabled."
+    },
+    "/users/{userId}/monitors/{streamId}": {
+      "schema": { "$ref": "SavedMonitor" },
+      "description": "Private bookmarked stream IDs scoped strictly to the authenticated owner."
+    }
+  }
+}

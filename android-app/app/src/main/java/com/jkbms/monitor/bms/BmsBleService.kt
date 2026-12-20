@@ -105,6 +105,11 @@ class BmsBleService : Service() {
     private var lastAlertMs = 0L
     private var lastAlertSig = ""
     private var lastSentMs = 0L
+    private var remoteHostSeq = 0L
+    private var lastRemotePushMs = 0L
+    private var lastRemotePullMs = 0L
+    @Volatile
+    private var remotePullInFlight = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -169,6 +174,57 @@ class BmsBleService : Service() {
                 }
             }
 
+            // Remote Viewer mode: poll Firestore cloud snapshot every 5s
+            if (s.remoteMode == "viewer" && CloudSync.isValidStreamId(s.remoteWatchId) &&
+                !remotePullInFlight && now - lastRemotePullMs >= 5_000L
+            ) {
+                lastRemotePullMs = now
+                remotePullInFlight = true
+                CloudSync.fetchSnapshotAsync(s.remoteWatchId) { snap, msg ->
+                    remotePullInFlight = false
+                    if (snap != null) {
+                        val age = max(0L, (System.currentTimeMillis() - snap.updatedAtMs) / 1000L)
+                        val isStale = age > 25L
+                        val mergedSettings = _state.value.settings.copy(
+                            cellCount = snap.cellCount,
+                            capacityAh = snap.capacityAh,
+                            ovp = snap.ovp,
+                            uvp = snap.uvp,
+                        )
+                        val cells = JkProtocol.evaluateCells(snap.reading, mergedSettings, _state.value.irDays, hiCounts, loCounts)
+                        val warnPair = JkProtocol.evaluateWarnings(snap.reading, mergedSettings, cells)
+                        lastRxMs = snap.updatedAtMs
+                        _state.update { cur ->
+                            if (cur.remoteMode != "viewer") cur
+                            else cur.copy(
+                                connState = if (isStale) "Remote (Stale)" else "Remote",
+                                deviceName = snap.deviceName,
+                                reading = snap.reading,
+                                isSavedSnapshot = isStale,
+                                settings = mergedSettings,
+                                cells = cells,
+                                warnings = warnPair.first,
+                                severity = if (snap.severity == Severity.CRITICAL) Severity.CRITICAL else warnPair.second,
+                                etaText = snap.etaText,
+                                powerHistory = (cur.powerHistory + snap.reading.powerW).takeLast(90),
+                                lastRxMs = snap.updatedAtMs,
+                                lastRxAgeSec = age,
+                                remoteStatus = if (isStale) "STALE (${age}s)" else "LIVE (${age}s)",
+                                remoteLastSyncMs = System.currentTimeMillis(),
+                                remoteHostPlatform = snap.hostPlatform,
+                                remoteWarningSummary = snap.warningSummary,
+                                statusNote = "Watching ${snap.deviceName} remotely (${snap.hostPlatform}).",
+                            )
+                        }
+                    } else {
+                        _state.update { cur ->
+                            if (cur.remoteMode != "viewer") cur
+                            else cur.copy(remoteStatus = msg)
+                        }
+                    }
+                }
+            }
+
             handler.postDelayed(this, 1_000L)
         }
     }
@@ -214,6 +270,13 @@ class BmsBleService : Service() {
 
         if (lastDev != null) reconnectAddr = lastDev.first
 
+        val remoteCfg = storage.loadRemoteConfig()
+        val hostId = if (CloudSync.isValidStreamId(remoteCfg.hostId)) remoteCfg.hostId else CloudSync.generateStreamId()
+        remoteHostSeq = remoteCfg.hostSeq
+        if (remoteCfg.hostId != hostId) {
+            storage.saveRemoteConfig(remoteCfg.copy(hostId = hostId))
+        }
+
         _state.value = BmsUiState(
             deviceAddress = lastDev?.first.orEmpty(),
             deviceName = lastDev?.second.orEmpty(),
@@ -236,16 +299,29 @@ class BmsBleService : Service() {
             actual = actual,
             usage24h = initialUsage,
             etaText = initialEta,
+            remoteMode = remoteCfg.mode,
+            remoteHostId = hostId,
+            remoteWatchId = remoteCfg.watchId,
+            remoteStatus = when (remoteCfg.mode) {
+                "host" -> "Hosting ready"
+                "viewer" -> "Connecting to stream…"
+                else -> "Off"
+            },
             settings = settings,
             notify = notify,
             identity = identity,
             nextReportLabel = if (notify.mode == "none") "Alerts off" else "Next: –",
-            statusNote = if (lastDev != null) {
+            statusNote = if (remoteCfg.mode == "viewer" && remoteCfg.watchId.isNotBlank()) {
+                "Remote watch active (${remoteCfg.watchId.take(10)}…)"
+            } else if (lastDev != null) {
                 "Previously paired with ${lastDev.second}. Tap Scan BMS or Reconnect."
             } else {
                 "Close the official JK app first, then tap Scan BMS (read-only)."
             },
         )
+        if (remoteCfg.mode == "viewer" && CloudSync.isValidStreamId(remoteCfg.watchId)) {
+            promoteToForeground()
+        }
         handler.postDelayed(tickRunnable, 1_000L)
     }
 
@@ -417,6 +493,94 @@ class BmsBleService : Service() {
     fun clearLog() {
         storage.saveLogSamples(emptyList())
         _state.update { it.copy(logSamples = emptyList()) }
+    }
+
+    fun startRemoteHost() {
+        val cur = _state.value
+        val hostId = if (CloudSync.isValidStreamId(cur.remoteHostId)) cur.remoteHostId else CloudSync.generateStreamId()
+        lastRemotePushMs = 0L
+        storage.saveRemoteConfig(BmsStorage.RemoteConfig("host", hostId, remoteHostSeq, cur.remoteWatchId))
+        _state.update {
+            it.copy(
+                remoteMode = "host",
+                remoteHostId = hostId,
+                remoteStatus = if (it.reading != null) "Publishing…" else "Waiting for BMS",
+            )
+        }
+        cur.reading?.let { r ->
+            pushRemoteNow(hostId, r, cur.settings, cur.warnings, cur.severity, cur.etaText, cur.deviceName, cur.connState)
+        }
+    }
+
+    fun startRemoteWatch(rawCode: String): Boolean {
+        val code = rawCode.trim()
+        if (!CloudSync.isValidStreamId(code)) {
+            _state.update { it.copy(remoteStatus = "Invalid code (16–64 chars)") }
+            return false
+        }
+        disconnectUser()
+        lastRemotePullMs = 0L
+        val hostId = _state.value.remoteHostId.ifBlank { CloudSync.generateStreamId() }
+        storage.saveRemoteConfig(BmsStorage.RemoteConfig("viewer", hostId, remoteHostSeq, code))
+        _state.update {
+            it.copy(
+                connState = "Remote",
+                remoteMode = "viewer",
+                remoteHostId = hostId,
+                remoteWatchId = code,
+                remoteStatus = "Connecting…",
+                statusNote = "Connecting to remote battery stream…",
+            )
+        }
+        promoteToForeground()
+        return true
+    }
+
+    fun stopRemote() {
+        val cur = _state.value
+        val hostId = cur.remoteHostId.ifBlank { CloudSync.generateStreamId() }
+        storage.saveRemoteConfig(BmsStorage.RemoteConfig("off", hostId, remoteHostSeq, cur.remoteWatchId))
+        _state.update {
+            it.copy(
+                remoteMode = "off",
+                remoteStatus = "Off",
+                connState = if (gatt != null) "Connected" else "Disconnected",
+            )
+        }
+    }
+
+    private fun pushRemoteNow(
+        hostId: String,
+        r: BmsReading,
+        cfg: BmsSettings,
+        warnings: List<ProtectionWarning>,
+        sev: Severity,
+        eta: String,
+        devName: String,
+        connState: String,
+    ) {
+        remoteHostSeq++
+        val seq = remoteHostSeq
+        storage.saveRemoteConfig(BmsStorage.RemoteConfig("host", hostId, seq, _state.value.remoteWatchId))
+        CloudSync.publishSnapshotAsync(
+            streamId = hostId,
+            seq = seq,
+            deviceName = devName.ifBlank { "JK BMS" },
+            r = r,
+            s = cfg,
+            warnings = warnings,
+            severity = sev,
+            etaText = eta,
+            connState = connState,
+        ) { ok, msg ->
+            _state.update { cur ->
+                if (cur.remoteMode != "host") cur
+                else cur.copy(
+                    remoteStatus = if (ok) "Live" else "Retry: $msg",
+                    remoteLastSyncMs = if (ok) System.currentTimeMillis() else cur.remoteLastSyncMs,
+                )
+            }
+        }
     }
 
     fun exportCsvString(): String =
@@ -1019,6 +1183,20 @@ class BmsBleService : Service() {
         if (r.timestampMs - lastSaveMs > 60_000L) {
             lastSaveMs = r.timestampMs
             persistAll()
+        }
+
+        // Cloud Remote Hosting: publish every 8s (or immediately on critical warning change)
+        val curRemote = _state.value
+        if (curRemote.remoteMode == "host" && CloudSync.isValidStreamId(curRemote.remoteHostId)) {
+            val critSig = warnings.joinToString("|") { it.title }
+            val urgent = sev == Severity.CRITICAL && critSig != lastAlertSig
+            if (urgent || r.timestampMs - lastRemotePushMs >= 8_000L) {
+                lastRemotePushMs = r.timestampMs
+                pushRemoteNow(
+                    curRemote.remoteHostId, r, cfg, warnings, sev, eta,
+                    curRemote.deviceName.ifBlank { "JK BMS" }, "Connected",
+                )
+            }
         }
 
         updateStatusNotification(

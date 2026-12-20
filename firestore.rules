@@ -1,0 +1,161 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Safety Net: Default-deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidStreamId(id) {
+      return id is string && id.size() >= 16 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNumInRange(v, minV, maxV) {
+      return v is number && v >= minV && v <= maxV;
+    }
+
+    function isBoundedStr(v, maxLen) {
+      return v is string && v.size() <= maxLen;
+    }
+
+    function isValidBmsStream(data) {
+      let keys = [
+        'streamId', 'seq', 'deviceName', 'cellCount', 'capacityAh',
+        'ovp', 'uvp', 'packV', 'cellSumV', 'currentA', 'powerW',
+        'socPct', 'remAh', 'nomAh', 'temp1C', 'temp2C', 'tempMosC',
+        'balanceA', 'balanceActive', 'chargeOn', 'dischargeOn',
+        'cycles', 'runtimeSec', 'sohPct', 'totalCapAh', 'errorMask',
+        'spreadMv', 'highV', 'lowV', 'highIndex', 'lowIndex',
+        'cells', 'severity', 'warningSummary', 'etaText', 'connState',
+        'updatedAtMs', 'hostPlatform'
+      ];
+      return data.keys().hasAll(keys)
+        && data.keys().hasOnly(keys)
+        && isValidStreamId(data.streamId)
+        && isNumInRange(data.seq, 0, 1000000000000)
+        && isBoundedStr(data.deviceName, 48)
+        && isNumInRange(data.cellCount, 1, 32)
+        && isNumInRange(data.capacityAh, 1, 10000)
+        && isNumInRange(data.ovp, 1.0, 5.5)
+        && isNumInRange(data.uvp, 0.5, 5.0)
+        && isNumInRange(data.packV, 0, 250)
+        && isNumInRange(data.cellSumV, 0, 250)
+        && isNumInRange(data.currentA, -1000, 1000)
+        && isNumInRange(data.powerW, -100000, 100000)
+        && isNumInRange(data.socPct, 0, 100)
+        && isNumInRange(data.remAh, 0, 10000)
+        && isNumInRange(data.nomAh, 0, 10000)
+        && isNumInRange(data.temp1C, -60, 200)
+        && isNumInRange(data.temp2C, -60, 200)
+        && isNumInRange(data.tempMosC, -60, 200)
+        && isNumInRange(data.balanceA, -50, 50)
+        && data.balanceActive is bool
+        && data.chargeOn is bool
+        && data.dischargeOn is bool
+        && isNumInRange(data.cycles, 0, 1000000)
+        && isNumInRange(data.runtimeSec, 0, 10000000000)
+        && isNumInRange(data.sohPct, 0, 255)
+        && isNumInRange(data.totalCapAh, 0, 100000000)
+        && isNumInRange(data.errorMask, 0, 65535)
+        && isNumInRange(data.spreadMv, 0, 10000)
+        && isNumInRange(data.highV, 0, 10)
+        && isNumInRange(data.lowV, 0, 10)
+        && isNumInRange(data.highIndex, 0, 31)
+        && isNumInRange(data.lowIndex, 0, 31)
+        && data.cells is list
+        && data.cells.size() >= 1
+        && data.cells.size() <= 32
+        && data.cells[0] is number
+        && data.severity in ['OK', 'WARN', 'CRITICAL']
+        && isBoundedStr(data.warningSummary, 300)
+        && isBoundedStr(data.etaText, 48)
+        && isBoundedStr(data.connState, 32)
+        && isNumInRange(data.updatedAtMs, 0, 9999999999999)
+        && data.hostPlatform in ['android', 'web'];
+    }
+
+    function isValidSavedMonitor(data, userId, streamId) {
+      let keys = ['streamId', 'label', 'ownerId', 'createdAt', 'updatedAt'];
+      return data.keys().hasAll(keys)
+        && data.keys().hasOnly(keys)
+        && isValidStreamId(data.streamId)
+        && data.streamId == streamId
+        && data.label is string
+        && data.label.size() >= 1
+        && data.label.size() <= 64
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Live non-PII JK BMS telemetry stream addressed by an unguessable 16-64 char ID.
+    // Listing is strictly forbidden so stream IDs cannot be enumerated or scraped.
+    match /bms_streams/{streamId} {
+      allow list: if false;
+      allow get: if isValidStreamId(streamId);
+      allow create: if isValidStreamId(streamId)
+        && isValidBmsStream(incoming())
+        && incoming().streamId == streamId
+        && incoming().seq >= 1;
+      allow update: if isValidStreamId(streamId)
+        && isValidBmsStream(incoming())
+        && incoming().streamId == existing().streamId
+        && incoming().seq >= existing().seq
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'seq', 'deviceName', 'cellCount', 'capacityAh',
+          'ovp', 'uvp', 'packV', 'cellSumV', 'currentA', 'powerW',
+          'socPct', 'remAh', 'nomAh', 'temp1C', 'temp2C', 'tempMosC',
+          'balanceA', 'balanceActive', 'chargeOn', 'dischargeOn',
+          'cycles', 'runtimeSec', 'sohPct', 'totalCapAh', 'errorMask',
+          'spreadMv', 'highV', 'lowV', 'highIndex', 'lowIndex',
+          'cells', 'severity', 'warningSummary', 'etaText', 'connState',
+          'updatedAtMs', 'hostPlatform'
+        ]);
+      allow delete: if false;
+    }
+
+    // Private per-user bookmarks linking a Google account to saved stream IDs.
+    match /users/{userId}/monitors/{streamId} {
+      allow get: if isOwner(userId) && isVerified() && isValidStreamId(streamId);
+      allow list: if isOwner(userId) && isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isVerified()
+        && isValidStreamId(streamId)
+        && isValidSavedMonitor(incoming(), userId, streamId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isVerified()
+        && isValidStreamId(streamId)
+        && isValidSavedMonitor(incoming(), userId, streamId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().streamId == existing().streamId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']);
+      allow delete: if isOwner(userId) && isVerified() && isValidStreamId(streamId);
+    }
+  }
+}

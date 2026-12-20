@@ -289,6 +289,13 @@ data class BmsUiState(
     val framesBad: Long = 0L,
     val negotiatedMtu: Int = 23,
     val reconnectAttempt: Int = 0,
+    val remoteMode: String = "off", // off | host | viewer
+    val remoteHostId: String = "",
+    val remoteWatchId: String = "",
+    val remoteStatus: String = "Off",
+    val remoteLastSyncMs: Long = 0L,
+    val remoteHostPlatform: String = "",
+    val remoteWarningSummary: String = "",
     val settings: BmsSettings = BmsSettings(),
     val notify: NotifySettings = NotifySettings(),
     val identity: BatteryIdentity = BatteryIdentity(),

@@ -1,0 +1,501 @@
+import { useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Link2,
+  LogIn,
+  LogOut,
+  Radio,
+  Share2,
+  Trash2,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { auth, googleProvider } from '../lib/firebase';
+import {
+  buildWatchUrl,
+  deleteUserMonitor,
+  isValidStreamId,
+  saveUserMonitor,
+  subscribeBmsStream,
+  subscribeUserMonitors,
+  type RemoteBmsStream,
+  type SavedMonitor,
+} from '../lib/remoteSync';
+
+interface RemoteMonitorViewProps {
+  initialWatchId: string;
+  hostEnabled: boolean;
+  hostStreamId: string;
+  hostStatus: string;
+  hostLastPushAt: number;
+  hasLocalReading: boolean;
+  onToggleHost: (enable: boolean) => void;
+  onChangeWatchId: (streamId: string) => void;
+  onToast: (text: string, tone?: 'ok' | 'wn' | 'bd') => void;
+}
+
+function fmt(v: number, dec = 2): string {
+  return Number.isFinite(v) ? v.toFixed(dec) : '–';
+}
+
+function signed(v: number, dec = 1): string {
+  return `${v >= 0 ? '+' : ''}${fmt(v, dec)}`;
+}
+
+function voltageSocPct(voltage: number, lowV: number, highV: number): number {
+  const span = Math.max(0.001, highV - lowV);
+  return Math.max(0, Math.min(100, ((voltage - lowV) / span) * 100));
+}
+
+export function RemoteMonitorView({
+  initialWatchId,
+  hostEnabled,
+  hostStreamId,
+  hostStatus,
+  hostLastPushAt,
+  hasLocalReading,
+  onToggleHost,
+  onChangeWatchId,
+  onToast,
+}: RemoteMonitorViewProps) {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [savedMonitors, setSavedMonitors] = useState<SavedMonitor[]>([]);
+
+  const [watchInput, setWatchInput] = useState(initialWatchId);
+  const [activeWatchId, setActiveWatchId] = useState(initialWatchId);
+  const [remote, setRemote] = useState<RemoteBmsStream | null>(null);
+  const [watchError, setWatchError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user) {
+      setSavedMonitors([]);
+      return;
+    }
+    return subscribeUserMonitors(
+      user.uid,
+      (list) => setSavedMonitors(list),
+      () => {},
+    );
+  }, [authReady, user]);
+
+  useEffect(() => {
+    if (!activeWatchId || !isValidStreamId(activeWatchId)) {
+      setRemote(null);
+      setWatchError(null);
+      return;
+    }
+    setWatchError(null);
+    return subscribeBmsStream(
+      activeWatchId,
+      (data) => setRemote(data),
+      (err) => setWatchError(err.message),
+    );
+  }, [activeWatchId]);
+
+  const handleCopy = async (text: string, kind: 'code' | 'link') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(kind);
+      window.setTimeout(() => setCopiedKey(null), 2000);
+      onToast(kind === 'link' ? 'Watch link copied' : 'Pairing code copied', 'ok');
+    } catch {
+      onToast('Clipboard unavailable — copy manually', 'wn');
+    }
+  };
+
+  const handleShare = async () => {
+    const url = buildWatchUrl(hostStreamId);
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'JK BMS Live Remote Monitor',
+          text: `Watch my JK BMS live (Code: ${hostStreamId})`,
+          url,
+        });
+        return;
+      } catch {
+        // User cancelled share sheet
+      }
+    }
+    await handleCopy(url, 'link');
+  };
+
+  const handleWatchSubmit = () => {
+    const cleaned = watchInput.trim();
+    if (!isValidStreamId(cleaned)) {
+      onToast('Enter a valid 16–64 character pairing code', 'wn');
+      return;
+    }
+    setActiveWatchId(cleaned);
+    onChangeWatchId(cleaned);
+  };
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      onToast('Signed in to save remote monitors', 'ok');
+    } catch {
+      onToast('Sign-in cancelled or blocked', 'wn');
+    }
+  };
+
+  const handleBookmark = async () => {
+    if (!user || !activeWatchId || !isValidStreamId(activeWatchId)) return;
+    try {
+      await saveUserMonitor(activeWatchId, remote?.deviceName || 'JK BMS');
+      onToast('Saved to your account', 'ok');
+    } catch {
+      onToast('Could not save monitor', 'bd');
+    }
+  };
+
+  const ageSec = remote ? Math.max(0, Math.floor((nowMs - remote.updatedAtMs) / 1000)) : -1;
+  const isStale = remote ? ageSec > 25 : true;
+  const packLowV = remote ? remote.uvp * remote.cellCount : 0;
+  const packHighV = remote ? remote.ovp * remote.cellCount : 0;
+  const vPctPack = remote ? voltageSocPct(remote.packV, packLowV, packHighV) : 0;
+  const vPctLow = remote ? voltageSocPct(remote.lowV, remote.uvp, remote.ovp) : 0;
+  const vPctHigh = remote ? voltageSocPct(remote.highV, remote.uvp, remote.ovp) : 0;
+  const vEstAh = remote ? (vPctLow / 100) * remote.capacityAh : 0;
+  const avgCell = remote && remote.cells.length ? remote.cellSumV / remote.cells.length : 0;
+  const minCell = remote ? Math.min(...remote.cells) - 0.005 : 0;
+  const maxCell = remote ? Math.max(...remote.cells) + 0.005 : 0;
+  const spanV = Math.max(0.001, maxCell - minCell);
+
+  return (
+    <div className="space-y-3">
+      {/* Compact Dual Control Header */}
+      <div className="grid gap-3 md:grid-cols-2">
+        {/* Host Panel */}
+        <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#f59e0b]">
+              <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+              Host (Broadcast to Cloud)
+            </span>
+            <button
+              type="button"
+              onClick={() => onToggleHost(!hostEnabled)}
+              className={`rounded-md px-3 py-1 text-xs font-bold cursor-pointer transition-colors ${
+                hostEnabled
+                  ? 'border border-[#22c55e]/60 bg-[#22c55e]/15 text-[#22c55e]'
+                  : 'bg-[#f59e0b] text-[#0a0b0e] hover:bg-[#fbbf24]'
+              }`}
+            >
+              {hostEnabled ? 'Stop Hosting' : 'Start Hosting'}
+            </button>
+          </div>
+          <p className="text-[11px] text-[#8a94a6]">
+            {hasLocalReading
+              ? hostEnabled
+                ? `${hostStatus}${hostLastPushAt ? ` · ${Math.max(0, Math.floor((nowMs - hostLastPushAt) / 1000))}s ago` : ''}`
+                : 'Ready to stream live Bluetooth readings to any phone.'
+              : 'Connect a JK BMS here (or in the Android APK Host mode) to broadcast live data.'}
+          </p>
+          {hostEnabled && (
+            <div className="mt-2.5 space-y-2 rounded-lg border border-[#272d3b] bg-[#191d26] p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] uppercase text-[#8a94a6]">Pairing Code</div>
+                  <div className="truncate font-mono text-xs font-bold text-[#f3f4f6]">
+                    {hostStreamId}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(hostStreamId, 'code')}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[#272d3b] bg-[#13161c] px-2 py-1 text-[11px] text-[#cbd5e1] cursor-pointer hover:border-[#f59e0b]"
+                >
+                  {copiedKey === 'code' ? <Check className="h-3 w-3 text-[#22c55e]" /> : <Copy className="h-3 w-3" />}
+                  Code
+                </button>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopy(buildWatchUrl(hostStreamId), 'link')}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[#272d3b] bg-[#13161c] px-2.5 py-1.5 text-[11px] font-semibold text-[#f3f4f6] cursor-pointer hover:border-[#f59e0b]"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-[#f59e0b]" />
+                  Copy Watch Link
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#f59e0b] px-3 py-1.5 text-[11px] font-bold text-[#0a0b0e] cursor-pointer hover:bg-[#fbbf24]"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Viewer Input Panel */}
+        <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#38bdf8]">
+              {remote && !isStale ? (
+                <Wifi className="h-3.5 w-3.5 text-[#22c55e]" />
+              ) : (
+                <WifiOff className="h-3.5 w-3.5 text-[#8a94a6]" />
+              )}
+              Watch Remote Battery
+            </span>
+            {authReady && (
+              <button
+                type="button"
+                onClick={user ? () => signOut(auth) : handleSignIn}
+                className="inline-flex items-center gap-1 rounded border border-[#272d3b] bg-[#191d26] px-2 py-1 text-[10px] font-semibold text-[#cbd5e1] cursor-pointer hover:border-[#f59e0b]"
+              >
+                {user ? <LogOut className="h-3 w-3" /> : <LogIn className="h-3 w-3" />}
+                {user ? 'Sign Out' : 'Sign In'}
+              </button>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={watchInput}
+              onChange={(e) => setWatchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleWatchSubmit();
+              }}
+              placeholder="Paste pairing code (jk-...)"
+              className="min-w-0 flex-1 rounded-md border border-[#272d3b] bg-[#0a0b0e] px-2.5 py-1.5 font-mono text-xs text-[#f3f4f6] placeholder:text-[#64748b] focus:border-[#f59e0b] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={handleWatchSubmit}
+              className="shrink-0 rounded-md bg-[#38bdf8] px-3 py-1.5 text-xs font-bold text-[#0a0b0e] cursor-pointer hover:bg-[#7dd3fc]"
+            >
+              Watch
+            </button>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[#8a94a6]">
+            <span>
+              {activeWatchId
+                ? remote
+                  ? isStale
+                    ? `STALE · last update ${ageSec}s ago (${remote.hostPlatform})`
+                    : `LIVE · ${ageSec}s ago · ${remote.hostPlatform}`
+                  : watchError
+                    ? 'Unable to read stream'
+                    : 'Waiting for Host phone to publish…'
+                : 'Paste the pairing code from the phone connected to your JK BMS.'}
+            </span>
+            {user && activeWatchId && isValidStreamId(activeWatchId) && (
+              <button
+                type="button"
+                onClick={handleBookmark}
+                className="font-semibold text-[#f59e0b] cursor-pointer hover:underline"
+              >
+                Save bookmark
+              </button>
+            )}
+          </div>
+          {user && savedMonitors.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {savedMonitors.map((m) => (
+                <div
+                  key={m.streamId}
+                  className="inline-flex items-center gap-1 rounded border border-[#272d3b] bg-[#191d26] px-2 py-0.5 text-[10.5px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWatchInput(m.streamId);
+                      setActiveWatchId(m.streamId);
+                      onChangeWatchId(m.streamId);
+                    }}
+                    className="font-semibold text-[#cbd5e1] cursor-pointer hover:text-[#f59e0b]"
+                  >
+                    {m.label}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Remove bookmark"
+                    onClick={() => deleteUserMonitor(m.streamId)}
+                    className="text-[#64748b] cursor-pointer hover:text-[#ef4444]"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Live Remote Telemetry Cockpit */}
+      {remote && (
+        <div className="space-y-2.5">
+          {remote.warningSummary && (
+            <div
+              className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                remote.severity === 'CRITICAL'
+                  ? 'border-[#ef4444]/60 bg-[#231012] text-[#fca5a5]'
+                  : 'border-[#fb923c]/60 bg-[#23180a] text-[#fdba74]'
+              }`}
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="font-medium">{remote.warningSummary}</span>
+            </div>
+          )}
+
+          {/* Hero */}
+          <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-3xl font-bold text-[#f59e0b]">
+                    {remote.socPct}%
+                  </span>
+                  <div className="leading-tight">
+                    <div className="font-mono text-sm font-bold text-[#f3f4f6]">
+                      {remote.deviceName}
+                    </div>
+                    <div className="text-[10.5px] font-mono text-[#8a94a6]">
+                      {fmt(remote.remAh, 0)}/{fmt(remote.nomAh, 0)} Ah · {remote.cellCount}S ·{' '}
+                      <span className={isStale ? 'text-[#fb923c]' : 'text-[#22c55e]'}>
+                        {isStale ? `STALE ${ageSec}s` : `LIVE ${ageSec}s`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="text-right font-mono">
+                <div className="text-2xl font-bold text-[#f3f4f6]">{fmt(remote.packV, 2)} V</div>
+                <div
+                  className={`text-sm font-bold ${
+                    remote.powerW > 5
+                      ? 'text-[#22c55e]'
+                      : remote.powerW < -5
+                        ? 'text-[#ef4444]'
+                        : 'text-[#cbd5e1]'
+                  }`}
+                >
+                  {signed(remote.currentA, 1)} A · {signed(remote.powerW, 0)} W
+                </div>
+                <div className="text-[10.5px] text-[#8a94a6]">
+                  {remote.etaText} · CHG {remote.chargeOn ? 'ON' : 'OFF'} / DSG{' '}
+                  {remote.dischargeOn ? 'ON' : 'OFF'}
+                </div>
+              </div>
+            </div>
+
+            {/* Volt % Bar */}
+            <div className="mt-3">
+              <div className="mb-1 flex items-center justify-between font-mono text-[10.5px]">
+                <span className="text-[#8a94a6]">
+                  Volt % ({fmt(packLowV, 1)}–{fmt(packHighV, 1)}V)
+                </span>
+                <span className="font-semibold text-[#38bdf8]">
+                  Pack {fmt(vPctPack, 0)}% · Lo {fmt(vPctLow, 0)}% · Hi {fmt(vPctHigh, 0)}% (~
+                  {fmt(vEstAh, 0)}Ah)
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#252b37]">
+                <div
+                  className={`h-full rounded-full ${
+                    vPctLow <= 15
+                      ? 'bg-[#ef4444]'
+                      : vPctLow <= 25
+                        ? 'bg-[#fb923c]'
+                        : 'bg-[#38bdf8]'
+                  }`}
+                  style={{ width: `${Math.max(2, Math.min(100, vPctPack))}%` }}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Compact KPIs */}
+          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+            {[
+              ['SPREAD', `${fmt(remote.spreadMv, 0)} mV`, remote.spreadMv >= 25 ? '#ef4444' : '#22c55e'],
+              ['AVG CELL', `${fmt(avgCell, 3)} V`, '#f3f4f6'],
+              ['HI / LO', `C${remote.highIndex + 1}/C${remote.lowIndex + 1}`, '#38bdf8'],
+              ['TEMPS', `${fmt(remote.temp1C, 0)}/${fmt(remote.temp2C, 0)}°`, '#cbd5e1'],
+              ['MOS', `${fmt(remote.tempMosC, 1)} °C`, '#f59e0b'],
+              ['CYCLES', `${remote.cycles} · ${remote.sohPct}%`, '#f3f4f6'],
+            ].map(([label, val, col]) => (
+              <div
+                key={label}
+                className="rounded-lg border border-[#272d3b] bg-[#13161c] px-2.5 py-2"
+              >
+                <div className="text-[9.5px] uppercase text-[#8a94a6]">{label}</div>
+                <div className="truncate font-mono text-xs font-bold" style={{ color: col }}>
+                  {val}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Cell Matrix */}
+          <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+            <div className="mb-2 flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">
+              <span>Cell Matrix ({remote.cells.length}S)</span>
+              <span className="font-mono font-normal text-[#8a94a6]">
+                {remote.balanceActive ? `BAL ${fmt(Math.abs(remote.balanceA), 2)} A` : 'BAL Idle'}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+              {remote.cells.map((v, idx) => {
+                const devMv = (v - avgCell) * 1000;
+                const pct = Math.max(6, Math.min(100, ((v - minCell) / spanV) * 100));
+                const isHi = idx === remote.highIndex;
+                const isLo = idx === remote.lowIndex;
+                return (
+                  <div
+                    key={idx}
+                    className={`rounded-md border bg-[#191d26] p-1.5 font-mono ${
+                      isHi
+                        ? 'border-[#38bdf8]/70'
+                        : isLo
+                          ? 'border-[#fb923c]/70'
+                          : 'border-[#272d3b]'
+                    }`}
+                  >
+                    <div className="flex justify-between text-[9px] text-[#8a94a6]">
+                      <span className="font-bold text-[#cbd5e1]">C{idx + 1}</span>
+                      <span>{isHi ? 'HI' : isLo ? 'LO' : ''}</span>
+                    </div>
+                    <div className="text-xs font-bold text-[#f3f4f6]">{fmt(v, 3)}</div>
+                    <div className="my-0.5 h-1 w-full rounded bg-[#252b37]">
+                      <div
+                        className="h-full rounded bg-[#f59e0b]"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="text-[9px] text-[#8a94a6]">{signed(devMv, 0)}mV</div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

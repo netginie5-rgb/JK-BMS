@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
   Bluetooth,
   Clock,
   HeartPulse,
+  Radio,
   Settings,
 } from 'lucide-react';
 import type { TabId } from './bms/types';
@@ -16,21 +17,132 @@ import { HealthView } from './components/HealthView';
 import { HistoryView } from './components/HistoryView';
 import { LiveView } from './components/LiveView';
 import { OfflineBanner } from './components/OfflineBanner';
+import { RemoteMonitorView } from './components/RemoteMonitorView';
 import { SettingsView } from './components/SettingsView';
+import {
+  buildStreamPayload,
+  generateStreamId,
+  isValidStreamId,
+  publishBmsStream,
+  REMOTE_STORAGE_KEYS,
+} from './lib/remoteSync';
 
 const TABS: Array<{ id: TabId; label: string; icon: typeof Activity }> = [
   { id: 'live', label: 'Live', icon: Activity },
   { id: 'health', label: 'Health', icon: HeartPulse },
   { id: 'alerts', label: 'Alerts', icon: Bell },
   { id: 'history', label: 'History', icon: Clock },
+  { id: 'remote', label: 'Remote', icon: Radio },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 export default function App() {
   const bms = useBmsEngine();
-  const [activeTab, setActiveTab] = useState<TabId>('live');
+  const initialWatchFromUrl = (() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('watch')?.trim() || '';
+      if (isValidStreamId(p)) {
+        localStorage.setItem(REMOTE_STORAGE_KEYS.watchStreamId, p);
+        return p;
+      }
+      const saved = localStorage.getItem(REMOTE_STORAGE_KEYS.watchStreamId) || '';
+      return isValidStreamId(saved) ? saved : '';
+    } catch {
+      return '';
+    }
+  })();
+
+  const [activeTab, setActiveTab] = useState<TabId>(initialWatchFromUrl ? 'remote' : 'live');
   const [aodOpen, setAodOpen] = useState(false);
   const [confirmKind, setConfirmKind] = useState<'days' | 'log' | 'actual' | null>(null);
+
+  const [hostStreamId, setHostStreamId] = useState<string>(() => {
+    try {
+      const existing = localStorage.getItem(REMOTE_STORAGE_KEYS.hostStreamId) || '';
+      if (isValidStreamId(existing)) return existing;
+      const fresh = generateStreamId();
+      localStorage.setItem(REMOTE_STORAGE_KEYS.hostStreamId, fresh);
+      return fresh;
+    } catch {
+      return generateStreamId();
+    }
+  });
+  const [hostEnabled, setHostEnabled] = useState(false);
+  const [hostStatus, setHostStatus] = useState('Idle');
+  const [hostLastPushAt, setHostLastPushAt] = useState(0);
+  const hostSeqRef = useRef<number>((() => {
+    try {
+      return Number(localStorage.getItem(REMOTE_STORAGE_KEYS.hostSeq) || '0') || 0;
+    } catch {
+      return 0;
+    }
+  })());
+  const lastPushRef = useRef<number>(0);
+
+  const toggleHost = (enable: boolean) => {
+    setHostEnabled(enable);
+    if (enable) {
+      let id = hostStreamId;
+      if (!isValidStreamId(id)) {
+        id = generateStreamId();
+        setHostStreamId(id);
+        try {
+          localStorage.setItem(REMOTE_STORAGE_KEYS.hostStreamId, id);
+        } catch {
+          // Ignore
+        }
+      }
+      lastPushRef.current = 0;
+      setHostStatus('Publishing to cloud…');
+      bms.showToast('Remote hosting enabled', 'ok');
+    } else {
+      setHostStatus('Stopped');
+      bms.showToast('Remote hosting stopped', 'wn');
+    }
+  };
+
+  useEffect(() => {
+    if (!hostEnabled || !bms.lastReading) return;
+    const now = Date.now();
+    if (now - lastPushRef.current < 8000) return;
+    lastPushRef.current = now;
+    const nextSeq = hostSeqRef.current + 1;
+    hostSeqRef.current = nextSeq;
+    try {
+      localStorage.setItem(REMOTE_STORAGE_KEYS.hostSeq, String(nextSeq));
+    } catch {
+      // Ignore
+    }
+    const payload = buildStreamPayload(
+      hostStreamId,
+      nextSeq,
+      bms.deviceName || 'JK BMS',
+      bms.lastReading,
+      bms.settings,
+      bms.protection.warnings,
+      bms.protection.severity,
+      bms.eta,
+      bms.connState,
+    );
+    publishBmsStream(payload)
+      .then(() => {
+        setHostLastPushAt(Date.now());
+        setHostStatus('Live');
+      })
+      .catch(() => {
+        setHostStatus('Sync retry queued');
+      });
+  }, [
+    hostEnabled,
+    hostStreamId,
+    bms.lastReading,
+    bms.deviceName,
+    bms.settings,
+    bms.protection.warnings,
+    bms.protection.severity,
+    bms.eta,
+    bms.connState,
+  ]);
 
   const openAod = () => {
     setAodOpen(true);
@@ -199,6 +311,26 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'remote' && (
+          <RemoteMonitorView
+            initialWatchId={initialWatchFromUrl}
+            hostEnabled={hostEnabled}
+            hostStreamId={hostStreamId}
+            hostStatus={hostStatus}
+            hostLastPushAt={hostLastPushAt}
+            hasLocalReading={Boolean(bms.lastReading)}
+            onToggleHost={toggleHost}
+            onChangeWatchId={(id) => {
+              try {
+                localStorage.setItem(REMOTE_STORAGE_KEYS.watchStreamId, id);
+              } catch {
+                // Ignore
+              }
+            }}
+            onToast={bms.showToast}
+          />
+        )}
+
         {activeTab === 'settings' && (
           <SettingsView
             settings={bms.settings}
@@ -228,7 +360,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-[#222d3d] bg-[#090d12]/95 pb-safe backdrop-blur-md lg:hidden"
       >
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-6">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
