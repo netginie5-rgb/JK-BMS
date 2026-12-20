@@ -434,4 +434,5 @@ export const STORAGE_KEYS = {
   alerts: 'jk_alerts_v1',
   lastDevice: 'jk_last_device',
   lastSnapshot: 'jk_last_snapshot',
+  cellDrift: 'jk_cell_drift_v1',
 } as const;

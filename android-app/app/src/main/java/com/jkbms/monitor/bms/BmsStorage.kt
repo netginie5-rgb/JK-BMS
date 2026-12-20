@@ -250,6 +250,30 @@ class BmsStorage(context: Context) {
         prefs.edit().putString("days", root.toString()).apply()
     }
 
+    fun saveCellDriftSec(map: Map<Int, Double>) {
+        val o = JSONObject()
+        map.forEach { (idx, sec) ->
+            if (sec > 0.0) o.put(idx.toString(), sec)
+        }
+        prefs.edit().putString("cell_drift_sec", o.toString()).apply()
+    }
+
+    fun loadCellDriftSec(): Map<Int, Double> {
+        val raw = prefs.getString("cell_drift_sec", null) ?: return emptyMap()
+        return try {
+            val o = JSONObject(raw)
+            val map = mutableMapOf<Int, Double>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val idx = k.toIntOrNull() ?: continue
+                val sec = o.optDouble(k, 0.0)
+                if (sec > 0.0 && sec.isFinite()) map[idx] = sec
+            }
+            map
+        } catch (_: Throwable) { emptyMap() }
+    }
+
     fun loadDays(): Map<String, DayRecord> {
         val raw = prefs.getString("days", null) ?: return emptyMap()
         return try {

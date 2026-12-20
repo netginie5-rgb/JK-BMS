@@ -290,6 +290,7 @@ class BmsBleService : Service() {
         val lifetime = storage.loadLifetime()
         val actual = storage.loadActual(settings.capacityAh)
         val days = storage.loadDays()
+        val cellDrift = storage.loadCellDriftSec()
         val irDays = storage.loadIrDays()
         val capTests = storage.loadCapTests()
         val alerts = storage.loadAlerts()
@@ -328,6 +329,7 @@ class BmsBleService : Service() {
             lastRxMs = initialReading?.timestampMs ?: 0L,
             deviceInfo = deviceInfo,
             cells = initialCells,
+            cellDriftSec = cellDrift,
             warnings = initialWarnPair.first,
             severity = initialWarnPair.second,
             alertHistory = alerts,
@@ -426,6 +428,7 @@ class BmsBleService : Service() {
     private fun persistAll() {
         val s = _state.value
         storage.saveDays(s.days)
+        storage.saveCellDriftSec(s.cellDriftSec)
         storage.saveIrDays(s.irDays)
         storage.saveCapTests(s.capTests)
         storage.saveLifetime(s.lifetime)
@@ -513,6 +516,11 @@ class BmsBleService : Service() {
         )
         storage.saveActual(next)
         _state.update { it.copy(actual = next) }
+    }
+
+    fun resetCellDriftTimers() {
+        storage.saveCellDriftSec(emptyMap())
+        _state.update { it.copy(cellDriftSec = emptyMap()) }
     }
 
     fun acknowledgeAlert(id: String) {
@@ -1067,10 +1075,24 @@ class BmsBleService : Service() {
         hiCounts[r.highIndex] = (hiCounts[r.highIndex] ?: 0) + 1
         loCounts[r.lowIndex] = (loCounts[r.lowIndex] ?: 0) + 1
 
+        // Per-cell cumulative drift duration tracking (seconds above driftWarnMv threshold)
+        val cellDriftMap = s.cellDriftSec.toMutableMap()
+        if (prev != null) {
+            val dtSecDrift = ((r.timestampMs - prev.timestampMs) / 1000.0).coerceIn(0.0, 30.0)
+            if (dtSecDrift > 0.0) {
+                val avgV = r.avgCellV
+                r.cells.forEachIndexed { idx, v ->
+                    if (abs(v - avgV) * 1000.0 >= cfg.driftWarnMv) {
+                        cellDriftMap[idx] = (cellDriftMap[idx] ?: 0.0) + dtSecDrift
+                    }
+                }
+            }
+        }
+
         if (r.highV >= cfg.ovp - 0.015 && abs(r.currentA) < 2.0) {
             fullCycleDrawn = 0.0; fullCycleSamples = 0; fullCycleTempSum = 0.0; fullCycleCurSum = 0.0
         } else if (fullCycleDrawn != null && r.currentA < -1.0 && r.lowV <= cfg.uvp + 0.03 &&
-            (fullCycleDrawn ?: 0.0) > cfg.capacityAh * 0.3 && fullCycleSamples > 0
+            (fullCycleDrawn ?: 0.0) > cfg.capacityAh * 0.65 && fullCycleSamples > 0
         ) {
             val rec = CapacityTestRecord(
                 timestampMs = r.timestampMs,
@@ -1197,6 +1219,7 @@ class BmsBleService : Service() {
                 isSavedSnapshot = false,
                 reading = r,
                 cells = cells,
+                cellDriftSec = cellDriftMap,
                 warnings = warnings,
                 severity = sev,
                 days = daysMap,
@@ -1222,6 +1245,7 @@ class BmsBleService : Service() {
         if (r.timestampMs - lastSnapSaveMs > 5_000L) {
             lastSnapSaveMs = r.timestampMs
             storage.saveSnapshot(r, pwrHist, hex)
+            storage.saveCellDriftSec(cellDriftMap)
         }
         if (r.timestampMs - lastSaveMs > 60_000L) {
             lastSaveMs = r.timestampMs
@@ -1243,7 +1267,7 @@ class BmsBleService : Service() {
         }
 
         updateStatusNotification(
-            "SOC ${r.socPct}% · ${JkProtocol.fmt(r.packV, 2)} V · ${JkProtocol.fmt(r.currentA, 1)} A · Δ${JkProtocol.fmt(r.spreadMv, 0)} mV",
+            "SOC ${r.socPct}% · ${JkProtocol.fmt(r.packV, 2)} V · ${JkProtocol.fmt(r.currentA, 1)} A · Δ${JkProtocol.fmt(r.spreadMv / 1000.0, 3)} V",
         )
 
         // Dispatch protection alerts & initial remote report

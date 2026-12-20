@@ -267,6 +267,7 @@ data class BmsUiState(
     val warnings: List<ProtectionWarning> = emptyList(),
     val severity: Severity = Severity.OK,
     val cells: List<CellStatus> = emptyList(),
+    val cellDriftSec: Map<Int, Double> = emptyMap(),
     val alertHistory: List<AlertRecord> = emptyList(),
     val days: Map<String, DayRecord> = emptyMap(),
     val irDays: Map<String, IrDayRecord> = emptyMap(),

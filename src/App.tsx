@@ -257,6 +257,7 @@ export default function App() {
             lifetime={bms.lifetime}
             actual={bms.actual}
             cellEvaluations={bms.cellEvaluations}
+            cellDriftSec={bms.cellDriftSec}
             warnings={bms.protection.warnings}
             severity={bms.protection.severity}
             eta={bms.eta}
@@ -276,6 +277,7 @@ export default function App() {
             onAnchorActual={bms.anchorActual}
             onRequestResetActual={() => setConfirmKind('actual')}
             onGoAlerts={() => setActiveTab('alerts')}
+            onResetDriftTimers={bms.resetCellDriftTimers}
           />
         )}
 

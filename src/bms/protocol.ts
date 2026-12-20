@@ -103,7 +103,10 @@ export function decodeTelemetryFrame(f: Uint8Array, settings: BmsSettings): BmsR
     dis: f[o.mos + 1] !== 0,
     balActive: Math.abs(bal) >= 0.05,
     tcap: readVal(f, o.tcap, 'u32') / 1000,
-    soh: readVal(f, o.soh, 'u8'),
+    soh: (() => {
+      const raw = readVal(f, o.soh, 'u8');
+      return chosen.p === '32' && raw >= 1 && raw <= 100 ? raw : 0;
+    })(),
     err: readVal(f, o.err, 'u16'),
     wire: cells.map((_, idx) => readVal(f, o.wire + 2 * idx, 'u16')),
     hi,
@@ -203,7 +206,7 @@ export function evaluateCells(
     } else if (Math.abs(devMv) >= settings.drift_crit) {
       lvl = 'bd';
       label = 'Imbalance';
-      reasons.push(`${devMv >= 0 ? '+' : ''}${devMv.toFixed(0)} mV`);
+      reasons.push(`${devMv >= 0 ? '+' : ''}${(devMv / 1000).toFixed(3)} V`);
     } else if (irRatio >= 1.5) {
       lvl = 'bd';
       label = 'High IR';
@@ -211,7 +214,7 @@ export function evaluateCells(
     } else if (Math.abs(devMv) >= settings.drift_warn) {
       lvl = 'wn';
       label = 'Drift';
-      reasons.push(`${devMv >= 0 ? '+' : ''}${devMv.toFixed(0)} mV`);
+      reasons.push(`${devMv >= 0 ? '+' : ''}${(devMv / 1000).toFixed(3)} V`);
     } else if (irRatio >= 1.25) {
       lvl = 'wn';
       label = 'Weak IR';
@@ -368,7 +371,7 @@ export function evaluateProtectionWarnings(
       id: 'drift_crit',
       code: 'DRIFT',
       severity: 'bd',
-      title: `High cell imbalance (${r.sp.toFixed(0)} mV)`,
+      title: `High cell imbalance (${(r.sp / 1000).toFixed(3)} V)`,
       detail: `Spread between C${r.hiI + 1} (${r.hi.toFixed(3)} V) and C${r.loI + 1} (${r.lo.toFixed(3)} V).`,
     });
   } else if (r.sp >= settings.drift_warn) {
@@ -376,8 +379,8 @@ export function evaluateProtectionWarnings(
       id: 'drift_warn',
       code: 'DRIFT',
       severity: 'wn',
-      title: `Cell drift detected (${r.sp.toFixed(0)} mV)`,
-      detail: `Above watch threshold of ${settings.drift_warn} mV.`,
+      title: `Cell drift detected (${(r.sp / 1000).toFixed(3)} V)`,
+      detail: `Above watch threshold of ${(settings.drift_warn / 1000).toFixed(3)} V.`,
     });
   }
 
@@ -502,4 +505,47 @@ export function computeUsage24h(
 
 export function formatHexPreview(frame: Uint8Array): string {
   return [...frame].map((b) => b.toString(16).padStart(2, '0')).join(' ');
+}
+
+export function resolveSohPct(
+  r: BmsReading,
+  capTests: Array<{ ah: number }>,
+  capacityAh: number,
+  cycCount: number,
+  ratedCycles: number,
+): { value: number; source: 'Measured' | 'BMS' | 'Est' } {
+  const cap = Math.max(1, capacityAh);
+  const latest = capTests.length ? capTests[capTests.length - 1] : null;
+  if (latest && latest.ah > 0) {
+    const rawPct = (latest.ah / cap) * 100;
+    if (rawPct >= 40 && rawPct <= 115) {
+      return { value: Math.max(1, Math.min(100, Math.round(rawPct))), source: 'Measured' };
+    }
+  }
+  if (r.p === '32' && r.soh >= 1 && r.soh <= 100) {
+    return { value: r.soh, source: 'BMS' };
+  }
+  const rated = Math.max(500, ratedCycles);
+  const est = Math.max(50, Math.min(100, 100 - (cycCount / rated) * 20));
+  return { value: Math.round(est), source: 'Est' };
+}
+
+export function resolveRingAh(
+  r: BmsReading,
+  capacityAh: number,
+): { remAh: number; capAh: number } {
+  const capAh = capacityAh > 1 ? capacityAh : Math.max(1, r.nom);
+  const nomMatches = r.nom > 1 && Math.abs(r.nom - capAh) <= capAh * 0.05;
+  const remAh = nomMatches
+    ? Math.max(0, Math.min(capAh, r.rem))
+    : (Math.max(0, Math.min(100, r.soc)) / 100) * capAh;
+  return { remAh, capAh };
+}
+
+export function formatDriftTime(sec: number): string {
+  const total = Math.max(0, Math.floor(sec));
+  if (total < 60) return `${total}s`;
+  if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`;
+  if (total < 86400) return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
+  return `${Math.floor(total / 86400)}d ${Math.floor((total % 86400) / 3600)}h`;
 }

@@ -8,7 +8,14 @@ import {
   Sun,
   XCircle,
 } from 'lucide-react';
-import { getActiveAlarms, getLatestCellIR, computeIrDayMedian } from '../bms/protocol';
+import {
+  computeIrDayMedian,
+  formatDriftTime,
+  getActiveAlarms,
+  getLatestCellIR,
+  resolveRingAh,
+  resolveSohPct,
+} from '../bms/protocol';
 import { todayKey } from '../bms/storage';
 import type {
   ActualEngineState,
@@ -40,6 +47,7 @@ interface LiveViewProps {
   lifetime: LifetimeStats;
   actual: ActualEngineState;
   cellEvaluations: CellEvaluation[];
+  cellDriftSec?: Record<number, number>;
   warnings: ProtectionWarning[];
   severity: Severity;
   eta: string;
@@ -59,6 +67,7 @@ interface LiveViewProps {
   onAnchorActual: (pct: 0 | 100) => void;
   onRequestResetActual: () => void;
   onGoAlerts: () => void;
+  onResetDriftTimers?: () => void;
 }
 
 function formatHours(sec: number): string {
@@ -112,6 +121,7 @@ export function LiveView(props: LiveViewProps) {
     lifetime,
     actual,
     cellEvaluations,
+    cellDriftSec = {},
     warnings,
     severity,
     eta,
@@ -131,6 +141,7 @@ export function LiveView(props: LiveViewProps) {
     onAnchorActual,
     onRequestResetActual,
     onGoAlerts,
+    onResetDriftTimers,
   } = props;
 
   // Clean ready / disconnected state (zero mock data)
@@ -194,7 +205,7 @@ export function LiveView(props: LiveViewProps) {
             <div>
               <div className="text-xs text-[#8b99ab]">Cell drift alert</div>
               <div className="mt-1 font-mono text-lg font-semibold text-[#e6ecf2] tabular-nums">
-                {S.drift_warn} / {S.drift_crit} mV
+                {(S.drift_warn / 1000).toFixed(3)} / {(S.drift_crit / 1000).toFixed(3)} V
               </div>
             </div>
             <div>
@@ -236,7 +247,8 @@ export function LiveView(props: LiveViewProps) {
   const avg = r.sum / Math.max(1, r.cells.length);
   const ovM = (S.ovp - r.hi) * 1000;
   const uvM = (r.lo - S.uvp) * 1000;
-  const ahP = (r.rem / Math.max(1, S.cap)) * 100;
+  const { remAh: ringRemAh, capAh: ringCapAh } = resolveRingAh(r, S.cap);
+  const ahP = (ringRemAh / Math.max(1, ringCapAh)) * 100;
   const socGap = r.soc - ahP;
   const tMax = Math.max(r.t1, r.t2, r.tmos || 0);
   const pwr = r.pv * r.i;
@@ -255,15 +267,12 @@ export function LiveView(props: LiveViewProps) {
     .slice(-3)
     .reduce((acc, k) => acc + (ir[k].s?.length || 0), 0);
 
-  const latestCap = capTests.length ? capTests[capTests.length - 1] : null;
-  const sohEst = latestCap ? (latestCap.ah / Math.max(1, S.cap)) * 100 : null;
-
   const badCells = cellEvaluations.filter((c) => c.lvl === 'bd').length;
   const weakCells = cellEvaluations.filter((c) => c.lvl === 'wn').length;
   const mnV = Math.min(...r.cells) - 0.006;
   const mxV = Math.max(...r.cells) + 0.006;
   const spanV = Math.max(0.001, mxV - mnV);
-  const signed = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`;
+  const signedV = (mv: number) => `${mv >= 0 ? '+' : ''}${(mv / 1000).toFixed(3)} V`;
   const activeAlarms = getActiveAlarms(r.err);
 
   const sevMeta = sevText(severity);
@@ -281,7 +290,7 @@ export function LiveView(props: LiveViewProps) {
   const aDay = ahPerHr * 24;
   const kInDay = hrs > 0.05 ? (lifetime.whIn / 1000 / hrs) * 24 : 0;
   const aInDay = hrs > 0.05 ? (lifetime.ahIn / hrs) * 24 : 0;
-  const storedKwh = (r.rem * r.pv) / 1000;
+  const storedKwh = (ringRemAh * r.pv) / 1000;
   const backupHrs = kDay > 0.05 ? storedKwh / (kDay / 24) : null;
   const fmtE = (k: number, a: number) => `${k >= 100 ? k.toFixed(1) : k.toFixed(2)} kWh (${a.toFixed(a >= 100 ? 0 : 1)} Ah)`;
 
@@ -300,6 +309,7 @@ export function LiveView(props: LiveViewProps) {
   const eqCycles = lifetime.ahOut / Math.max(1, S.cap);
   const cycCount = Math.max(r.cyc, Math.floor(eqCycles));
   const ratedCycles = ID.cycles || 6000;
+  const sohInfo = resolveSohPct(r, capTests, S.cap, cycCount, ratedCycles);
   const maker = [ID.brand, ID.model].filter(Boolean).join(' ') || 'Not set (edit in Settings)';
 
   // Power summary
@@ -364,7 +374,7 @@ export function LiveView(props: LiveViewProps) {
                 {r.soc}%
               </span>
               <span className="mt-1 font-mono text-[11px] text-[#8b99ab] tabular-nums">
-                {r.rem.toFixed(0)}/{r.nom.toFixed(0)} Ah
+                {ringRemAh.toFixed(0)}/{ringCapAh.toFixed(0)} Ah
               </span>
             </div>
           </div>
@@ -491,7 +501,7 @@ export function LiveView(props: LiveViewProps) {
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <MetricTile
           label="Cell spread"
-          value={`${r.sp.toFixed(0)} mV`}
+          value={`${(r.sp / 1000).toFixed(3)} V`}
           sub={`avg ${avg.toFixed(3)} V`}
           tone={r.sp >= S.drift_crit ? 'bd' : r.sp >= S.drift_warn ? 'wn' : 'ok'}
         />
@@ -520,10 +530,16 @@ export function LiveView(props: LiveViewProps) {
           tone={badCells > 0 ? 'bd' : weakCells > 0 ? 'wn' : 'ok'}
         />
         <MetricTile
-          label="Capacity (SoH)"
-          value={sohEst ? `${sohEst.toFixed(0)}%` : r.soh >= 1 && r.soh <= 100 ? `${r.soh}%` : 'Pending'}
-          sub={latestCap ? `${latestCap.ah.toFixed(0)} Ah measured` : 'Needs full-to-low run'}
-          tone={sohEst ? (sohEst < 80 ? 'bd' : sohEst < 90 ? 'wn' : 'ok') : undefined}
+          label={`Capacity (SoH · ${sohInfo.source})`}
+          value={`${sohInfo.value}%`}
+          sub={
+            sohInfo.source === 'Measured'
+              ? 'From full discharge run'
+              : sohInfo.source === 'BMS'
+                ? 'Reported by JK BMS'
+                : `Est. from ${cycCount}/${ratedCycles} cyc`
+          }
+          tone={sohInfo.value < 80 ? 'bd' : sohInfo.value < 90 ? 'wn' : 'ok'}
         />
         <MetricTile
           label="Cell IR (DCIR)"
@@ -565,19 +581,49 @@ export function LiveView(props: LiveViewProps) {
 
       {/* Cell Voltage Map */}
       <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
-        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#e6ecf2]">
-            Cell map ({r.cells.length}S)
-          </h2>
-          <p className="text-xs text-[#8b99ab]">
-            Values in mV vs average and previous cell · ▼ discharging · ▲ receiving
-            {latestIrArr ? ' · median IR shown' : ' · IR requires 8 load steps'}
-          </p>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[#e6ecf2]">
+              Cell map ({r.cells.length}S)
+            </h2>
+            <p className="text-xs text-[#8b99ab]">
+              Drift in V vs average &amp; previous · probe temp T1 (1–{Math.max(1, Math.ceil(r.cells.length / 2))}) / T2 ({Math.min(r.cells.length, Math.ceil(r.cells.length / 2) + 1)}–{r.cells.length}) · ▼ discharging · ▲ receiving
+              {latestIrArr ? ' · median IR shown' : ' · IR requires 8 load steps'}
+            </p>
+          </div>
+          {onResetDriftTimers && Object.values(cellDriftSec).some((v) => v >= 1) && (
+            <button
+              type="button"
+              onClick={onResetDriftTimers}
+              className="rounded-md border border-[#222d3d] bg-[#161e29] px-2.5 py-1 text-xs font-medium text-[#c6d0dc] hover:border-[#f59e0b]/60 hover:text-white cursor-pointer"
+            >
+              Reset drift timers
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
           {cellEvaluations.map((c) => {
             const pct = Math.max(6, Math.min(100, ((c.v - mnV) / spanV) * 100));
+            const halfCells = Math.max(1, Math.ceil(r.cells.length / 2));
+            const isProbe1 = c.i < halfCells;
+            const cellTemp = isProbe1 ? r.t1 : r.t2;
+            const probeTag = isProbe1 ? 'T1' : 'T2';
+            const tempCls =
+              cellTemp >= S.high_temp
+                ? 'text-[#f87171]'
+                : cellTemp >= S.high_temp - 8
+                  ? 'text-[#fbbf24]'
+                  : 'text-[#c6d0dc]';
+            const driftSec = cellDriftSec[c.i] || 0;
+            const isDriftingNow = Math.abs(c.devMv) >= S.drift_warn;
+            const driftTimeCls = isDriftingNow
+              ? Math.abs(c.devMv) >= S.drift_crit
+                ? 'text-[#f87171] font-semibold'
+                : 'text-[#fbbf24] font-semibold'
+              : driftSec >= 1
+                ? 'text-[#c6d0dc]'
+                : 'text-[#8b99ab]';
             const borderCls =
               c.lvl === 'bd'
                 ? 'border-[#ef4444]/60'
@@ -621,11 +667,19 @@ export function LiveView(props: LiveViewProps) {
                 <div className="mt-2 space-y-0.5 text-[11px] text-[#8b99ab]">
                   <div className="flex justify-between">
                     <span>avg</span>
-                    <span className="text-[#c6d0dc]">{signed(c.devMv)}</span>
+                    <span className="text-[#c6d0dc]">{signedV(c.devMv)}</span>
                   </div>
                   <div className="flex justify-between">
                     <span>prev</span>
-                    <span className="text-[#c6d0dc]">{c.neighborMv === null ? '–' : signed(c.neighborMv)}</span>
+                    <span className="text-[#c6d0dc]">{c.neighborMv === null ? '–' : signedV(c.neighborMv)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>{probeTag}</span>
+                    <span className={tempCls}>{cellTemp.toFixed(1)} °C</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>drift</span>
+                    <span className={driftTimeCls}>{formatDriftTime(driftSec)}</span>
                   </div>
                   <div className="flex justify-between">
                     <span>mΩ</span>
@@ -869,7 +923,7 @@ export function LiveView(props: LiveViewProps) {
         <div className="grid gap-x-8 md:grid-cols-2">
           <div>
             <KeyValueRow label="Pack voltage / cell sum" value={`${r.pv.toFixed(2)} / ${r.sum.toFixed(2)} V`} />
-            <KeyValueRow label="Average cell / spread" value={`${avg.toFixed(3)} V / ${r.sp.toFixed(0)} mV`} />
+            <KeyValueRow label="Average cell / spread" value={`${avg.toFixed(3)} V / ${(r.sp / 1000).toFixed(3)} V`} />
             <KeyValueRow label="Highest / lowest cell" value={`C${r.hiI + 1} ${r.hi.toFixed(3)} / C${r.loI + 1} ${r.lo.toFixed(3)} V`} />
             <KeyValueRow label="Current / power" value={`${r.i.toFixed(2)} A / ${pwr.toFixed(0)} W`} />
             <KeyValueRow label="Charge / discharge switch" value={`${r.chg ? 'ON' : 'OFF'} / ${r.dis ? 'ON' : 'OFF'}`} />

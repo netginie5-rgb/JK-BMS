@@ -135,6 +135,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onAnchorActual = { svc.anchorActual(it) },
                         onResetActual = { svc.resetActual() },
+                        onResetDriftTimers = { svc.resetCellDriftTimers() },
                         onTestAlert = { svc.sendTestAlert() },
                         onSendReportNow = { svc.sendReportNow() },
                         onAcknowledge = { svc.acknowledgeAlert(it) },
@@ -266,6 +267,7 @@ private fun BmsRootScreen(
     onToggleAwake: () -> Unit,
     onAnchorActual: (Int) -> Unit,
     onResetActual: () -> Unit,
+    onResetDriftTimers: () -> Unit,
     onTestAlert: () -> Unit,
     onSendReportNow: () -> Unit,
     onAcknowledge: (String) -> Unit,
@@ -498,6 +500,7 @@ private fun BmsRootScreen(
                         onStopRemote = onStopRemote,
                         onCopyRemoteCode = onCopyRemoteCode,
                         onShareRemoteLink = onShareRemoteLink,
+                        onResetDriftTimers = onResetDriftTimers,
                     )
                     1 -> HealthTab(state = state)
                     2 -> AlertsTab(

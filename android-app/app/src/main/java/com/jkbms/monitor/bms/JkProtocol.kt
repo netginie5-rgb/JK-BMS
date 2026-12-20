@@ -175,7 +175,7 @@ object JkProtocol {
             dischargeOn = u8(f, o.mos + 1) != 0,
             balanceActive = abs(bal) >= 0.05,
             totalCapAh = u32(f, o.tcap) / 1000.0,
-            sohPct = u8(f, o.soh),
+            sohPct = if (best.first == "32") u8(f, o.soh).takeIf { it in 1..100 } ?: 0 else 0,
             errorMask = u16(f, o.err),
             wireResMohm = List(n) { i -> u16(f, o.wire + 2 * i) },
             highV = hi,
@@ -279,7 +279,7 @@ object JkProtocol {
                 }
                 abs(devMv) >= s.driftCritMv -> {
                     sev = Severity.CRITICAL; label = "Imbalance"
-                    reasons += "${if (devMv >= 0) "+" else ""}${"%.0f".format(Locale.US, devMv)} mV"
+                    reasons += "${if (devMv >= 0) "+" else ""}${fmt(devMv / 1000.0, 3)} V"
                 }
                 irRatio >= 1.5 -> {
                     sev = Severity.CRITICAL; label = "High IR"
@@ -287,7 +287,7 @@ object JkProtocol {
                 }
                 abs(devMv) >= s.driftWarnMv -> {
                     sev = Severity.WARN; label = "Drift"
-                    reasons += "${if (devMv >= 0) "+" else ""}${"%.0f".format(Locale.US, devMv)} mV"
+                    reasons += "${if (devMv >= 0) "+" else ""}${fmt(devMv / 1000.0, 3)} V"
                 }
                 irRatio >= 1.25 -> {
                     sev = Severity.WARN; label = "Weak IR"
@@ -382,9 +382,9 @@ object JkProtocol {
             list += ProtectionWarning("dsg_oc", "DSG_I", Severity.CRITICAL, "Discharge overcurrent", "${fmt(-r.currentA, 1)} A exceeds ${fmt(s.maxDischargeA, 0)} A")
         }
         if (r.spreadMv >= s.driftCritMv) {
-            list += ProtectionWarning("drift", "DRIFT", Severity.CRITICAL, "High cell imbalance (${fmt(r.spreadMv, 0)} mV)", "C${r.highIndex + 1} (${fmt(r.highV, 3)} V) vs C${r.lowIndex + 1} (${fmt(r.lowV, 3)} V)")
+            list += ProtectionWarning("drift", "DRIFT", Severity.CRITICAL, "High cell imbalance (${fmt(r.spreadMv / 1000.0, 3)} V)", "C${r.highIndex + 1} (${fmt(r.highV, 3)} V) vs C${r.lowIndex + 1} (${fmt(r.lowV, 3)} V)")
         } else if (r.spreadMv >= s.driftWarnMv) {
-            list += ProtectionWarning("drift_w", "DRIFT", Severity.WARN, "Cell drift detected (${fmt(r.spreadMv, 0)} mV)", "Above ${fmt(s.driftWarnMv, 0)} mV watch threshold.")
+            list += ProtectionWarning("drift_w", "DRIFT", Severity.WARN, "Cell drift detected (${fmt(r.spreadMv / 1000.0, 3)} V)", "Above ${fmt(s.driftWarnMv / 1000.0, 3)} V watch threshold.")
         }
         if (r.socPct <= s.lowSocPct) {
             list += ProtectionWarning("soc", "SOC", Severity.CRITICAL, "Low battery charge (${r.socPct}%)", "${fmt(r.remAh, 1)} Ah remaining (limit ${s.lowSocPct}%).")
@@ -481,10 +481,67 @@ object JkProtocol {
         return "BMS $tag ($ts)\n" +
             "SOC: ${r.socPct}% (${fmt(r.remAh, 1)} Ah / ${fmt((r.remAh * r.packV) / 1000.0, 2)} kWh)\n" +
             "Pack: ${fmt(r.packV, 2)}V | ${fmt(r.currentA, 1)}A | ${fmt(r.powerW, 0)}W$used24\n" +
-            "Cells: ${fmt(r.lowV, 3)}-${fmt(r.highV, 3)}V (Δ ${fmt(r.spreadMv, 0)}mV)\n" +
+            "Cells: ${fmt(r.lowV, 3)}-${fmt(r.highV, 3)}V (Δ ${fmt(r.spreadMv / 1000.0, 3)}V)\n" +
             "Balancer: ${if (r.balanceActive) "${fmt(abs(r.balanceA), 2)}A C${r.highIndex + 1}->C${r.lowIndex + 1}" else "Idle"}\n" +
             "Temps: T1 ${fmt(r.temp1C, 1)} / T2 ${fmt(r.temp2C, 1)} / MOS ${fmt(r.tempMosC, 1)}°C\n" +
             "Health: ${weak.ifBlank { "All Healthy" }} | $eta$irLine"
+    }
+
+    /**
+     * Resolve reliable SoH percentage and source tag.
+     * Prefers a valid full-cycle capacity test, then JK02_32S hardware SoH (1..100%),
+     * and falls back to cycle-wear estimate (80% EOL at rated cycles).
+     */
+    fun resolveSohPct(
+        r: BmsReading,
+        capTests: List<CapacityTestRecord>,
+        capacityAh: Double,
+        cycCount: Int,
+        ratedCycles: Int,
+    ): Pair<Int, String> {
+        val cap = max(1.0, capacityAh)
+        val latest = capTests.lastOrNull()
+        if (latest != null && latest.ah > 0.0) {
+            val rawPct = (latest.ah / cap) * 100.0
+            if (rawPct in 40.0..115.0) {
+                return rawPct.roundToInt().coerceIn(1, 100) to "Measured"
+            }
+        }
+        if (r.layoutUsed == "32" && r.sohPct in 1..100) {
+            return r.sohPct to "BMS"
+        }
+        val rated = max(500, ratedCycles).toDouble()
+        val est = (100.0 - (cycCount.toDouble() / rated) * 20.0).coerceIn(50.0, 100.0)
+        return est.roundToInt() to "Est"
+    }
+
+    /**
+     * Resolve accurate remaining & nominal Ah for the main SOC ring.
+     * Uses configured capacityAh as the pack denominator when valid and aligns
+     * numerator with SOC% if the BMS nominal register is zero or mismatched.
+     */
+    fun resolveRingAh(r: BmsReading, capacityAh: Double): Pair<Double, Double> {
+        val cap = if (capacityAh > 1.0) capacityAh else max(1.0, r.nomAh)
+        val nomMatches = r.nomAh > 1.0 && abs(r.nomAh - cap) <= cap * 0.05
+        val rem = if (nomMatches) {
+            r.remAh.coerceIn(0.0, cap)
+        } else {
+            (r.socPct.coerceIn(0, 100) / 100.0) * cap
+        }
+        return rem to cap
+    }
+
+    /**
+     * Format cumulative cell drift elapsed seconds cleanly (0s, 45s, 3m 12s, 2h 15m, 1d 4h).
+     */
+    fun formatDriftTime(sec: Double): String {
+        val total = max(0L, sec.toLong())
+        return when {
+            total < 60L -> "${total}s"
+            total < 3600L -> "${total / 60L}m ${total % 60L}s"
+            total < 86_400L -> "${total / 3600L}h ${(total % 3600L) / 60L}m"
+            else -> "${total / 86_400L}d ${(total % 86_400L) / 3600L}h"
+        }
     }
 
     fun toHex(f: ByteArray): String = f.joinToString(" ") { "%02x".format(it) }

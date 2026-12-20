@@ -261,7 +261,7 @@ fun SocRingGauge(
     ringColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier = modifier.size(74.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.size(78.dp), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokePx = 7.dp.toPx()
             val inset = strokePx / 2f
@@ -295,10 +295,11 @@ fun SocRingGauge(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                "${remAh.toInt()}/${nomAh.toInt()}",
+                "${remAh.toInt()}/${nomAh.toInt()}Ah",
                 color = InkMuted,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 8.5.sp,
+                fontSize = 8.sp,
+                maxLines = 1,
             )
         }
     }

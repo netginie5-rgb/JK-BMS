@@ -109,7 +109,7 @@ export function HealthView({
                   <div className="mt-2 flex items-baseline justify-between text-xs text-[#c6d0dc]">
                     <span>
                       {c.v.toFixed(3)} V ({c.devMv >= 0 ? '+' : ''}
-                      {c.devMv.toFixed(0)} mV)
+                      {(c.devMv / 1000).toFixed(3)} V)
                     </span>
                     <span>{c.cellIR ? `${c.cellIR.toFixed(2)} mΩ` : 'IR –'}</span>
                   </div>

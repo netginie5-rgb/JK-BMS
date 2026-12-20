@@ -60,6 +60,7 @@ fun LiveTab(
     onStopRemote: () -> Unit,
     onCopyRemoteCode: (String) -> Unit,
     onShareRemoteLink: (String) -> Unit,
+    onResetDriftTimers: () -> Unit = {},
 ) {
     var showCloudPanel by remember { mutableStateOf(state.remoteMode != "off") }
     var watchInput by remember(state.remoteWatchId) { mutableStateOf(state.remoteWatchId) }
@@ -159,7 +160,7 @@ fun LiveTab(
                     SectionHeader("Configured limits", "${s.cellCount}S")
                     DensePairRow("Pack OVP", "${JkProtocol.fmt(s.ovp * s.cellCount, 1)}V", "Pack UVP", "${JkProtocol.fmt(s.uvp * s.cellCount, 1)}V")
                     DensePairRow("Cell OVP", "${JkProtocol.fmt(s.ovp, 3)}V", "Cell UVP", "${JkProtocol.fmt(s.uvp, 3)}V")
-                    DensePairRow("Drift W/A", "${s.driftWarnMv.toInt()}/${s.driftCritMv.toInt()}mV", "Low SOC", "${s.lowSocPct}%")
+                    DensePairRow("Drift W/A", "${JkProtocol.fmt(s.driftWarnMv / 1000.0, 3)}/${JkProtocol.fmt(s.driftCritMv / 1000.0, 3)}V", "Low SOC", "${s.lowSocPct}%")
                     DensePairRow("Max Temp", "${s.highTempC.toInt()}°C", "Max I C/D", "${s.maxChargeA.toInt()}/${s.maxDischargeA.toInt()}A")
                 }
             }
@@ -180,10 +181,11 @@ fun LiveTab(
         val vEstAh = (vPctLow / 100.0) * s.capacityAh
         val vGapPct = vPctPack - r.socPct
         val vPctCol = if (vPctLow <= s.lowSocPct) BadRed else if (vPctLow <= 25.0) WarnAmber else InfoBlue
-        val ahPct = (r.remAh / max(1.0, s.capacityAh)) * 100.0
+        val (ringRemAh, ringCapAh) = JkProtocol.resolveRingAh(r, s.capacityAh)
+        val ahPct = (ringRemAh / max(1.0, ringCapAh)) * 100.0
         val socGap = r.socPct - ahPct
         val dk = state.days[JkProtocol.todayKey()] ?: DayRecord()
-        val storedKwh = (r.remAh * r.packV) / 1000.0
+        val storedKwh = (ringRemAh * r.packV) / 1000.0
         val badCells = state.cells.count { it.severity == Severity.CRITICAL }
         val weakCells = state.cells.count { it.severity == Severity.WARN }
 
@@ -198,9 +200,6 @@ fun LiveTab(
         } else null
         val irSamples = state.irDays.keys.sorted().takeLast(3).sumOf { state.irDays[it]?.samples?.size ?: 0 }
 
-        val latestCap = state.capTests.lastOrNull()
-        val sohEst = latestCap?.let { (it.ah / max(1.0, s.capacityAh)) * 100.0 }
-
         val hrs = state.lifetime.connSec / 3600.0
         val kWhPerHr = if (hrs > 0.05) state.lifetime.whOut / 1000.0 / hrs else 0.0
         val ahPerHr = if (hrs > 0.05) state.lifetime.ahOut / hrs else 0.0
@@ -214,6 +213,7 @@ fun LiveTab(
         val eqCycles = state.lifetime.ahOut / max(1.0, s.capacityAh)
         val cycCount = max(r.cycles.toInt(), floor(eqCycles).toInt())
         val ratedCycles = state.identity.ratedCycles.coerceAtLeast(500)
+        val (sohPctVal, sohSource) = JkProtocol.resolveSohPct(r, state.capTests, s.capacityAh, cycCount, ratedCycles)
         val maker = listOf(state.identity.brand, state.identity.model).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "–" }
 
         // Stale / Saved Snapshot Slim Banner
@@ -251,7 +251,7 @@ fun LiveTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    SocRingGauge(r.socPct, r.remAh, r.nomAh, if (state.severity == Severity.OK) AccentAmber else sevCol)
+                    SocRingGauge(r.socPct, ringRemAh, ringCapAh, if (state.severity == Severity.OK) AccentAmber else sevCol)
                     Column(modifier = Modifier.weight(1f)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -405,14 +405,14 @@ fun LiveTab(
             val usedWh = if (state.usage24h.pts > 0) state.usage24h.whOut24 else dk.wo
             val usedTxt = if (usedWh >= 1000) "${JkProtocol.fmt(usedWh / 1000.0, 2)}k" else "${JkProtocol.fmt(usedWh, 0)}Wh"
             val row1 = listOf(
-                Triple("SPREAD", "${JkProtocol.fmt(r.spreadMv, 0)}mV", if (r.spreadMv >= s.driftCritMv) BadRed else if (r.spreadMv >= s.driftWarnMv) WarnAmber else GoodGreen),
+                Triple("SPREAD", "${JkProtocol.fmt(r.spreadMv / 1000.0, 3)}V", if (r.spreadMv >= s.driftCritMv) BadRed else if (r.spreadMv >= s.driftWarnMv) WarnAmber else GoodGreen),
                 Triple("AVG CELL", "${JkProtocol.fmt(avg, 3)}V", InkMain),
                 Triple("OVP MGN", "${JkProtocol.fmt(ovM, 0)}mV", if (ovM <= 0) BadRed else if (ovM < 3) WarnAmber else GoodGreen),
                 Triple("UVP MGN", "${JkProtocol.fmt(uvM, 0)}mV", if (uvM <= 0) BadRed else if (uvM < 40) WarnAmber else GoodGreen),
             )
             val row2 = listOf(
                 Triple("HEALTHY", "${r.cells.size - weakCells - badCells}/${r.cells.size}", if (badCells > 0) BadRed else if (weakCells > 0) WarnAmber else GoodGreen),
-                Triple("SOH", sohEst?.let { "${JkProtocol.fmt(it, 0)}%" } ?: if (r.sohPct in 1..100) "${r.sohPct}%" else "–", AccentAmber),
+                Triple("SOH ($sohSource)", "$sohPctVal%", if (sohPctVal < 80) BadRed else if (sohPctVal < 90) WarnAmber else AccentAmber),
                 Triple("CELL IR", irNow?.let { "${JkProtocol.fmt(it, 2)}mΩ" } ?: "$irSamples/8", if (irChg != null && irChg > 20) WarnAmber else InkMain),
                 Triple("SOC GAP", "${signedVal(socGap, 0)}%", if (abs(socGap) >= 8) WarnAmber else GoodGreen),
             )
@@ -444,8 +444,34 @@ fun LiveTab(
             val mnV = (r.cells.minOrNull() ?: 0.0) - 0.005
             val mxV = (r.cells.maxOrNull() ?: 0.0) + 0.005
             val spanV = max(0.001, mxV - mnV)
+            val halfCells = max(1, (r.cells.size + 1) / 2)
             PanelCard {
-                SectionHeader("Cell Matrix (${r.cells.size}S)", "▼dis ▲rec · mV vs avg · IR")
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "CELL MATRIX (${r.cells.size}S)",
+                            color = AccentAmber,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                        )
+                        Text(
+                            "Drift in V · T1 (1–$halfCells) / T2 (${min(r.cells.size, halfCells + 1)}–${r.cells.size}) · ▼dis ▲rec",
+                            color = InkMuted,
+                            fontSize = 8.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (state.cellDriftSec.values.any { it >= 1.0 }) {
+                        SmallChipButton("Reset Drift", onClick = onResetDriftTimers)
+                    }
+                }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val cols = if (maxWidth >= 600.dp) 8 else 4
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -457,6 +483,18 @@ fun LiveTab(
                                     else if (c.balRole.isNotEmpty()) AccentAmber else BorderCol
                                     val pct = ((c.voltage - mnV) / spanV).coerceIn(0.06, 1.0).toFloat()
                                     val arrow = when (c.balRole) { "BAL -" -> "▼"; "BAL +" -> "▲"; else -> "" }
+                                    val isProbe1 = c.index < halfCells
+                                    val cellTemp = if (isProbe1) r.temp1C else r.temp2C
+                                    val probeTag = if (isProbe1) "T1" else "T2"
+                                    val tempCol = if (cellTemp >= s.highTempC) BadRed else if (cellTemp >= s.highTempC - 8.0) WarnAmber else InkSoft
+                                    val driftSec = state.cellDriftSec[c.index] ?: 0.0
+                                    val isDriftingNow = abs(c.devMv) >= s.driftWarnMv
+                                    val driftTimeCol = when {
+                                        isDriftingNow && abs(c.devMv) >= s.driftCritMv -> BadRed
+                                        isDriftingNow -> WarnAmber
+                                        driftSec >= 1.0 -> InkSoft
+                                        else -> InkMuted
+                                    }
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
@@ -491,11 +529,38 @@ fun LiveTab(
                                         }
                                         Spacer(Modifier.height(2.dp))
                                         Text(
-                                            "${signedVal(c.devMv, 0)}mV${c.cellIrMohm?.let { " ${JkProtocol.fmt(it, 1)}" } ?: ""}",
-                                            color = if (c.severity != Severity.OK) cCol else InkMuted,
+                                            "${signedVal(c.devMv / 1000.0, 3)}V",
+                                            color = if (c.severity != Severity.OK) cCol else InkSoft,
                                             fontSize = 8.5.sp,
                                             fontFamily = FontFamily.Monospace,
                                             maxLines = 1,
+                                        )
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(
+                                                "$probeTag ${JkProtocol.fmt(cellTemp, 1)}°",
+                                                color = tempCol,
+                                                fontSize = 8.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1,
+                                            )
+                                            c.cellIrMohm?.let {
+                                                Text(
+                                                    "${JkProtocol.fmt(it, 1)}mΩ",
+                                                    color = InkMuted,
+                                                    fontSize = 7.5.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "Drift ${JkProtocol.formatDriftTime(driftSec)}",
+                                            color = driftTimeCol,
+                                            fontSize = 8.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = if (isDriftingNow) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -662,7 +727,18 @@ fun HealthTab(state: BmsUiState) {
                                         Text("C${c.index + 1} ${c.balRole}".trim(), color = InkMain, fontWeight = FontWeight.Bold, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                         Text(c.label, color = col, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
                                     }
-                                    Text("${JkProtocol.fmt(c.voltage, 3)}V (${signedVal(c.devMv, 0)}mV)", color = InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                    val halfHealth = max(1, (state.cells.size + 1) / 2)
+                                    val isP1 = c.index < halfHealth
+                                    val tLabel = if (isP1) "T1" else "T2"
+                                    val tVal = state.reading?.let { if (isP1) it.temp1C else it.temp2C }
+                                    val dSec = state.cellDriftSec[c.index] ?: 0.0
+                                    Text("${JkProtocol.fmt(c.voltage, 3)}V (${signedVal(c.devMv / 1000.0, 3)}V)", color = InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                    Text(
+                                        "$tLabel ${tVal?.let { "${JkProtocol.fmt(it, 1)}°" } ?: "–"} · Drift ${JkProtocol.formatDriftTime(dSec)}",
+                                        color = if (abs(c.devMv) >= state.settings.driftWarnMv) WarnAmber else InkMuted,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.sp,
+                                    )
                                     Text("IR ${c.cellIrMohm?.let { "${JkProtocol.fmt(it, 2)}mΩ (${JkProtocol.fmt(c.irRatio, 1)}x)" } ?: "–"}", color = InkMuted, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp)
                                 }
                             }

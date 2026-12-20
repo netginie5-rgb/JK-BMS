@@ -110,6 +110,9 @@ export function useBmsEngine() {
   const [days, setDays] = useState<Record<string, DayRecord>>(
     () => readJson<Record<string, DayRecord>>(STORAGE_KEYS.days) || {},
   );
+  const [cellDriftSec, setCellDriftSec] = useState<Record<number, number>>(
+    () => readJson<Record<number, number>>(STORAGE_KEYS.cellDrift) || {},
+  );
   const [log, setLog] = useState<number[][]>(() => {
     const raw = readJson<number[][]>(STORAGE_KEYS.log);
     return Array.isArray(raw) ? raw : [];
@@ -192,6 +195,7 @@ export function useBmsEngine() {
   const settingsRef = useRef(settings);
   const notifyRef = useRef(notify);
   const daysRef = useRef(days);
+  const cellDriftRef = useRef(cellDriftSec);
   const logRef = useRef(log);
   const irRef = useRef(ir);
   const ctRef = useRef(capTests);
@@ -231,6 +235,7 @@ export function useBmsEngine() {
   settingsRef.current = settings;
   notifyRef.current = notify;
   daysRef.current = days;
+  cellDriftRef.current = cellDriftSec;
   logRef.current = log;
   irRef.current = ir;
   ctRef.current = capTests;
@@ -275,6 +280,7 @@ export function useBmsEngine() {
 
   const saveAll = useCallback(() => {
     writeJson(STORAGE_KEYS.days, daysRef.current);
+    writeJson(STORAGE_KEYS.cellDrift, cellDriftRef.current);
     writeJson(STORAGE_KEYS.log, logRef.current);
     writeJson(STORAGE_KEYS.life, lifeRef.current);
     writeJson(STORAGE_KEYS.tcap, tcapRef.current);
@@ -481,6 +487,25 @@ export function useBmsEngine() {
       hiCRef.current[r.hiI] = (hiCRef.current[r.hiI] || 0) + 1;
       loCRef.current[r.loI] = (loCRef.current[r.loI] || 0) + 1;
 
+      if (prev) {
+        const dtSecDrift = Math.max(0, Math.min((r.t - prev.t) / 1000, 30));
+        if (dtSecDrift > 0) {
+          const avgV = r.sum / Math.max(1, r.cells.length);
+          let driftChanged = false;
+          const nextDrift = { ...cellDriftRef.current };
+          r.cells.forEach((v, idx) => {
+            if (Math.abs(v - avgV) * 1000 >= S.drift_warn) {
+              nextDrift[idx] = (nextDrift[idx] || 0) + dtSecDrift;
+              driftChanged = true;
+            }
+          });
+          if (driftChanged) {
+            cellDriftRef.current = nextDrift;
+            setCellDriftSec(nextDrift);
+          }
+        }
+      }
+
       if (r.hi >= S.ovp - 0.015 && Math.abs(r.i) < 2) {
         fullCycleRef.current = { drawn: 0, at: r.t, n: 0, T: 0, I: 0 };
         setFullCycleDrawn(0);
@@ -488,7 +513,7 @@ export function useBmsEngine() {
         fullCycleRef.current &&
         r.i < -1 &&
         r.lo <= S.uvp + 0.03 &&
-        fullCycleRef.current.drawn > S.cap * 0.3 &&
+        fullCycleRef.current.drawn > S.cap * 0.65 &&
         fullCycleRef.current.n > 0
       ) {
         const fc = fullCycleRef.current;
@@ -659,6 +684,7 @@ export function useBmsEngine() {
       // Persist last reading snapshot every 5s so page refreshes preserve live view
       if (r.t - lastSnapSaveRef.current > 5000) {
         lastSnapSaveRef.current = r.t;
+        writeJson(STORAGE_KEYS.cellDrift, cellDriftRef.current);
         writeJson(STORAGE_KEYS.lastSnapshot, {
           reading: r,
           pwrHist: nextPwrHist,
@@ -1084,6 +1110,13 @@ export function useBmsEngine() {
     showToast('Reset independent charge/discharge counters', 'ok');
   }, [showToast]);
 
+  const resetCellDriftTimers = useCallback(() => {
+    cellDriftRef.current = {};
+    setCellDriftSec({});
+    writeJson(STORAGE_KEYS.cellDrift, {});
+    showToast('Reset cell drift timers', 'ok');
+  }, [showToast]);
+
   const exportCsv = useCallback(() => {
     saveAll();
     if (!logRef.current.length) {
@@ -1265,6 +1298,7 @@ export function useBmsEngine() {
     notify,
     identity,
     days,
+    cellDriftSec,
     log,
     ir,
     capTests,
@@ -1302,6 +1336,7 @@ export function useBmsEngine() {
     keepAwake,
     anchorActual,
     resetActual,
+    resetCellDriftTimers,
     exportCsv,
     exportJsonBackup,
     importJsonBackup,
