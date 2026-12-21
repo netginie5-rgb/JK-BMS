@@ -143,6 +143,12 @@ export function lfpCellOcvToSoc(vCell: number): number {
   return 50;
 }
 
+export function estimateSocPctFromCellV(vCell: number, uvp: number, ovp: number): number {
+  if (ovp < 3.8) return lfpCellOcvToSoc(vCell);
+  const span = Math.max(0.001, ovp - uvp);
+  return Math.max(0, Math.min(100, ((vCell - uvp) / span) * 100));
+}
+
 function median(sorted: number[]): number {
   if (!sorted.length) return 0;
   const m = sorted.length >> 1;
@@ -551,7 +557,7 @@ export function formatHexPreview(frame: Uint8Array): string {
 }
 
 export function resolveSohPct(
-  r: BmsReading,
+  r: { p: '32' | '24' | 'R'; soh: number },
   capTests: Array<{ ah: number }>,
   capacityAh: number,
   cycCount: number,
@@ -565,11 +571,11 @@ export function resolveSohPct(
       return { value: Math.max(1, Math.min(100, Math.round(rawPct))), source: 'Measured' };
     }
   }
-  if (r.p === '32' && r.soh >= 50 && r.soh <= 100) {
-    return { value: r.soh, source: 'BMS' };
-  }
   const rated = Math.max(500, ratedCycles);
   const est = Math.max(50, Math.min(100, 100 - (cycCount / rated) * 20));
+  if ((r.p === '32' || r.p === 'R') && r.soh >= 50 && r.soh <= 100 && Math.abs(r.soh - est) <= 15) {
+    return { value: r.soh, source: 'BMS' };
+  }
   return { value: Math.round(est), source: 'Est' };
 }
 

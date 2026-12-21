@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   AlertTriangle,
+  Bell,
+  BellOff,
   Check,
   Copy,
   Link2,
@@ -14,7 +16,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
-import { formatDriftTime, nominalPackVoltage } from '../bms/protocol';
+import { estimateSocPctFromCellV, formatDriftTime, nominalPackVoltage, resolveSohPct } from '../bms/protocol';
 import {
   buildWatchUrl,
   deleteUserMonitor,
@@ -53,9 +55,24 @@ function signed(v: number, dec = 1): string {
   return `${v >= 0 ? '+' : ''}${fmt(v, dec)}`;
 }
 
-function voltageSocPct(voltage: number, lowV: number, highV: number): number {
-  const span = Math.max(0.001, highV - lowV);
-  return Math.max(0, Math.min(100, ((voltage - lowV) / span) * 100));
+const HOURLY_NOTIF_INTERVAL_MS = 3_600_000;
+const HOURLY_ENABLED_KEY = 'jk_remote_hourly_enabled';
+const HOURLY_LAST_KEY = 'jk_remote_hourly_last_ms';
+
+function readHourlyEnabled(): boolean {
+  try {
+    return localStorage.getItem(HOURLY_ENABLED_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function readHourlyLastMs(): number {
+  try {
+    return Number(localStorage.getItem(HOURLY_LAST_KEY) || '0') || 0;
+  } catch {
+    return 0;
+  }
 }
 
 function fmtOpt(v: number, dec = 1, unit = '', sentinel = -1): string {
@@ -107,6 +124,11 @@ export function RemoteMonitorView({
   const [watchError, setWatchError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [hourlyEnabled, setHourlyEnabled] = useState<boolean>(readHourlyEnabled);
+  const [lastHourlyMs, setLastHourlyMs] = useState<number>(readHourlyLastMs);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported',
+  );
   const lastSeqRef = useRef<number>(-1);
   const lastChangeLocalRef = useRef<number>(0);
 
@@ -235,16 +257,129 @@ export function RemoteMonitorView({
   const localRefMs = lastChangeLocalRef.current || remote?.updatedAtMs || 0;
   const ageSec = remote && localRefMs > 0 ? Math.max(0, Math.floor((nowMs - localRefMs) / 1000)) : -1;
   const isStale = remote ? ageSec > Math.max(20, hostIntervalSec * 6) : true;
+  const parsedExtras = remote ? parseRemoteExtras(remote.extrasJson) : null;
   const packLowV = remote ? remote.uvp * remote.cellCount : 0;
   const packHighV = remote ? remote.ovp * remote.cellCount : 0;
-  const vPctPack = remote ? voltageSocPct(remote.packV, packLowV, packHighV) : 0;
-  const vPctLow = remote ? voltageSocPct(remote.lowV, remote.uvp, remote.ovp) : 0;
-  const vPctHigh = remote ? voltageSocPct(remote.highV, remote.uvp, remote.ovp) : 0;
+  const vCurveLabel = remote && remote.ovp < 3.8 ? 'LFP curve' : 'NMC';
+  const vPctPack = remote
+    ? estimateSocPctFromCellV(remote.packV / Math.max(1, remote.cellCount), remote.uvp, remote.ovp)
+    : 0;
+  const vPctLow = remote ? estimateSocPctFromCellV(remote.lowV, remote.uvp, remote.ovp) : 0;
+  const vPctHigh = remote ? estimateSocPctFromCellV(remote.highV, remote.uvp, remote.ovp) : 0;
   const vEstAh = remote ? (vPctLow / 100) * remote.capacityAh : 0;
+  const remoteEqCyc = parsedExtras?.lf && remote ? parsedExtras.lf.ao / Math.max(1, remote.capacityAh) : 0;
+  const remoteCycCount = remote ? Math.max(remote.cycles, Math.floor(remoteEqCyc)) : 0;
+  const remoteRatedCyc = parsedExtras?.id?.rc || 6000;
+  const remoteSoh = remote
+    ? resolveSohPct({ p: 'R', soh: remote.sohPct }, [], remote.capacityAh, remoteCycCount, remoteRatedCyc)
+    : { value: 100, source: 'Est' as const };
   const avgCell = remote && remote.cells.length ? remote.cellSumV / remote.cells.length : 0;
   const minCell = remote ? Math.min(...remote.cells) - 0.005 : 0;
   const maxCell = remote ? Math.max(...remote.cells) + 0.005 : 0;
   const spanV = Math.max(0.001, maxCell - minCell);
+
+  const buildRemoteHourlyBody = (): { title: string; body: string } | null => {
+    if (!remote) return null;
+    const nomV = nominalPackVoltage(remote.cellCount, remote.ovp);
+    const storedKwh = (remote.remAh * nomV) / 1000;
+    const lines = [
+      `SOC: ${remote.socPct}% (${fmt(remote.remAh, 0)}/${fmt(remote.capacityAh, 0)} Ah · ${fmt(storedKwh, 2)} kWh)`,
+      `Pack: ${fmt(remote.packV, 2)}V | ${signed(remote.currentA, 1)}A | ${signed(remote.powerW, 0)}W · ${remote.etaText}`,
+      `SoH: ${remoteSoh.value}% (${remoteSoh.source}) · Cyc ${remoteCycCount}/${remoteRatedCyc} · V Est: ${fmt(vEstAh, 0)}Ah (${fmt(vPctLow, 0)}%)`,
+      `Cells: ${fmt(remote.lowV, 3)}–${fmt(remote.highV, 3)}V (Δ${fmt(remote.spreadMv / 1000, 3)}V) · Hi C${remote.highIndex + 1}/Lo C${remote.lowIndex + 1}`,
+      `Temps: T1 ${fmt(remote.temp1C, 1)}° / T2 ${fmt(remote.temp2C, 1)}° / MOS ${fmt(remote.tempMosC, 1)}°C · BAL ${remote.balanceActive ? `${fmt(Math.abs(remote.balanceA), 2)}A` : 'Idle'}`,
+    ];
+    if (parsedExtras?.u24 && parsedExtras.u24.p > 0) {
+      lines.push(`24h: ${fmt(parsedExtras.u24.wo / 1000, 2)} kWh out / ${fmt(parsedExtras.u24.wi / 1000, 2)} kWh in`);
+    }
+    if (parsedExtras?.ir?.d) {
+      lines.push(`IR: ${fmt(parsedExtras.ir.d, 2)} mΩ`);
+    }
+    if (remote.warningSummary) {
+      lines.push(`Warnings: ${remote.warningSummary}`);
+    }
+    if (remoteEpever) {
+      lines.push(
+        `Inverter: PV ${fmtOpt(remoteEpever.pvPower, 0, 'W')} (${fmtOpt(remoteEpever.pvTodayKwh, 2, 'kWh')}) · Grid ${fmtOpt(remoteEpever.gridPower, 0, 'W')} · Load ${fmtOpt(remoteEpever.loadPower, 0, 'W')}`,
+      );
+    }
+    return {
+      title: `JK BMS Hourly · ${remote.socPct}% · ${fmt(remote.packV, 2)}V`,
+      body: lines.join('\n'),
+    };
+  };
+
+  const pushBrowserHourlyNotif = (manual = false) => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      if (manual) onToast('Browser notifications unavailable', 'wn');
+      return;
+    }
+    if (Notification.permission !== 'granted') {
+      if (manual) onToast('Allow notifications to receive 1h reports', 'wn');
+      return;
+    }
+    const payload = buildRemoteHourlyBody();
+    if (!payload) {
+      if (manual) onToast('Waiting for remote BMS data first', 'wn');
+      return;
+    }
+    try {
+      new Notification(payload.title, {
+        body: payload.body,
+        tag: 'jk-bms-remote-hourly',
+      });
+      const ts = Date.now();
+      setLastHourlyMs(ts);
+      try {
+        localStorage.setItem(HOURLY_LAST_KEY, String(ts));
+      } catch {}
+      if (manual) onToast('Hourly summary notification sent', 'ok');
+    } catch {
+      if (manual) onToast('Notification blocked by browser', 'wn');
+    }
+  };
+
+  const handleToggleHourlyNotif = async () => {
+    const next = !hourlyEnabled;
+    if (next && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      try {
+        const res = await Notification.requestPermission();
+        setNotifPerm(res);
+      } catch {}
+    }
+    setHourlyEnabled(next);
+    try {
+      localStorage.setItem(HOURLY_ENABLED_KEY, next ? '1' : '0');
+    } catch {}
+    if (next && lastHourlyMs === 0) {
+      const ts = Date.now();
+      setLastHourlyMs(ts);
+      try {
+        localStorage.setItem(HOURLY_LAST_KEY, String(ts));
+      } catch {}
+    }
+    onToast(next ? 'Hourly remote notifications ON' : 'Hourly remote notifications OFF', 'ok');
+  };
+
+  useEffect(() => {
+    if (!activeWatchId || !remote || !hourlyEnabled || notifPerm !== 'granted') return;
+    if (lastHourlyMs === 0) {
+      const ts = Date.now();
+      setLastHourlyMs(ts);
+      try {
+        localStorage.setItem(HOURLY_LAST_KEY, String(ts));
+      } catch {}
+      return;
+    }
+    if (nowMs - lastHourlyMs >= HOURLY_NOTIF_INTERVAL_MS) {
+      pushBrowserHourlyNotif(false);
+    }
+  }, [nowMs, activeWatchId, remote, hourlyEnabled, notifPerm, lastHourlyMs]);
+
+  const hourlyNextMin =
+    hourlyEnabled && lastHourlyMs > 0
+      ? Math.max(0, Math.ceil((lastHourlyMs + HOURLY_NOTIF_INTERVAL_MS - nowMs) / 60000))
+      : 60;
 
   return (
     <div className="space-y-3">
@@ -396,6 +531,36 @@ export function RemoteMonitorView({
               </button>
             )}
           </div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#272d3b]/70 pt-2 text-[10.5px] text-[#8a94a6]">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleToggleHourlyNotif}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-semibold cursor-pointer ${
+                  hourlyEnabled && notifPerm === 'granted'
+                    ? 'border-[#22c55e]/60 bg-[#22c55e]/15 text-[#22c55e]'
+                    : hourlyEnabled
+                      ? 'border-[#f59e0b]/60 bg-[#f59e0b]/15 text-[#fbbf24]'
+                      : 'border-[#272d3b] bg-[#191d26] text-[#8a94a6]'
+                }`}
+              >
+                {hourlyEnabled ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
+                1h Alert {hourlyEnabled ? (notifPerm === 'granted' ? 'ON' : 'Allow') : 'OFF'}
+              </button>
+              {remote && (
+                <button
+                  type="button"
+                  onClick={() => pushBrowserHourlyNotif(true)}
+                  className="rounded border border-[#272d3b] bg-[#191d26] px-2 py-0.5 font-semibold text-[#cbd5e1] cursor-pointer hover:border-[#38bdf8]"
+                >
+                  Send Now
+                </button>
+              )}
+            </div>
+            {hourlyEnabled && activeWatchId && remote && notifPerm === 'granted' && (
+              <span className="font-mono text-[#38bdf8]">Next in {hourlyNextMin}m</span>
+            )}
+          </div>
           {user && savedMonitors.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {savedMonitors.map((m) => (
@@ -490,7 +655,7 @@ export function RemoteMonitorView({
             <div className="mt-3">
               <div className="mb-1 flex items-center justify-between font-mono text-[10.5px]">
                 <span className="text-[#8a94a6]">
-                  Volt % ({fmt(packLowV, 1)}–{fmt(packHighV, 1)}V)
+                  Volt % ({vCurveLabel} · {fmt(packLowV, 1)}–{fmt(packHighV, 1)}V)
                 </span>
                 <span className="font-semibold text-[#38bdf8]">
                   Pack {fmt(vPctPack, 0)}% · Lo {fmt(vPctLow, 0)}% · Hi {fmt(vPctHigh, 0)}% (~
@@ -520,7 +685,7 @@ export function RemoteMonitorView({
               ['HI / LO', `C${remote.highIndex + 1}/C${remote.lowIndex + 1}`, '#38bdf8'],
               ['TEMPS', `${fmt(remote.temp1C, 0)}/${fmt(remote.temp2C, 0)}°`, '#cbd5e1'],
               ['MOS', `${fmt(remote.tempMosC, 1)} °C`, '#f59e0b'],
-              ['CYCLES', `${remote.cycles} · ${remote.sohPct}%`, '#f3f4f6'],
+              ['SOH / CYC', `${remoteSoh.value}% (${remoteSoh.source}) · ${remoteCycCount}`, remoteSoh.value < 80 ? '#ef4444' : remoteSoh.value < 90 ? '#fbbf24' : '#f3f4f6'],
             ].map(([label, val, col]) => (
               <div
                 key={label}

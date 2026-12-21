@@ -220,6 +220,14 @@ object JkProtocol {
         return (((voltage - lowV) / span) * 100.0).coerceIn(0.0, 100.0)
     }
 
+    /**
+     * Chemistry-aware cell voltage -> SOC% estimate.
+     * Uses the realistic LiFePO4 OCV curve when ovp < 3.8V (avoiding flat-plateau linear distortion),
+     * and linear interpolation between uvp/ovp for NMC packs (ovp >= 3.8V).
+     */
+    fun estimateSocPctFromCellV(vCell: Double, uvp: Double, ovp: Double): Double =
+        if (ovp < 3.8) lfpCellOcvToSoc(vCell) else voltageSocPct(vCell, uvp, ovp)
+
     private fun median(sorted: List<Double>): Double {
         if (sorted.isEmpty()) return 0.0
         val m = sorted.size / 2
@@ -542,8 +550,8 @@ object JkProtocol {
 
     /**
      * Resolve reliable SoH percentage and source tag.
-     * Prefers a valid full-cycle capacity test, then JK02_32S hardware SoH (1..100%),
-     * and falls back to cycle-wear estimate (80% EOL at rated cycles).
+     * Prefers a valid full-cycle capacity test, then BMS-reported SoH (local JK02_32S or synced remote)
+     * only when consistent within ±15% of expected cycle-wear SoH, falling back to cycle-wear estimate.
      */
     fun resolveSohPct(
         r: BmsReading,
@@ -561,12 +569,13 @@ object JkProtocol {
                 return rawPct.roundToInt().coerceIn(1, 100) to "Measured"
             }
         }
-        // Only trust JK02_32S byte 190 when it falls in a realistic working battery range
-        if (r.layoutUsed == "32" && r.sohPct in 50..100) {
-            return r.sohPct to "BMS"
-        }
         val rated = max(500, ratedCycles).toDouble()
         val est = (100.0 - (cycCount.toDouble() / rated) * 20.0).coerceIn(50.0, 100.0)
+        // Trust JK02_32S byte 190 (and synced remote readings) only when in a sane band near cycle wear
+        val hasBmsSohSource = r.layoutUsed == "32" || r.layoutUsed == "R"
+        if (hasBmsSohSource && r.sohPct in 50..100 && abs(r.sohPct - est) <= 15.0) {
+            return r.sohPct to "BMS"
+        }
         return est.roundToInt() to "Est"
     }
 

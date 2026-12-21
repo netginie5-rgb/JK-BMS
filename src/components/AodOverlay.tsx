@@ -10,11 +10,25 @@ interface AodOverlayProps {
   onClose: () => void;
 }
 
+const AOD_SHIFT_POINTS: ReadonlyArray<{ x: number; y: number }> = [
+  { x: 0, y: 0 },
+  { x: -24, y: -42 },
+  { x: 26, y: -28 },
+  { x: -28, y: 24 },
+  { x: 24, y: 40 },
+  { x: 0, y: -52 },
+  { x: -20, y: -12 },
+  { x: 28, y: 8 },
+  { x: -16, y: 46 },
+  { x: 18, y: -46 },
+];
+
 export function AodOverlay({ open, reading, lastRxAt, severity, eta, onClose }: AodOverlayProps) {
   const [clock, setClock] = useState('');
   const [phoneBat, setPhoneBat] = useState<{ label: string; low: boolean } | null>(null);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [shiftIdx, setShiftIdx] = useState(0);
   const [staleSeconds, setStaleSeconds] = useState(0);
+  const offset = AOD_SHIFT_POINTS[shiftIdx % AOD_SHIFT_POINTS.length];
 
   useEffect(() => {
     if (!open) return;
@@ -29,11 +43,8 @@ export function AodOverlay({ open, reading, lastRxAt, severity, eta, onClose }: 
     updateClock();
     const clockTimer = window.setInterval(updateClock, 1000);
     const shiftTimer = window.setInterval(() => {
-      setOffset({
-        x: Math.round(Math.random() * 24 - 12),
-        y: Math.round(Math.random() * 36 - 18),
-      });
-    }, 60000);
+      setShiftIdx((prev) => (prev + 1) % AOD_SHIFT_POINTS.length);
+    }, 10000);
 
     const nav = navigator as Navigator & {
       getBattery?: () => Promise<{
@@ -96,7 +107,7 @@ export function AodOverlay({ open, reading, lastRxAt, severity, eta, onClose }: 
     >
       <div
         style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
-        className="transition-transform duration-1000"
+        className="transition-transform duration-1000 ease-in-out"
       >
         <div className="mb-5 flex items-center justify-center gap-5 font-mono text-lg text-[#7d8b9c] tabular-nums">
           <span>{clock || '--:--'}</span>
@@ -131,7 +142,7 @@ export function AodOverlay({ open, reading, lastRxAt, severity, eta, onClose }: 
           </>
         )}
 
-        <p className="mt-8 text-xs text-[#4f5d6e]">Tap anywhere to exit Always-On View</p>
+        <p className="mt-8 text-xs text-[#4f5d6e]">Anti-burn-in shift every 10s · Tap anywhere to exit</p>
       </div>
     </div>
   );

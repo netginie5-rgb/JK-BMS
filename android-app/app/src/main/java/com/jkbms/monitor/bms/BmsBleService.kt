@@ -54,8 +54,11 @@ class BmsBleService : Service() {
     companion object {
         const val CH_STATUS = "jk_bms_status"
         const val CH_ALERTS = "jk_bms_alerts"
+        const val CH_HOURLY = "jk_bms_hourly"
         const val NOTIF_STATUS_ID = 1001
         const val NOTIF_ALERT_ID = 2001
+        const val NOTIF_REMOTE_HOURLY_ID = 2002
+        const val REMOTE_HOURLY_INTERVAL_MS = 3_600_000L
 
         private val SERVICE_UUID = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
         private val CHAR_UUID = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
@@ -245,6 +248,15 @@ class BmsBleService : Service() {
                 }
             }
 
+            // Remote Viewer mode: push hourly summary notification with all readings every 1 hour
+            if (s.remoteMode == "viewer" && lastR != null && s.remoteHourlyNotifEnabled) {
+                if (s.remoteLastHourlyNotifMs == 0L) {
+                    saveRemoteHourlyState(s.remoteHourlyNotifEnabled, now)
+                } else if (now - s.remoteLastHourlyNotifMs >= REMOTE_HOURLY_INTERVAL_MS) {
+                    dispatchRemoteHourlyNotification(s, now)
+                }
+            }
+
             handler.postDelayed(this, 1_000L)
         }
     }
@@ -327,6 +339,8 @@ class BmsBleService : Service() {
             remoteWatchId = remoteCfg.watchId,
             remoteIntervalSec = remoteCfg.intervalSec,
             remoteSeq = remoteHostSeq,
+            remoteHourlyNotifEnabled = remoteCfg.hourlyNotifEnabled,
+            remoteLastHourlyNotifMs = remoteCfg.lastHourlyNotifMs,
             remoteStatus = when (remoteCfg.mode) {
                 "host" -> if (initialReading != null) "Publishing…" else "Hosting ready"
                 "viewer" -> "Connecting to stream…"
@@ -542,10 +556,91 @@ class BmsBleService : Service() {
     fun setRemoteIntervalSec(sec: Int) {
         val safe = if (sec in listOf(2, 5, 10)) sec else 2
         val cur = _state.value
-        storage.saveRemoteConfig(BmsStorage.RemoteConfig(cur.remoteMode, cur.remoteHostId, remoteHostSeq, cur.remoteWatchId, safe))
+        storage.saveRemoteConfig(
+            BmsStorage.RemoteConfig(
+                cur.remoteMode, cur.remoteHostId, remoteHostSeq, cur.remoteWatchId, safe,
+                cur.remoteHourlyNotifEnabled, cur.remoteLastHourlyNotifMs,
+            ),
+        )
         lastRemotePullMs = 0L
         lastRemotePushMs = 0L
         _state.update { it.copy(remoteIntervalSec = safe) }
+    }
+
+    private fun saveRemoteHourlyState(enabled: Boolean, lastMs: Long) {
+        val cur = _state.value
+        storage.saveRemoteConfig(
+            BmsStorage.RemoteConfig(
+                cur.remoteMode, cur.remoteHostId, remoteHostSeq, cur.remoteWatchId, cur.remoteIntervalSec,
+                enabled, lastMs,
+            ),
+        )
+        _state.update { it.copy(remoteHourlyNotifEnabled = enabled, remoteLastHourlyNotifMs = lastMs) }
+    }
+
+    fun setRemoteHourlyNotif(enabled: Boolean) {
+        val cur = _state.value
+        val nextLast = if (enabled && cur.remoteLastHourlyNotifMs == 0L) System.currentTimeMillis() else cur.remoteLastHourlyNotifMs
+        saveRemoteHourlyState(enabled, nextLast)
+    }
+
+    fun sendRemoteHourlyReportNow(): Boolean {
+        val s = _state.value
+        if (s.reading == null) return false
+        dispatchRemoteHourlyNotification(s, System.currentTimeMillis())
+        return true
+    }
+
+    private fun dispatchRemoteHourlyNotification(s: BmsUiState, now: Long) {
+        val r = s.reading ?: return
+        val cfg = s.settings
+        val (ringRem, ringCap) = JkProtocol.resolveRingAh(r, cfg.capacityAh)
+        val nomV = JkProtocol.nominalPackVoltage(cfg.cellCount, cfg.ovp)
+        val storedKwh = (ringRem * nomV) / 1000.0
+        val vPctLow = JkProtocol.estimateSocPctFromCellV(r.lowV, cfg.uvp, cfg.ovp)
+        val vEstAh = (vPctLow / 100.0) * cfg.capacityAh
+        val eqCycles = s.lifetime.ahOut / max(1.0, cfg.capacityAh)
+        val cycCount = max(r.cycles.toInt(), kotlin.math.floor(eqCycles).toInt())
+        val ratedCycles = s.identity.ratedCycles.coerceAtLeast(500)
+        val (sohVal, sohSrc) = JkProtocol.resolveSohPct(r, s.capTests, cfg.capacityAh, cycCount, ratedCycles)
+        val maxDrift = s.cellDriftSec.maxByOrNull { it.value }
+        val driftLine = if (maxDrift != null && maxDrift.value >= 1.0) {
+            " · Max Drift C${maxDrift.key + 1}: ${JkProtocol.formatDriftTime(maxDrift.value)}"
+        } else ""
+        val irNow = when {
+            s.remoteMode == "viewer" && s.remoteCellIr.any { it > 0.02 } ->
+                s.remoteCellIr.filter { it > 0.02 }.average()
+            else -> s.dcirMohm
+        }
+        val lines = mutableListOf(
+            "SOC: ${r.socPct}% (${JkProtocol.fmt(ringRem, 0)}/${JkProtocol.fmt(ringCap, 0)} Ah · ${JkProtocol.fmt(storedKwh, 2)} kWh)",
+            "Pack: ${JkProtocol.fmt(r.packV, 2)}V | ${if (r.currentA >= 0) "+" else ""}${JkProtocol.fmt(r.currentA, 1)}A | ${if (r.powerW >= 0) "+" else ""}${JkProtocol.fmt(r.powerW, 0)}W · ${s.etaText}",
+            "SoH: ${sohVal}% ($sohSrc) · Cyc $cycCount/$ratedCycles · V Est: ${JkProtocol.fmt(vEstAh, 0)}Ah (${JkProtocol.fmt(vPctLow, 0)}%)",
+            "Cells: ${JkProtocol.fmt(r.lowV, 3)}–${JkProtocol.fmt(r.highV, 3)}V (Δ${JkProtocol.fmt(r.spreadMv / 1000.0, 3)}V)$driftLine",
+            "Temps: T1 ${JkProtocol.fmt(r.temp1C, 1)}° / T2 ${JkProtocol.fmt(r.temp2C, 1)}° / MOS ${JkProtocol.fmt(r.tempMosC, 1)}°C · BAL ${if (r.balanceActive) "${JkProtocol.fmt(abs(r.balanceA), 2)}A" else "Idle"}",
+        )
+        if (s.usage24h.pts > 0) {
+            lines.add("24h: ${JkProtocol.fmt(s.usage24h.whOut24 / 1000.0, 2)} kWh out / ${JkProtocol.fmt(s.usage24h.whIn24 / 1000.0, 2)} kWh in")
+        }
+        if (irNow != null && irNow > 0.0) {
+            lines.add("IR: ${JkProtocol.fmt(irNow, 2)} mΩ")
+        }
+        if (s.warnings.isNotEmpty()) {
+            lines.add("Warnings: ${s.warnings.joinToString(" · ") { it.title }}")
+        }
+        val epR = epever.state.value.reading
+        if (epR != null) {
+            val pvTxt = epR.pvPower?.let { "${JkProtocol.fmt(it, 0)}W" } ?: "–"
+            val pvKwh = epR.pvTodayKwh?.let { " (${JkProtocol.fmt(it, 2)}kWh)" } ?: ""
+            val grTxt = epR.gridPower?.let { "${JkProtocol.fmt(it, 0)}W" } ?: "–"
+            val ldTxt = epR.loadPower?.let { "${JkProtocol.fmt(it, 0)}W" } ?: "–"
+            lines.add("Inverter: PV $pvTxt$pvKwh · Grid $grTxt · Load $ldTxt")
+        }
+        val title = "JK BMS Hourly · ${r.socPct}% · ${JkProtocol.fmt(r.packV, 2)}V"
+        val body = lines.joinToString("\n")
+        pushHourlyRemoteNotification(title, body)
+        recordAlert(Severity.OK, title, body)
+        saveRemoteHourlyState(s.remoteHourlyNotifEnabled, now)
     }
 
     fun testRemoteConnection() {
@@ -652,7 +747,12 @@ class BmsBleService : Service() {
         val hostId = if (CloudSync.isValidStreamId(cur.remoteHostId)) cur.remoteHostId else CloudSync.generateStreamId()
         lastRemotePushMs = 0L
         lastPushedSig = ""
-        storage.saveRemoteConfig(BmsStorage.RemoteConfig("host", hostId, remoteHostSeq, cur.remoteWatchId, cur.remoteIntervalSec))
+        storage.saveRemoteConfig(
+            BmsStorage.RemoteConfig(
+                "host", hostId, remoteHostSeq, cur.remoteWatchId, cur.remoteIntervalSec,
+                cur.remoteHourlyNotifEnabled, cur.remoteLastHourlyNotifMs,
+            ),
+        )
         _state.update {
             it.copy(
                 remoteMode = "host",
@@ -681,7 +781,13 @@ class BmsBleService : Service() {
         lastRemoteChangeLocalMs = 0L
         val cur = _state.value
         val hostId = cur.remoteHostId.ifBlank { CloudSync.generateStreamId() }
-        storage.saveRemoteConfig(BmsStorage.RemoteConfig("viewer", hostId, remoteHostSeq, code, cur.remoteIntervalSec))
+        val startHourlyMs = if (cur.remoteLastHourlyNotifMs > 0L) cur.remoteLastHourlyNotifMs else System.currentTimeMillis()
+        storage.saveRemoteConfig(
+            BmsStorage.RemoteConfig(
+                "viewer", hostId, remoteHostSeq, code, cur.remoteIntervalSec,
+                cur.remoteHourlyNotifEnabled, startHourlyMs,
+            ),
+        )
         _state.update {
             it.copy(
                 connState = "Remote",
@@ -704,7 +810,12 @@ class BmsBleService : Service() {
         lastRemoteSeenSeq = -1L
         lastRemoteChangeLocalMs = 0L
         lastPushedSig = ""
-        storage.saveRemoteConfig(BmsStorage.RemoteConfig("off", hostId, remoteHostSeq, cur.remoteWatchId, cur.remoteIntervalSec))
+        storage.saveRemoteConfig(
+            BmsStorage.RemoteConfig(
+                "off", hostId, remoteHostSeq, cur.remoteWatchId, cur.remoteIntervalSec,
+                cur.remoteHourlyNotifEnabled, cur.remoteLastHourlyNotifMs,
+            ),
+        )
         _state.update {
             it.copy(
                 remoteMode = "off",
@@ -731,7 +842,13 @@ class BmsBleService : Service() {
         remoteHostSeq = if (isRetry403) max(remoteHostSeq + 60L, nowSec + 60L) else max(remoteHostSeq + 1L, nowSec)
         val seq = remoteHostSeq
         val curInterval = _state.value.remoteIntervalSec
-        storage.saveRemoteConfig(BmsStorage.RemoteConfig("host", hostId, seq, _state.value.remoteWatchId, curInterval))
+        val curState = _state.value
+        storage.saveRemoteConfig(
+            BmsStorage.RemoteConfig(
+                "host", hostId, seq, curState.remoteWatchId, curInterval,
+                curState.remoteHourlyNotifEnabled, curState.remoteLastHourlyNotifMs,
+            ),
+        )
         val extrasJson = CloudSync.buildExtrasJson(_state.value)
         remotePushInFlight = true
         CloudSync.publishSnapshotAsync(
@@ -1521,6 +1638,9 @@ class BmsBleService : Service() {
                     enableVibration(true)
                 },
             )
+            nm.createNotificationChannel(
+                NotificationChannel(CH_HOURLY, "Hourly Remote Summary", NotificationManager.IMPORTANCE_DEFAULT),
+            )
         }
     }
 
@@ -1554,5 +1674,18 @@ class BmsBleService : Service() {
             .setContentIntent(contentPendingIntent())
             .build()
         getSystemService(NotificationManager::class.java).notify(NOTIF_ALERT_ID, n)
+    }
+
+    fun pushHourlyRemoteNotification(title: String, body: String) {
+        val n = NotificationCompat.Builder(this, CH_HOURLY)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle(title)
+            .setContentText(body.lineSequence().firstOrNull() ?: body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent())
+            .build()
+        getSystemService(NotificationManager::class.java).notify(NOTIF_REMOTE_HOURLY_ID, n)
     }
 }

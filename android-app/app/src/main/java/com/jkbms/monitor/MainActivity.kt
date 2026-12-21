@@ -196,6 +196,22 @@ class MainActivity : ComponentActivity() {
                         onTestRemote = {
                             svc.testRemoteConnection()
                         },
+                        onToggleRemoteHourly = { enabled ->
+                            svc.setRemoteHourlyNotif(enabled)
+                            Toast.makeText(
+                                this,
+                                if (enabled) "Hourly remote summary ON" else "Hourly remote summary OFF",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        onSendRemoteHourlyNow = {
+                            val sent = svc.sendRemoteHourlyReportNow()
+                            Toast.makeText(
+                                this,
+                                if (sent) "Hourly summary notification sent" else "No remote reading yet",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
                         onEpeverSelectTransport = { svc.epever.setTransport(it) },
                         onEpeverConnectWifi = { host, port, proto ->
                             svc.promoteToForeground()
@@ -295,6 +311,8 @@ private fun BmsRootScreen(
     onShareRemoteLink: (String) -> Unit,
     onSetRemoteInterval: (Int) -> Unit,
     onTestRemote: () -> Unit,
+    onToggleRemoteHourly: (Boolean) -> Unit,
+    onSendRemoteHourlyNow: () -> Unit,
     onEpeverSelectTransport: (String) -> Unit,
     onEpeverConnectWifi: (String, Int, String) -> Unit,
     onEpeverScanWifiLan: () -> Unit,
@@ -332,6 +350,16 @@ private fun BmsRootScreen(
             }
         }
         permLauncher.launch(perms.toTypedArray())
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+
+    val ensureNotifPermission = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     if (showAod) {
@@ -541,12 +569,23 @@ private fun BmsRootScreen(
                     4 -> RemoteTab(
                         state = state,
                         onStartRemoteHost = onStartRemoteHost,
-                        onStartRemoteWatch = onStartRemoteWatch,
+                        onStartRemoteWatch = { code ->
+                            ensureNotifPermission()
+                            onStartRemoteWatch(code)
+                        },
                         onStopRemote = onStopRemote,
                         onCopyRemoteCode = onCopyRemoteCode,
                         onShareRemoteLink = onShareRemoteLink,
                         onSetRemoteInterval = onSetRemoteInterval,
                         onTestRemote = onTestRemote,
+                        onToggleRemoteHourly = { enabled ->
+                            if (enabled) ensureNotifPermission()
+                            onToggleRemoteHourly(enabled)
+                        },
+                        onSendRemoteHourlyNow = {
+                            ensureNotifPermission()
+                            onSendRemoteHourlyNow()
+                        },
                         onGoLive = { tab = 0 },
                     )
                     5 -> SettingsTab()

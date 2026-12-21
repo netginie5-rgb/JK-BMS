@@ -1,5 +1,7 @@
 package com.jkbms.monitor.ui
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,7 +24,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,9 +40,11 @@ import com.jkbms.monitor.bms.BmsUiState
 import com.jkbms.monitor.bms.JkProtocol
 import com.jkbms.monitor.bms.NotifySettings
 import com.jkbms.monitor.bms.Severity
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
 
 @Composable
 fun AlertsTab(
@@ -260,10 +269,34 @@ fun SettingsTab() {
     }
 }
 
+private val AOD_SHIFT_OFFSETS = listOf(
+    0 to 0,
+    -24 to -44,
+    24 to -28,
+    -26 to 28,
+    24 to 40,
+    0 to -52,
+    -18 to -16,
+    26 to 10,
+    -16 to 48,
+    18 to -46,
+)
+
 @Composable
 fun AodOverlay(state: BmsUiState, onDismiss: () -> Unit) {
     val r = state.reading
     val col = sevColor(state.severity)
+    var shiftIdx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(10_000L)
+            shiftIdx = (shiftIdx + 1) % AOD_SHIFT_OFFSETS.size
+        }
+    }
+    val (targetX, targetY) = AOD_SHIFT_OFFSETS[shiftIdx]
+    val offsetX by animateDpAsState(targetValue = targetX.dp, animationSpec = tween(900), label = "aodX")
+    val offsetY by animateDpAsState(targetValue = targetY.dp, animationSpec = tween(900), label = "aodY")
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -272,10 +305,20 @@ fun AodOverlay(state: BmsUiState, onDismiss: () -> Unit) {
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
+        val contentMod = Modifier.offset(x = offsetX, y = offsetY)
         if (r == null) {
-            Text("Waiting for JK BMS…\nTap anywhere to exit", color = InkMuted, fontSize = 16.sp)
+            Text(
+                "Waiting for JK BMS…\nShift every 10s · Tap anywhere to exit",
+                color = InkMuted,
+                fontSize = 16.sp,
+                modifier = contentMod,
+            )
         } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = contentMod,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     "${r.socPct}%",
                     color = col,
@@ -290,20 +333,20 @@ fun AodOverlay(state: BmsUiState, onDismiss: () -> Unit) {
                     fontSize = 24.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                val vLow = state.settings.uvp * state.settings.cellCount
-                val vHigh = state.settings.ovp * state.settings.cellCount
-                val vPct = JkProtocol.voltageSocPct(r.packV, vLow, vHigh)
+                val cellCount = max(1, state.settings.cellCount)
+                val vPct = JkProtocol.estimateSocPctFromCellV(r.packV / cellCount, state.settings.uvp, state.settings.ovp)
+                val curveLbl = if (state.settings.ovp < 3.8) "LFP curve" else "NMC"
                 Text(
-                    "${signedVal(r.powerW, 0)} W  ·  Δ${JkProtocol.fmt(r.spreadMv, 0)} mV  ·  ${JkProtocol.fmt(r.maxTempC, 1)} °C",
+                    "${signedVal(r.powerW, 0)} W  ·  Δ${JkProtocol.fmt(r.spreadMv / 1000.0, 3)} V  ·  ${JkProtocol.fmt(r.maxTempC, 1)} °C",
                     color = InkSoft,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 15.sp,
                 )
                 Text(
-                    "Volt %: ${JkProtocol.fmt(vPct, 0)}% (${JkProtocol.fmt(vLow, 1)}–${JkProtocol.fmt(vHigh, 1)}V)",
+                    "Volt % ($curveLbl): ${JkProtocol.fmt(vPct, 0)}% · ${JkProtocol.fmt(r.lowV, 3)}–${JkProtocol.fmt(r.highV, 3)}V",
                     color = InfoBlue,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 14.sp,
+                    fontSize = 13.5.sp,
                 )
                 Text(
                     "${r.stateLabel} · ${state.etaText}",
@@ -319,7 +362,7 @@ fun AodOverlay(state: BmsUiState, onDismiss: () -> Unit) {
                     )
                 }
                 Spacer(Modifier.height(24.dp))
-                Text("Tap anywhere to exit Always-On View", color = InkMuted.copy(alpha = 0.6f), fontSize = 11.sp)
+                Text("Anti-burn-in shift every 10s · Tap to exit", color = InkMuted.copy(alpha = 0.6f), fontSize = 11.sp)
             }
         }
     }

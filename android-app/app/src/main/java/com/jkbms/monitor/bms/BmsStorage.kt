@@ -25,6 +25,8 @@ class BmsStorage(context: Context) {
         val hostSeq: Long = 0L,
         val watchId: String = "",
         val intervalSec: Int = 2,
+        val hourlyNotifEnabled: Boolean = true,
+        val lastHourlyNotifMs: Long = 0L,
     )
 
     fun saveRemoteConfig(cfg: RemoteConfig) {
@@ -38,6 +40,8 @@ class BmsStorage(context: Context) {
             .putLong("remote_host_seq", cfg.hostSeq)
             .putString("remote_watch_id", cfg.watchId)
             .putInt("remote_interval_sec", safeInterval)
+            .putBoolean("remote_hourly_notif_enabled", cfg.hourlyNotifEnabled)
+            .putLong("remote_last_hourly_notif_ms", cfg.lastHourlyNotifMs)
             .apply()
     }
 
@@ -50,6 +54,8 @@ class BmsStorage(context: Context) {
             hostSeq = prefs.getLong("remote_host_seq", 0L),
             watchId = prefs.getString("remote_watch_id", "") ?: "",
             intervalSec = safeIv,
+            hourlyNotifEnabled = prefs.getBoolean("remote_hourly_notif_enabled", true),
+            lastHourlyNotifMs = prefs.getLong("remote_last_hourly_notif_ms", 0L),
         )
     }
 

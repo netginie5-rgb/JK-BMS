@@ -302,6 +302,8 @@ data class BmsUiState(
     val remoteIntervalSec: Int = 2,
     val remoteSeq: Long = 0L,
     val remoteDiag: String = "",
+    val remoteHourlyNotifEnabled: Boolean = true,
+    val remoteLastHourlyNotifMs: Long = 0L,
     val settings: BmsSettings = BmsSettings(),
     val notify: NotifySettings = NotifySettings(),
     val identity: BatteryIdentity = BatteryIdentity(),

@@ -156,9 +156,10 @@ fun LiveTab(
         val uvM = (r.lowV - s.uvp) * 1000.0
         val packLowV = s.uvp * s.cellCount
         val packHighV = s.ovp * s.cellCount
-        val vPctPack = JkProtocol.voltageSocPct(r.packV, packLowV, packHighV)
-        val vPctLow = JkProtocol.voltageSocPct(r.lowV, s.uvp, s.ovp)
-        val vPctHigh = JkProtocol.voltageSocPct(r.highV, s.uvp, s.ovp)
+        val vCurveLabel = if (s.ovp < 3.8) "LFP curve" else "NMC"
+        val vPctPack = JkProtocol.estimateSocPctFromCellV(r.packV / max(1, s.cellCount), s.uvp, s.ovp)
+        val vPctLow = JkProtocol.estimateSocPctFromCellV(r.lowV, s.uvp, s.ovp)
+        val vPctHigh = JkProtocol.estimateSocPctFromCellV(r.highV, s.uvp, s.ovp)
         val vEstAh = (vPctLow / 100.0) * s.capacityAh
         val vGapPct = vPctPack - r.socPct
         val vPctCol = if (vPctLow <= s.lowSocPct) BadRed else if (vPctLow <= 25.0) WarnAmber else InfoBlue
@@ -329,7 +330,7 @@ fun LiveTab(
                 }
                 Spacer(Modifier.height(5.dp))
                 LoadBar(
-                    "Volt % (${JkProtocol.fmt(packLowV, 1)}–${JkProtocol.fmt(packHighV, 1)}V)",
+                    "Volt % ($vCurveLabel · ${JkProtocol.fmt(packLowV, 1)}–${JkProtocol.fmt(packHighV, 1)}V)",
                     "Pack ${JkProtocol.fmt(vPctPack, 0)}% · Lo ${JkProtocol.fmt(vPctLow, 0)}% · Hi ${JkProtocol.fmt(vPctHigh, 0)}% (~${JkProtocol.fmt(vEstAh, 0)}Ah)",
                     vPctPack,
                     vPctCol,
@@ -815,6 +816,8 @@ fun RemoteTab(
     onShareRemoteLink: (String) -> Unit,
     onSetRemoteInterval: (Int) -> Unit,
     onTestRemote: () -> Unit,
+    onToggleRemoteHourly: (Boolean) -> Unit,
+    onSendRemoteHourlyNow: () -> Unit,
     onGoLive: () -> Unit,
 ) {
     var watchInput by remember(state.remoteWatchId) { mutableStateOf(state.remoteWatchId) }
@@ -944,6 +947,34 @@ fun RemoteTab(
                         SmallChipButton("Stop", danger = true, onClick = onStopRemote)
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                val nextHourlyMin = if (state.remoteHourlyNotifEnabled && state.remoteLastHourlyNotifMs > 0L) {
+                    max(0L, (state.remoteLastHourlyNotifMs + 3_600_000L - System.currentTimeMillis() + 59_999L) / 60_000L)
+                } else 60L
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SmallChipButton(
+                        if (state.remoteHourlyNotifEnabled) "1h Report ON" else "1h Report OFF",
+                        active = state.remoteHourlyNotifEnabled,
+                    ) { onToggleRemoteHourly(!state.remoteHourlyNotifEnabled) }
+                    if (state.reading != null) {
+                        SmallChipButton("Send Now", onClick = onSendRemoteHourlyNow)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (state.remoteHourlyNotifEnabled && state.remoteMode == "viewer") {
+                        Text(
+                            "Next ${nextHourlyMin}m",
+                            color = InfoBlue,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.5.sp,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "Pushes a full summary notification (SOC, V, A, W, SoH, V Est Ah, cells, temps, IR & inverter) every 1 hour on remote devices.",
+                    color = InkMuted,
+                    fontSize = 10.sp,
+                )
             }
         }
     }

@@ -265,7 +265,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
     const url = cfg.wsUrl.trim();
     if (!url) {
       setShowBridgeOption(true);
-      setStatusNote('For direct WiFi auto-connect, open the Android app (v3.11.0) or enter a local bridge link below.');
+      setStatusNote('For direct WiFi auto-connect, open the Android app (v3.12.0) or enter a local bridge link below.');
       return;
     }
     if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
@@ -320,7 +320,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       };
       ws.onerror = () => {
         setConnState('failed');
-        setStatusNote('Could not reach inverter. Use Android app v3.11.0 for automatic WiFi discovery.');
+        setStatusNote('Could not reach inverter. Use Android app v3.12.0 for automatic WiFi discovery.');
       };
       ws.onclose = () => {
         if (pollTimerRef.current !== null) {
@@ -570,7 +570,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         {cfg.transport === 'wifi' && showBridgeOption && (
           <div className="mt-3 space-y-2 border-t border-[#222d3d] pt-3">
             <p className="text-[11px] text-[#8b99ab]">
-              Browsers require a local bridge for WiFi. For 1-tap automatic WiFi connection with no setup, use the Android app v3.11.0.
+              Browsers require a local bridge for WiFi. For 1-tap automatic WiFi connection with no setup, use the Android app v3.12.0.
             </p>
             <input
               value={cfg.wsUrl}

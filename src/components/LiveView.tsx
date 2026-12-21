@@ -913,7 +913,14 @@ export function LiveView(props: LiveViewProps) {
             <KeyValueRow label="Temperature T1 / T2 / MOS" value={`${r.t1.toFixed(1)} / ${r.t2.toFixed(1)} / ${r.tmos.toFixed(1)} °C`} />
             <KeyValueRow label="Charge level" value={`${r.soc}% (${r.rem.toFixed(1)} of ${r.nom.toFixed(0)} Ah)`} />
             <KeyValueRow label="Cycles / BMS runtime" value={`${r.cyc} / ${formatDaysHours(r.run)}`} />
-            <KeyValueRow label="State of health (BMS)" value={r.soh >= 1 && r.soh <= 100 ? `${r.soh}%` : '–'} />
+            <KeyValueRow
+              label="State of health (BMS)"
+              value={
+                r.soh >= 1 && r.soh <= 100
+                  ? `${r.soh}%${sohInfo.source === 'Est' ? ` (using ${sohInfo.value}% est)` : ''}`
+                  : `– (using ${sohInfo.value}% ${sohInfo.source.toLowerCase()})`
+              }
+            />
             <KeyValueRow
               label="Lifetime throughput (BMS)"
               value={
