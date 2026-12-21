@@ -24,23 +24,34 @@ class BmsStorage(context: Context) {
         val hostId: String = "",
         val hostSeq: Long = 0L,
         val watchId: String = "",
+        val intervalSec: Int = 2,
     )
 
     fun saveRemoteConfig(cfg: RemoteConfig) {
+        val safeInterval = when (cfg.intervalSec) {
+            2, 5, 10 -> cfg.intervalSec
+            else -> 2
+        }
         prefs.edit()
             .putString("remote_mode", cfg.mode)
             .putString("remote_host_id", cfg.hostId)
             .putLong("remote_host_seq", cfg.hostSeq)
             .putString("remote_watch_id", cfg.watchId)
+            .putInt("remote_interval_sec", safeInterval)
             .apply()
     }
 
-    fun loadRemoteConfig(): RemoteConfig = RemoteConfig(
-        mode = prefs.getString("remote_mode", "off") ?: "off",
-        hostId = prefs.getString("remote_host_id", "") ?: "",
-        hostSeq = prefs.getLong("remote_host_seq", 0L),
-        watchId = prefs.getString("remote_watch_id", "") ?: "",
-    )
+    fun loadRemoteConfig(): RemoteConfig {
+        val rawIv = prefs.getInt("remote_interval_sec", 2)
+        val safeIv = if (rawIv in listOf(2, 5, 10)) rawIv else 2
+        return RemoteConfig(
+            mode = prefs.getString("remote_mode", "off") ?: "off",
+            hostId = prefs.getString("remote_host_id", "") ?: "",
+            hostSeq = prefs.getLong("remote_host_seq", 0L),
+            watchId = prefs.getString("remote_watch_id", "") ?: "",
+            intervalSec = safeIv,
+        )
+    }
 
     fun saveSettings(s: BmsSettings) {
         val o = JSONObject().apply {

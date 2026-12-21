@@ -143,6 +143,12 @@ export function lfpCellOcvToSoc(vCell: number): number {
   return 50;
 }
 
+function median(sorted: number[]): number {
+  if (!sorted.length) return 0;
+  const m = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2;
+}
+
 export function computeIrDayMedian(ir: Record<string, IrDayRecord>, key: string): number[] | null {
   const q = ir[key];
   if (!q || !q.s || q.s.length < 3) return null;
@@ -153,7 +159,7 @@ export function computeIrDayMedian(ir: Record<string, IrDayRecord>, key: string)
       .map((x) => x[j])
       .filter((v) => Number.isFinite(v) && v >= 0.02 && v <= 8.0)
       .sort((a, b) => a - b);
-    return sorted.length ? sorted[sorted.length >> 1] : 0;
+    return median(sorted);
   });
   return out.filter((v) => v > 0.02).length >= Math.max(1, Math.ceil(cols / 2)) ? out : null;
 }
@@ -169,7 +175,7 @@ export function getLatestCellIR(ir: Record<string, IrDayRecord>): number[] | nul
       .map((x) => x[j])
       .filter((v) => Number.isFinite(v) && v >= 0.02 && v <= 8.0)
       .sort((a, b) => a - b);
-    return sorted.length ? sorted[sorted.length >> 1] : 0;
+    return median(sorted);
   });
   return out.filter((v) => v > 0.02).length >= Math.max(1, Math.ceil(cols / 2)) ? out : null;
 }
@@ -184,7 +190,7 @@ export function evaluateCells(
   const avg = r.sum / Math.max(1, r.cells.length);
   const irArr = getLatestCellIR(ir);
   const validIr = irArr ? irArr.filter((v) => v > 0.02).sort((a, b) => a - b) : [];
-  const medIR = validIr.length ? validIr[validIr.length >> 1] : 0;
+  const medIR = median(validIr);
 
   const ranks: number[] = [];
   [...r.cells.keys()]
@@ -460,18 +466,25 @@ function formatEtaDuration(hours: number): string {
   return `${Math.floor(totalMin / 1440)}d ${Math.floor((totalMin % 1440) / 60)}h`;
 }
 
-export function computeEtaText(r: BmsReading, cap: number, reservePct = 5): string {
+export function computeEtaText(
+  r: BmsReading,
+  cap: number,
+  reservePct = 5,
+  currentOverrideA?: number,
+): string {
   const { remAh, capAh } = resolveRingAh(r, cap);
+  const effI =
+    currentOverrideA !== undefined && Number.isFinite(currentOverrideA) ? currentOverrideA : r.i;
   const safeReserve = Math.max(0, Math.min(20, reservePct));
-  if (r.i < -0.5) {
+  if (effI < -0.5) {
     const usable = remAh - capAh * (safeReserve / 100);
     if (usable <= 0.1) return `Low (≤${safeReserve}%)`;
-    return `${formatEtaDuration(usable / -r.i)} to ${safeReserve}%`;
+    return `${formatEtaDuration(usable / -effI)} to ${safeReserve}%`;
   }
-  if (r.i > 0.5) {
+  if (effI > 0.5) {
     const need = capAh - remAh;
     if (need <= 0.1 || r.soc >= 100) return 'Full';
-    return `${formatEtaDuration(need / r.i)} to 100%`;
+    return `${formatEtaDuration(need / effI)} to 100%`;
   }
   return 'Standby';
 }
@@ -517,16 +530,16 @@ export function computeUsage24h(
     const s = Math.max(t0, cut);
     if (t1 <= s) continue;
     const h = Math.min((t1 - s) / 3600000, 0.25);
-    const v = +b[1] || 0;
-    const cur = +b[2] || 0;
-    if (cur < 0) {
-      const ah = -cur * h;
+    const avgV = ((+a[1] || 0) + (+b[1] || 0)) / 2;
+    const avgI = ((+a[2] || 0) + (+b[2] || 0)) / 2;
+    if (avgI < -0.15) {
+      const ah = -avgI * h;
       ahOut24 += ah;
-      whOut24 += ah * v;
-    } else if (cur > 0) {
-      const ah = cur * h;
+      whOut24 += ah * avgV;
+    } else if (avgI > 0.15) {
+      const ah = avgI * h;
       ahIn24 += ah;
-      whIn24 += ah * v;
+      whIn24 += ah * avgV;
     }
     pts++;
   }

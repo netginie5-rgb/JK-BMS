@@ -220,6 +220,12 @@ object JkProtocol {
         return (((voltage - lowV) / span) * 100.0).coerceIn(0.0, 100.0)
     }
 
+    private fun median(sorted: List<Double>): Double {
+        if (sorted.isEmpty()) return 0.0
+        val m = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[m] else (sorted[m - 1] + sorted[m]) / 2.0
+    }
+
     fun computeIrDayMedian(ir: Map<String, IrDayRecord>, key: String): List<Double>? {
         val samples = ir[key]?.samples ?: return null
         if (samples.size < 3) return null
@@ -228,7 +234,7 @@ object JkProtocol {
             val sorted = samples.mapNotNull { row ->
                 row.getOrNull(j)?.takeIf { it.isFinite() && it in 0.02..8.0 }
             }.sorted()
-            if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2]
+            median(sorted)
         }
         return if (out.count { it > 0.02 } >= max(1, (cols + 1) / 2)) out else null
     }
@@ -241,7 +247,7 @@ object JkProtocol {
             val sorted = stacked.mapNotNull { row ->
                 row.getOrNull(j)?.takeIf { it.isFinite() && it in 0.02..8.0 }
             }.sorted()
-            if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2]
+            median(sorted)
         }
         return if (out.count { it > 0.02 } >= max(1, (cols + 1) / 2)) out else null
     }
@@ -256,7 +262,7 @@ object JkProtocol {
     ): List<CellStatus> {
         val avg = r.avgCellV
         val irArr = remoteCellIr?.takeIf { it.any { v -> v > 0.02 } } ?: getLatestCellIr(ir)
-        val medIr = irArr?.filter { it > 0.02 }?.sorted()?.let { it.getOrNull(it.size / 2) } ?: 0.0
+        val medIr = irArr?.filter { it > 0.02 }?.sorted()?.let { median(it) } ?: 0.0
 
         val ranks = IntArray(r.cells.size)
         r.cells.indices.sortedByDescending { r.cells[it] }.forEachIndexed { pos, cellIdx ->
@@ -441,20 +447,26 @@ object JkProtocol {
         }
     }
 
-    fun computeEtaText(r: BmsReading, capAh: Double, reservePct: Int = 5): String {
+    fun computeEtaText(
+        r: BmsReading,
+        capAh: Double,
+        reservePct: Int = 5,
+        currentOverrideA: Double? = null,
+    ): String {
         val (remAh, cap) = resolveRingAh(r, capAh)
+        val effI = currentOverrideA?.takeIf { it.isFinite() } ?: r.currentA
         val safeReservePct = reservePct.coerceIn(0, 20)
         return when {
-            r.currentA < -0.5 -> {
+            effI < -0.5 -> {
                 val targetAh = cap * (safeReservePct / 100.0)
                 val usableAh = remAh - targetAh
                 if (usableAh <= 0.1) "Low (≤${safeReservePct}%)"
-                else "${formatEtaDuration(usableAh / -r.currentA)} to ${safeReservePct}%"
+                else "${formatEtaDuration(usableAh / -effI)} to ${safeReservePct}%"
             }
-            r.currentA > 0.5 -> {
+            effI > 0.5 -> {
                 val needAh = cap - remAh
                 if (needAh <= 0.1 || r.socPct >= 100) "Full"
-                else "${formatEtaDuration(needAh / r.currentA)} to 100%"
+                else "${formatEtaDuration(needAh / effI)} to 100%"
             }
             else -> "Standby"
         }
@@ -489,12 +501,14 @@ object JkProtocol {
             val s = max(t0, cut)
             if (t1 <= s) continue
             val h = min((t1 - s) / 3_600_000.0, 0.25)
-            if (b.currentA < 0) {
-                val ah = -b.currentA * h
-                ahOut += ah; whOut += ah * b.packV
-            } else if (b.currentA > 0) {
-                val ah = b.currentA * h
-                ahIn += ah; whIn += ah * b.packV
+            val avgI = (a.currentA + b.currentA) / 2.0
+            val avgV = (a.packV + b.packV) / 2.0
+            if (avgI < -0.15) {
+                val ah = -avgI * h
+                ahOut += ah; whOut += ah * avgV
+            } else if (avgI > 0.15) {
+                val ah = avgI * h
+                ahIn += ah; whIn += ah * avgV
             }
             pts++
         }
@@ -508,6 +522,7 @@ object JkProtocol {
         usage24h: Usage24h,
         dcir: Double?,
         tag: String,
+        ovp: Double = 3.45,
     ): String {
         val ts = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(r.timestampMs))
         val weak = cells.filter { it.severity != Severity.OK }.joinToString(",") { "C${it.index + 1}(${it.label})" }
@@ -515,7 +530,7 @@ object JkProtocol {
             "\nUsed 24h: ${fmt(usage24h.whOut24, 0)} Wh (${fmt(usage24h.whOut24 / 1000.0, 2)} kWh) | In: ${fmt(usage24h.whIn24 / 1000.0, 2)} kWh"
         } else ""
         val irLine = if (dcir != null) "\nIR: ${fmt(dcir, 2)} mΩ" else ""
-        val nomV = nominalPackVoltage(r.cells.size, 3.45)
+        val nomV = nominalPackVoltage(r.cells.size, ovp)
         return "BMS $tag ($ts)\n" +
             "SOC: ${r.socPct}% (${fmt(r.remAh, 1)} Ah / ${fmt((r.remAh * nomV) / 1000.0, 2)} kWh)\n" +
             "Pack: ${fmt(r.packV, 2)}V | ${fmt(r.currentA, 1)}A | ${fmt(r.powerW, 0)}W$used24\n" +

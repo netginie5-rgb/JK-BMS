@@ -265,7 +265,7 @@ export function buildRemoteExtrasJson(opts: {
       payload.dr = Object.fromEntries(drEntries.map(([k, v]) => [k, roundN(v, 0)]));
     }
     const raw = JSON.stringify(payload);
-    return raw.length <= 4096 ? raw : '';
+    return new TextEncoder().encode(raw).length <= 3800 ? raw : '';
   } catch {
     return '';
   }
@@ -292,10 +292,17 @@ export const REMOTE_STORAGE_KEYS = {
   hostStreamId: 'jk_remote_host_id',
   hostSeq: 'jk_remote_host_seq',
   watchStreamId: 'jk_remote_watch_id',
+  intervalSec: 'jk_remote_interval_sec',
 } as const;
 
+export function normalizeStreamId(raw: string): string {
+  const cleaned = raw.trim().replace(/^["'<>`]+|["'<>`]+$/g, '');
+  const m = /[?&]watch=([a-zA-Z0-9_-]{16,64})/.exec(cleaned);
+  return m ? m[1] : cleaned;
+}
+
 export function isValidStreamId(id: string): boolean {
-  return STREAM_ID_REGEX.test(id.trim());
+  return STREAM_ID_REGEX.test(normalizeStreamId(id));
 }
 
 export function generateStreamId(): string {
@@ -377,7 +384,7 @@ export function buildStreamPayload(
     updatedAtMs: Date.now(),
     hostPlatform: 'web',
   };
-  if (extrasJson && extrasJson.length <= 4096) {
+  if (extrasJson && new TextEncoder().encode(extrasJson).length <= 3800) {
     base.extrasJson = extrasJson;
   }
   return base;
@@ -397,7 +404,7 @@ export function subscribeBmsStream(
   onData: (stream: RemoteBmsStream | null) => void,
   onError: (err: Error) => void,
 ): Unsubscribe {
-  const cleanId = streamId.trim();
+  const cleanId = normalizeStreamId(streamId);
   const path = `bms_streams/${cleanId}`;
   return onSnapshot(
     doc(db, 'bms_streams', cleanId),
@@ -536,7 +543,7 @@ export function subscribeEpeverStream(
   onData: (stream: RemoteEpeverStream | null) => void,
   onError: (err: Error) => void,
 ): Unsubscribe {
-  const cleanId = streamId.trim();
+  const cleanId = normalizeStreamId(streamId);
   const path = `epever_streams/${cleanId}`;
   return onSnapshot(
     doc(db, 'epever_streams', cleanId),

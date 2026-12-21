@@ -27,6 +27,7 @@ import {
   buildStreamPayload,
   generateStreamId,
   isValidStreamId,
+  normalizeStreamId,
   publishBmsStream,
   REMOTE_STORAGE_KEYS,
 } from './lib/remoteSync';
@@ -45,12 +46,12 @@ export default function App() {
   const bms = useBmsEngine();
   const initialWatchFromUrl = (() => {
     try {
-      const p = new URLSearchParams(window.location.search).get('watch')?.trim() || '';
+      const p = normalizeStreamId(new URLSearchParams(window.location.search).get('watch') || '');
       if (isValidStreamId(p)) {
         localStorage.setItem(REMOTE_STORAGE_KEYS.watchStreamId, p);
         return p;
       }
-      const saved = localStorage.getItem(REMOTE_STORAGE_KEYS.watchStreamId) || '';
+      const saved = normalizeStreamId(localStorage.getItem(REMOTE_STORAGE_KEYS.watchStreamId) || '');
       return isValidStreamId(saved) ? saved : '';
     } catch {
       return '';
@@ -73,6 +74,14 @@ export default function App() {
     }
   });
   const [hostEnabled, setHostEnabled] = useState(false);
+  const [hostIntervalSec, setHostIntervalSec] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem(REMOTE_STORAGE_KEYS.intervalSec) || '2');
+      return n === 2 || n === 5 || n === 10 ? n : 2;
+    } catch {
+      return 2;
+    }
+  });
   const [hostStatus, setHostStatus] = useState('Idle');
   const [hostLastPushAt, setHostLastPushAt] = useState(0);
   const hostSeqRef = useRef<number>((() => {
@@ -83,6 +92,19 @@ export default function App() {
     }
   })());
   const lastPushRef = useRef<number>(0);
+  const lastPushedSigRef = useRef<string>('');
+
+  const changeHostInterval = (sec: number) => {
+    const safe = sec === 2 || sec === 5 || sec === 10 ? sec : 2;
+    setHostIntervalSec(safe);
+    lastPushRef.current = 0;
+    try {
+      localStorage.setItem(REMOTE_STORAGE_KEYS.intervalSec, String(safe));
+    } catch {
+      // Ignore
+    }
+    bms.showToast(`Remote refresh set to ${safe}s`, 'ok');
+  };
 
   const toggleHost = (enable: boolean) => {
     setHostEnabled(enable);
@@ -98,6 +120,7 @@ export default function App() {
         }
       }
       lastPushRef.current = 0;
+      lastPushedSigRef.current = '';
       setHostStatus('Publishing to cloud…');
       bms.showToast('Remote hosting enabled', 'ok');
     } else {
@@ -109,9 +132,13 @@ export default function App() {
   useEffect(() => {
     if (!hostEnabled || !bms.lastReading) return;
     const now = Date.now();
-    if (now - lastPushRef.current < 8000) return;
+    const intervalMs = hostIntervalSec * 1000;
+    if (now - lastPushRef.current < intervalMs) return;
+    const r = bms.lastReading;
+    const sig = `${r.soc}|${r.pv.toFixed(2)}|${r.i.toFixed(1)}|${r.sp.toFixed(0)}|${bms.protection.severity}|${bms.connState}|${r.chg}|${r.dis}|${r.balActive}`;
+    if (sig === lastPushedSigRef.current && now - lastPushRef.current < 10000) return;
     lastPushRef.current = now;
-    const nextSeq = hostSeqRef.current + 1;
+    const nextSeq = Math.max(hostSeqRef.current + 1, Math.floor(now / 1000));
     hostSeqRef.current = nextSeq;
     try {
       localStorage.setItem(REMOTE_STORAGE_KEYS.hostSeq, String(nextSeq));
@@ -137,7 +164,7 @@ export default function App() {
       hostStreamId,
       nextSeq,
       bms.deviceName || 'JK BMS',
-      bms.lastReading,
+      r,
       bms.settings,
       bms.protection.warnings,
       bms.protection.severity,
@@ -147,15 +174,18 @@ export default function App() {
     );
     publishBmsStream(payload)
       .then(() => {
+        lastPushedSigRef.current = sig;
         setHostLastPushAt(Date.now());
-        setHostStatus('Live');
+        setHostStatus(`Live #${nextSeq}`);
       })
-      .catch(() => {
-        setHostStatus('Sync retry queued');
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        setHostStatus(msg.includes('permission') ? 'Rule/seq retry' : msg.includes('quota') ? 'Quota limit' : 'Sync retry queued');
       });
   }, [
     hostEnabled,
     hostStreamId,
+    hostIntervalSec,
     bms.lastReading,
     bms.deviceName,
     bms.settings,
@@ -356,8 +386,10 @@ export default function App() {
             hostStreamId={hostStreamId}
             hostStatus={hostStatus}
             hostLastPushAt={hostLastPushAt}
+            hostIntervalSec={hostIntervalSec}
             hasLocalReading={Boolean(bms.lastReading)}
             onToggleHost={toggleHost}
+            onChangeHostInterval={changeHostInterval}
             onChangeWatchId={(id) => {
               try {
                 localStorage.setItem(REMOTE_STORAGE_KEYS.watchStreamId, id);

@@ -51,9 +51,17 @@ object CloudSync {
         val irSamples: Int = 0,
         val cellIr: List<Double> = emptyList(),
         val cellDriftSec: Map<Int, Double> = emptyMap(),
+        val seq: Long = 0L,
     )
 
-    fun isValidStreamId(id: String): Boolean = STREAM_REGEX.matches(id.trim())
+    fun normalizeStreamId(raw: String): String {
+        val cleaned = raw.trim().trim('"', '\'', '<', '>', '`')
+        val watchMatch = Regex("[?&]watch=([a-zA-Z0-9_-]{16,64})").find(cleaned)
+        if (watchMatch != null) return watchMatch.groupValues[1]
+        return cleaned
+    }
+
+    fun isValidStreamId(id: String): Boolean = STREAM_REGEX.matches(normalizeStreamId(id))
 
     fun generateStreamId(): String {
         val sb = StringBuilder("jk-")
@@ -64,7 +72,7 @@ object CloudSync {
     }
 
     fun buildWatchUrl(streamId: String): String =
-        "$WEB_WATCH_BASE/?watch=${streamId.trim()}"
+        "$WEB_WATCH_BASE/?watch=${normalizeStreamId(streamId)}"
 
     private fun docUrl(streamId: String): String =
         "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$DATABASE_ID/documents/bms_streams/${streamId.trim()}?key=$API_KEY"
@@ -158,29 +166,35 @@ object CloudSync {
                     put("connState", strField(connState.ifBlank { "Connected" }, 32))
                     put("updatedAtMs", intField(System.currentTimeMillis(), 0L, 9_999_999_999_999L))
                     put("hostPlatform", strField("android", 12))
-                    if (extrasJson.isNotBlank() && extrasJson.length <= 4096) {
-                        put("extrasJson", strField(extrasJson, 4096))
+                    if (extrasJson.isNotBlank() && extrasJson.toByteArray(Charsets.UTF_8).size <= 3800) {
+                        put("extrasJson", strField(extrasJson, 3800))
                     }
                 }
                 val body = JSONObject().put("fields", fields).toString()
 
                 conn = (URL(docUrl(streamId)).openConnection() as HttpURLConnection).apply {
                     requestMethod = "PATCH"
-                    connectTimeout = 7_000
-                    readTimeout = 7_000
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
                     doOutput = true
+                    setRequestProperty("Connection", "keep-alive")
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 }
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
                 if (code in 200..299) {
-                    onDone(true, "Live")
+                    onDone(true, "Live #$seq")
                 } else {
-                    val errText = conn.errorStream?.let { BufferedReader(InputStreamReader(it)).readText() }.orEmpty()
-                    onDone(false, "HTTP $code ${errText.take(60)}")
+                    val label = when (code) {
+                        403 -> "HTTP 403 (rule/seq)"
+                        429 -> "HTTP 429 (quota limit)"
+                        400 -> "HTTP 400 (bad payload)"
+                        else -> "HTTP $code"
+                    }
+                    onDone(false, label)
                 }
             } catch (e: Throwable) {
-                onDone(false, e.message?.take(60) ?: "Network error")
+                onDone(false, e.message?.take(50) ?: "Network error")
             } finally {
                 try { conn?.disconnect() } catch (_: Throwable) {}
             }
@@ -311,7 +325,7 @@ object CloudSync {
                 }
             }
             val raw = o.toString()
-            if (raw.length <= 4096) raw else ""
+            if (raw.toByteArray(Charsets.UTF_8).size <= 3800) raw else ""
         } catch (_: Throwable) {
             ""
         }
@@ -336,21 +350,31 @@ object CloudSync {
         streamId: String,
         onDone: (RemoteSnapshot?, String) -> Unit,
     ) {
-        if (!isValidStreamId(streamId)) {
+        val cleanId = normalizeStreamId(streamId)
+        if (!isValidStreamId(cleanId)) {
             onDone(null, "Invalid pairing code")
             return
         }
         thread(name = "jk-cloud-pull") {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(docUrl(streamId)).openConnection() as HttpURLConnection).apply {
+                conn = (URL(docUrl(cleanId)).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 7_000
-                    readTimeout = 7_000
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    setRequestProperty("Connection", "keep-alive")
                 }
                 val code = conn.responseCode
                 if (code == 404) {
-                    onDone(null, "Waiting for Host phone…")
+                    onDone(null, "Waiting for Host (404 · ${cleanId.take(9)}…)")
+                    return@thread
+                }
+                if (code == 403) {
+                    onDone(null, "Access blocked (HTTP 403)")
+                    return@thread
+                }
+                if (code == 429) {
+                    onDone(null, "Cloud quota limit (HTTP 429)")
                     return@thread
                 }
                 if (code !in 200..299) {
@@ -536,6 +560,7 @@ object CloudSync {
                     } catch (_: Throwable) {
                     }
                 }
+                val remoteSeq = readNum(fields, "seq", 0.0).toLong()
                 onDone(
                     RemoteSnapshot(
                         reading = reading,
@@ -563,11 +588,49 @@ object CloudSync {
                         irSamples = irSamp,
                         cellIr = cellIrList,
                         cellDriftSec = driftMap,
+                        seq = remoteSeq,
                     ),
                     "Live",
                 )
             } catch (e: Throwable) {
                 onDone(null, e.message?.take(60) ?: "Network error")
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    fun probeStreamAsync(
+        streamId: String,
+        onDone: (Int, Long, String) -> Unit,
+    ) {
+        val cleanId = normalizeStreamId(streamId)
+        if (!isValidStreamId(cleanId)) {
+            onDone(0, 0L, "Invalid pairing code (16–64 chars)")
+            return
+        }
+        thread(name = "jk-cloud-probe") {
+            val t0 = System.currentTimeMillis()
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(docUrl(cleanId)).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                }
+                val code = conn.responseCode
+                val ms = max(1L, System.currentTimeMillis() - t0)
+                val note = when (code) {
+                    in 200..299 -> "Host doc found (${ms}ms · HTTP $code)"
+                    404 -> "Cloud OK, no host data yet (${ms}ms · 404)"
+                    403 -> "Blocked by rule (${ms}ms · HTTP 403)"
+                    429 -> "Quota limit hit (${ms}ms · HTTP 429)"
+                    else -> "HTTP $code (${ms}ms)"
+                }
+                onDone(code, ms, note)
+            } catch (e: Throwable) {
+                val ms = max(1L, System.currentTimeMillis() - t0)
+                onDone(-1, ms, "No internet / DNS (${e.message?.take(40) ?: "error"})")
             } finally {
                 try { conn?.disconnect() } catch (_: Throwable) {}
             }
@@ -634,9 +697,10 @@ object CloudSync {
                 val body = JSONObject().put("fields", fields).toString()
                 conn = (URL(epeverDocUrl(streamId)).openConnection() as HttpURLConnection).apply {
                     requestMethod = "PATCH"
-                    connectTimeout = 7_000
-                    readTimeout = 7_000
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
                     doOutput = true
+                    setRequestProperty("Connection", "keep-alive")
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 }
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -654,17 +718,19 @@ object CloudSync {
         streamId: String,
         onDone: (EpeverReading?, Long, String) -> Unit,
     ) {
-        if (!isValidStreamId(streamId)) {
+        val cleanId = normalizeStreamId(streamId)
+        if (!isValidStreamId(cleanId)) {
             onDone(null, 0L, "Invalid pairing code")
             return
         }
         thread(name = "epever-cloud-pull") {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(epeverDocUrl(streamId)).openConnection() as HttpURLConnection).apply {
+                conn = (URL(epeverDocUrl(cleanId)).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 7_000
-                    readTimeout = 7_000
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    setRequestProperty("Connection", "keep-alive")
                 }
                 val code = conn.responseCode
                 if (code == 404) {

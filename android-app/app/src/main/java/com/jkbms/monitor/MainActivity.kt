@@ -189,6 +189,13 @@ class MainActivity : ComponentActivity() {
                                 "Monitor my JK BMS live:\n${CloudSync.buildWatchUrl(code)}\n\nPairing Code (for Android APK): $code",
                             )
                         },
+                        onSetRemoteInterval = { sec ->
+                            svc.setRemoteIntervalSec(sec)
+                            Toast.makeText(this, "Remote refresh set to ${sec}s", Toast.LENGTH_SHORT).show()
+                        },
+                        onTestRemote = {
+                            svc.testRemoteConnection()
+                        },
                         onEpeverSelectTransport = { svc.epever.setTransport(it) },
                         onEpeverConnectWifi = { host, port, proto ->
                             svc.promoteToForeground()
@@ -286,6 +293,8 @@ private fun BmsRootScreen(
     onStopRemote: () -> Unit,
     onCopyRemoteCode: (String) -> Unit,
     onShareRemoteLink: (String) -> Unit,
+    onSetRemoteInterval: (Int) -> Unit,
+    onTestRemote: () -> Unit,
     onEpeverSelectTransport: (String) -> Unit,
     onEpeverConnectWifi: (String, Int, String) -> Unit,
     onEpeverScanWifiLan: () -> Unit,
@@ -536,6 +545,8 @@ private fun BmsRootScreen(
                         onStopRemote = onStopRemote,
                         onCopyRemoteCode = onCopyRemoteCode,
                         onShareRemoteLink = onShareRemoteLink,
+                        onSetRemoteInterval = onSetRemoteInterval,
+                        onTestRemote = onTestRemote,
                         onGoLive = { tab = 0 },
                     )
                     5 -> SettingsTab()

@@ -108,10 +108,17 @@ class BmsBleService : Service() {
     private var lastAlertSig = ""
     private var lastSentMs = 0L
     private var remoteHostSeq = 0L
+    private var epeverHostSeq = 0L
     private var lastRemotePushMs = 0L
     private var lastRemotePullMs = 0L
     private var lastEpeverPushMs = 0L
     private var lastEpeverPullMs = 0L
+    private var lastPushedSig = ""
+    private var lastRemoteSeenSeq = -1L
+    private var lastRemoteChangeLocalMs = 0L
+    private var emaCurrentA: Double? = null
+    @Volatile
+    private var remotePushInFlight = false
     @Volatile
     private var remotePullInFlight = false
     @Volatile
@@ -169,7 +176,7 @@ class BmsBleService : Service() {
                 lastSentMs = now
                 if (now - lastR.timestampMs < 60_000L) {
                     val report = JkProtocol.formatStatusReport(
-                        lastR, s.cells, s.etaText, s.usage24h, s.dcirMohm, "${n.intervalMin}m",
+                        lastR, s.cells, s.etaText, s.usage24h, s.dcirMohm, "${n.intervalMin}m", s.settings.ovp,
                     )
                     AlertRouter.sendExternalAsync(n, report, ::appendDiag)
                 } else {
@@ -180,98 +187,50 @@ class BmsBleService : Service() {
                 }
             }
 
-            // Remote Viewer mode: poll Firestore cloud snapshot every 5s
-            if (s.remoteMode == "viewer" && CloudSync.isValidStreamId(s.remoteWatchId) &&
-                !remotePullInFlight && now - lastRemotePullMs >= 5_000L
+            val intervalMs = (s.remoteIntervalSec.coerceIn(2, 10)) * 1_000L
+
+            // Remote Host mode: heartbeat publish so saved/paused/live data is always reachable by viewers
+            if (s.remoteMode == "host" && CloudSync.isValidStreamId(s.remoteHostId) &&
+                lastR != null && !remotePushInFlight && now - lastRemotePushMs >= intervalMs
             ) {
-                lastRemotePullMs = now
-                remotePullInFlight = true
-                CloudSync.fetchSnapshotAsync(s.remoteWatchId) { snap, msg ->
-                    remotePullInFlight = false
-                    if (snap != null) {
-                        val age = max(0L, (System.currentTimeMillis() - snap.updatedAtMs) / 1000L)
-                        val isStale = age > 25L
-                        val mergedSettings = _state.value.settings.copy(
-                            cellCount = snap.cellCount,
-                            capacityAh = snap.capacityAh,
-                            ovp = snap.ovp,
-                            uvp = snap.uvp,
-                        )
-                        val cells = JkProtocol.evaluateCells(
-                            snap.reading,
-                            mergedSettings,
-                            emptyMap(),
-                            hiCounts,
-                            loCounts,
-                            remoteCellIr = snap.cellIr.takeIf { it.isNotEmpty() },
-                        )
-                        val warnPair = JkProtocol.evaluateWarnings(snap.reading, mergedSettings, cells)
-                        lastRxMs = snap.updatedAtMs
-                        val todayKey = JkProtocol.todayKey()
-                        _state.update { cur ->
-                            if (cur.remoteMode != "viewer") cur
-                            else cur.copy(
-                                connState = if (isStale) "Remote (Stale)" else "Remote",
-                                deviceName = snap.deviceName,
-                                reading = snap.reading,
-                                isSavedSnapshot = isStale,
-                                settings = mergedSettings,
-                                cells = cells,
-                                cellDriftSec = if (snap.cellDriftSec.isNotEmpty()) snap.cellDriftSec else cur.cellDriftSec,
-                                warnings = warnPair.first,
-                                severity = if (snap.severity == Severity.CRITICAL) Severity.CRITICAL else warnPair.second,
-                                etaText = snap.etaText,
-                                powerHistory = (cur.powerHistory + snap.reading.powerW).takeLast(90),
-                                lastRxMs = snap.updatedAtMs,
-                                lastRxAgeSec = age,
-                                remoteStatus = if (isStale) "STALE (${age}s)" else "LIVE (${age}s)",
-                                remoteLastSyncMs = System.currentTimeMillis(),
-                                remoteHostPlatform = snap.hostPlatform,
-                                remoteWarningSummary = snap.warningSummary,
-                                remoteIrSamples = snap.irSamples,
-                                remoteCellIr = snap.cellIr,
-                                days = snap.todayDay?.let { mapOf(todayKey to it) } ?: cur.days,
-                                sessionAhIn = snap.sessionAhIn,
-                                sessionAhOut = snap.sessionAhOut,
-                                fullCycleDrawnAh = snap.fullCycleDrawnAh,
-                                usage24h = snap.usage24h ?: cur.usage24h,
-                                actual = snap.actual ?: cur.actual,
-                                lifetime = snap.lifetime ?: cur.lifetime,
-                                deviceInfo = snap.deviceInfo ?: cur.deviceInfo,
-                                identity = snap.identity ?: cur.identity,
-                                dcirMohm = snap.dcirMohm ?: cur.dcirMohm,
-                                irEvents = if (snap.irEvents > 0) snap.irEvents else cur.irEvents,
-                                statusNote = "Watching ${snap.deviceName} remotely (${snap.hostPlatform}).",
-                            )
-                        }
-                    } else {
-                        _state.update { cur ->
-                            if (cur.remoteMode != "viewer") cur
-                            else cur.copy(remoteStatus = msg)
-                        }
-                    }
+                val sig = buildPushSig(lastR, s.severity, s.connState)
+                val changed = sig != lastPushedSig
+                if (changed || now - lastRemotePushMs >= 10_000L) {
+                    lastRemotePushMs = now
+                    pushRemoteNow(
+                        s.remoteHostId, lastR, s.settings, s.warnings, s.severity, s.etaText,
+                        s.deviceName.ifBlank { "JK BMS" }, s.connState, sig,
+                    )
                 }
             }
 
-            // Remote Host mode: also publish live EPEVER inverter snapshot every 5s
+            // Remote Viewer mode: poll Firestore cloud snapshot at configured interval (default 2s)
+            if (s.remoteMode == "viewer" && CloudSync.isValidStreamId(s.remoteWatchId) &&
+                !remotePullInFlight && now - lastRemotePullMs >= intervalMs
+            ) {
+                pullRemoteNow(s.remoteWatchId)
+            }
+
+            // Remote Host mode: also publish live EPEVER inverter snapshot at configured interval
             if (s.remoteMode == "host" && CloudSync.isValidStreamId(s.remoteHostId) &&
-                now - lastEpeverPushMs >= 5_000L
+                now - lastEpeverPushMs >= intervalMs
             ) {
                 val epState = epever.state.value
                 val epReading = epState.reading
                 if (epState.connState == "Connected" && epReading != null) {
                     lastEpeverPushMs = now
+                    epeverHostSeq = max(epeverHostSeq + 1L, now / 1_000L)
                     CloudSync.publishEpeverSnapshotAsync(
                         streamId = s.remoteHostId,
-                        seq = now,
+                        seq = epeverHostSeq,
                         r = epReading,
                     ) { _, _ -> }
                 }
             }
 
-            // Remote Viewer mode: also pull remote EPEVER inverter snapshot every 5s
+            // Remote Viewer mode: also pull remote EPEVER inverter snapshot at configured interval
             if (s.remoteMode == "viewer" && CloudSync.isValidStreamId(s.remoteWatchId) &&
-                !epeverPullInFlight && now - lastEpeverPullMs >= 5_000L
+                !epeverPullInFlight && now - lastEpeverPullMs >= intervalMs
             ) {
                 val epConn = epever.state.value.connState
                 if (epConn != "Connected" && epConn != "Connecting" && epConn != "Scanning") {
@@ -366,8 +325,10 @@ class BmsBleService : Service() {
             remoteMode = remoteCfg.mode,
             remoteHostId = hostId,
             remoteWatchId = remoteCfg.watchId,
+            remoteIntervalSec = remoteCfg.intervalSec,
+            remoteSeq = remoteHostSeq,
             remoteStatus = when (remoteCfg.mode) {
-                "host" -> "Hosting ready"
+                "host" -> if (initialReading != null) "Publishing…" else "Hosting ready"
                 "viewer" -> "Connecting to stream…"
                 else -> "Off"
             },
@@ -385,6 +346,13 @@ class BmsBleService : Service() {
         )
         if (remoteCfg.mode == "viewer" && CloudSync.isValidStreamId(remoteCfg.watchId)) {
             promoteToForeground()
+            pullRemoteNow(remoteCfg.watchId)
+        } else if (remoteCfg.mode == "host" && initialReading != null && CloudSync.isValidStreamId(hostId)) {
+            pushRemoteNow(
+                hostId, initialReading, settings, initialWarnPair.first, initialWarnPair.second,
+                initialEta, lastDev?.second?.ifBlank { "JK BMS" } ?: "JK BMS", "Snapshot",
+                buildPushSig(initialReading, initialWarnPair.second, "Snapshot"),
+            )
         }
         handler.postDelayed(tickRunnable, 1_000L)
     }
@@ -568,33 +536,152 @@ class BmsBleService : Service() {
         _state.update { it.copy(logSamples = emptyList()) }
     }
 
+    private fun buildPushSig(r: BmsReading, sev: Severity, connState: String): String =
+        "${r.socPct}|${JkProtocol.fmt(r.packV, 2)}|${JkProtocol.fmt(r.currentA, 1)}|${JkProtocol.fmt(r.spreadMv, 0)}|${sev.name}|$connState|${r.chargeOn}|${r.dischargeOn}|${r.balanceActive}"
+
+    fun setRemoteIntervalSec(sec: Int) {
+        val safe = if (sec in listOf(2, 5, 10)) sec else 2
+        val cur = _state.value
+        storage.saveRemoteConfig(BmsStorage.RemoteConfig(cur.remoteMode, cur.remoteHostId, remoteHostSeq, cur.remoteWatchId, safe))
+        lastRemotePullMs = 0L
+        lastRemotePushMs = 0L
+        _state.update { it.copy(remoteIntervalSec = safe) }
+    }
+
+    fun testRemoteConnection() {
+        val cur = _state.value
+        val targetId = when (cur.remoteMode) {
+            "viewer" -> cur.remoteWatchId.ifBlank { cur.remoteHostId }
+            else -> cur.remoteHostId.ifBlank { cur.remoteWatchId }
+        }
+        _state.update { it.copy(remoteDiag = "Checking cloud…") }
+        CloudSync.probeStreamAsync(targetId) { _, _, note ->
+            _state.update { it.copy(remoteDiag = note) }
+        }
+    }
+
+    private fun pullRemoteNow(rawWatchId: String) {
+        val watchId = CloudSync.normalizeStreamId(rawWatchId)
+        if (!CloudSync.isValidStreamId(watchId) || remotePullInFlight) return
+        val nowReq = System.currentTimeMillis()
+        lastRemotePullMs = nowReq
+        remotePullInFlight = true
+        CloudSync.fetchSnapshotAsync(watchId) { snap, msg ->
+            remotePullInFlight = false
+            val nowLocal = System.currentTimeMillis()
+            if (snap != null) {
+                val advanced = snap.seq > lastRemoteSeenSeq || lastRemoteSeenSeq < 0L
+                if (advanced) {
+                    val firstSight = lastRemoteSeenSeq < 0L
+                    lastRemoteSeenSeq = snap.seq
+                    lastRemoteChangeLocalMs = if (firstSight && snap.updatedAtMs > 0L && abs(nowLocal - snap.updatedAtMs) > 60_000L && nowLocal > snap.updatedAtMs) {
+                        snap.updatedAtMs
+                    } else {
+                        nowLocal
+                    }
+                }
+                val age = if (lastRemoteChangeLocalMs > 0L) max(0L, (nowLocal - lastRemoteChangeLocalMs) / 1000L) else 0L
+                val staleLimit = max(20L, (_state.value.remoteIntervalSec.toLong()) * 6L)
+                val isStale = age > staleLimit
+                val mergedSettings = _state.value.settings.copy(
+                    cellCount = snap.cellCount,
+                    capacityAh = snap.capacityAh,
+                    ovp = snap.ovp,
+                    uvp = snap.uvp,
+                )
+                val cells = JkProtocol.evaluateCells(
+                    snap.reading,
+                    mergedSettings,
+                    emptyMap(),
+                    hiCounts,
+                    loCounts,
+                    remoteCellIr = snap.cellIr.takeIf { it.isNotEmpty() },
+                )
+                val warnPair = JkProtocol.evaluateWarnings(snap.reading, mergedSettings, cells)
+                lastRxMs = lastRemoteChangeLocalMs.takeIf { it > 0L } ?: nowLocal
+                val todayKey = JkProtocol.todayKey()
+                _state.update { cur ->
+                    if (cur.remoteMode != "viewer") cur
+                    else cur.copy(
+                        connState = if (isStale) "Remote (Stale)" else "Remote",
+                        deviceName = snap.deviceName,
+                        reading = snap.reading,
+                        isSavedSnapshot = isStale,
+                        settings = mergedSettings,
+                        cells = cells,
+                        cellDriftSec = if (snap.cellDriftSec.isNotEmpty()) snap.cellDriftSec else cur.cellDriftSec,
+                        warnings = warnPair.first,
+                        severity = if (snap.severity == Severity.CRITICAL) Severity.CRITICAL else warnPair.second,
+                        etaText = snap.etaText,
+                        powerHistory = (cur.powerHistory + snap.reading.powerW).takeLast(90),
+                        lastRxMs = lastRxMs,
+                        lastRxAgeSec = age,
+                        remoteStatus = if (isStale) "STALE (${age}s)" else "LIVE (${age}s)",
+                        remoteLastSyncMs = nowLocal,
+                        remoteSeq = snap.seq,
+                        remoteDiag = "OK · #${snap.seq} · ${cur.remoteIntervalSec}s poll",
+                        remoteHostPlatform = snap.hostPlatform,
+                        remoteWarningSummary = snap.warningSummary,
+                        remoteIrSamples = snap.irSamples,
+                        remoteCellIr = snap.cellIr,
+                        days = snap.todayDay?.let { mapOf(todayKey to it) } ?: cur.days,
+                        sessionAhIn = snap.sessionAhIn,
+                        sessionAhOut = snap.sessionAhOut,
+                        fullCycleDrawnAh = snap.fullCycleDrawnAh,
+                        usage24h = snap.usage24h ?: cur.usage24h,
+                        actual = snap.actual ?: cur.actual,
+                        lifetime = snap.lifetime ?: cur.lifetime,
+                        deviceInfo = snap.deviceInfo ?: cur.deviceInfo,
+                        identity = snap.identity ?: cur.identity,
+                        dcirMohm = snap.dcirMohm ?: cur.dcirMohm,
+                        irEvents = if (snap.irEvents > 0) snap.irEvents else cur.irEvents,
+                        statusNote = "Watching ${snap.deviceName} remotely (${snap.hostPlatform}).",
+                    )
+                }
+            } else {
+                _state.update { cur ->
+                    if (cur.remoteMode != "viewer") cur
+                    else cur.copy(remoteStatus = msg, remoteDiag = msg)
+                }
+            }
+        }
+    }
+
     fun startRemoteHost() {
         val cur = _state.value
         val hostId = if (CloudSync.isValidStreamId(cur.remoteHostId)) cur.remoteHostId else CloudSync.generateStreamId()
         lastRemotePushMs = 0L
-        storage.saveRemoteConfig(BmsStorage.RemoteConfig("host", hostId, remoteHostSeq, cur.remoteWatchId))
+        lastPushedSig = ""
+        storage.saveRemoteConfig(BmsStorage.RemoteConfig("host", hostId, remoteHostSeq, cur.remoteWatchId, cur.remoteIntervalSec))
         _state.update {
             it.copy(
                 remoteMode = "host",
                 remoteHostId = hostId,
                 remoteStatus = if (it.reading != null) "Publishing…" else "Waiting for BMS",
+                remoteDiag = if (it.reading != null) "Sending first snapshot…" else "Connect JK BMS over Bluetooth to publish",
             )
         }
         cur.reading?.let { r ->
-            pushRemoteNow(hostId, r, cur.settings, cur.warnings, cur.severity, cur.etaText, cur.deviceName, cur.connState)
+            pushRemoteNow(
+                hostId, r, cur.settings, cur.warnings, cur.severity, cur.etaText,
+                cur.deviceName, cur.connState, buildPushSig(r, cur.severity, cur.connState),
+            )
         }
     }
 
     fun startRemoteWatch(rawCode: String): Boolean {
-        val code = rawCode.trim()
+        val code = CloudSync.normalizeStreamId(rawCode)
         if (!CloudSync.isValidStreamId(code)) {
-            _state.update { it.copy(remoteStatus = "Invalid code (16–64 chars)") }
+            _state.update { it.copy(remoteStatus = "Invalid code (16–64 chars)", remoteDiag = "Paste jk-… code or watch link") }
             return false
         }
         disconnectUser()
         lastRemotePullMs = 0L
-        val hostId = _state.value.remoteHostId.ifBlank { CloudSync.generateStreamId() }
-        storage.saveRemoteConfig(BmsStorage.RemoteConfig("viewer", hostId, remoteHostSeq, code))
+        lastRemoteSeenSeq = -1L
+        lastRemoteChangeLocalMs = 0L
+        val cur = _state.value
+        val hostId = cur.remoteHostId.ifBlank { CloudSync.generateStreamId() }
+        storage.saveRemoteConfig(BmsStorage.RemoteConfig("viewer", hostId, remoteHostSeq, code, cur.remoteIntervalSec))
         _state.update {
             it.copy(
                 connState = "Remote",
@@ -602,21 +689,27 @@ class BmsBleService : Service() {
                 remoteHostId = hostId,
                 remoteWatchId = code,
                 remoteStatus = "Connecting…",
+                remoteDiag = "Fetching ${code.take(9)}…",
                 statusNote = "Connecting to remote battery stream…",
             )
         }
         promoteToForeground()
+        pullRemoteNow(code)
         return true
     }
 
     fun stopRemote() {
         val cur = _state.value
         val hostId = cur.remoteHostId.ifBlank { CloudSync.generateStreamId() }
-        storage.saveRemoteConfig(BmsStorage.RemoteConfig("off", hostId, remoteHostSeq, cur.remoteWatchId))
+        lastRemoteSeenSeq = -1L
+        lastRemoteChangeLocalMs = 0L
+        lastPushedSig = ""
+        storage.saveRemoteConfig(BmsStorage.RemoteConfig("off", hostId, remoteHostSeq, cur.remoteWatchId, cur.remoteIntervalSec))
         _state.update {
             it.copy(
                 remoteMode = "off",
                 remoteStatus = "Off",
+                remoteDiag = "",
                 connState = if (gatt != null) "Connected" else "Disconnected",
             )
         }
@@ -631,11 +724,16 @@ class BmsBleService : Service() {
         eta: String,
         devName: String,
         connState: String,
+        sig: String = "",
+        isRetry403: Boolean = false,
     ) {
-        remoteHostSeq++
+        val nowSec = System.currentTimeMillis() / 1_000L
+        remoteHostSeq = if (isRetry403) max(remoteHostSeq + 60L, nowSec + 60L) else max(remoteHostSeq + 1L, nowSec)
         val seq = remoteHostSeq
-        storage.saveRemoteConfig(BmsStorage.RemoteConfig("host", hostId, seq, _state.value.remoteWatchId))
+        val curInterval = _state.value.remoteIntervalSec
+        storage.saveRemoteConfig(BmsStorage.RemoteConfig("host", hostId, seq, _state.value.remoteWatchId, curInterval))
         val extrasJson = CloudSync.buildExtrasJson(_state.value)
+        remotePushInFlight = true
         CloudSync.publishSnapshotAsync(
             streamId = hostId,
             seq = seq,
@@ -648,11 +746,19 @@ class BmsBleService : Service() {
             connState = connState,
             extrasJson = extrasJson,
         ) { ok, msg ->
+            remotePushInFlight = false
+            if (!ok && !isRetry403 && msg.contains("403")) {
+                pushRemoteNow(hostId, r, cfg, warnings, sev, eta, devName, connState, sig, isRetry403 = true)
+                return@publishSnapshotAsync
+            }
+            if (ok && sig.isNotEmpty()) lastPushedSig = sig
             _state.update { cur ->
                 if (cur.remoteMode != "host") cur
                 else cur.copy(
                     remoteStatus = if (ok) "Live" else "Retry: $msg",
                     remoteLastSyncMs = if (ok) System.currentTimeMillis() else cur.remoteLastSyncMs,
+                    remoteSeq = if (ok) seq else cur.remoteSeq,
+                    remoteDiag = if (ok) "Published #$seq (${cur.remoteIntervalSec}s)" else msg,
                 )
             }
         }
@@ -692,7 +798,7 @@ class BmsBleService : Service() {
         }
         lastSentMs = System.currentTimeMillis()
         _state.update { it.copy(reportStatus = "Routing…") }
-        val report = JkProtocol.formatStatusReport(r, s.cells, s.etaText, s.usage24h, s.dcirMohm, "now")
+        val report = JkProtocol.formatStatusReport(r, s.cells, s.etaText, s.usage24h, s.dcirMohm, "now", s.settings.ovp)
         AlertRouter.sendExternalAsync(s.notify, report, ::appendDiag) { ok, msg ->
             _state.update { it.copy(reportStatus = if (ok) "Report Sent" else "Failed: $msg") }
         }
@@ -1051,15 +1157,17 @@ class BmsBleService : Service() {
             val avgI = (prev.currentA + r.currentA) / 2.0
             val avgV = (prev.packV + r.packV) / 2.0
             if (dtHr > 0.0) {
-                if (avgI > 0.0) {
+                if (avgI > 0.15) {
                     val ah = avgI * dtHr
                     ai += ah; wi += ah * avgV; sessIn += ah
-                } else if (avgI < 0.0) {
+                } else if (avgI < -0.15) {
                     val ah = -avgI * dtHr
                     ao += ah; wo += ah * avgV; sessOut += ah
                 }
                 fullCycleDrawn?.let { drawn ->
-                    fullCycleDrawn = drawn - avgI * dtHr
+                    if (abs(avgI) > 0.15) {
+                        fullCycleDrawn = drawn - avgI * dtHr
+                    }
                     fullCycleSamples++
                     fullCycleTempSum += r.temp1C
                     fullCycleCurSum += avgI
@@ -1161,21 +1269,24 @@ class BmsBleService : Service() {
             fullCycleDrawn = null
         }
 
-        // Lifetime stats
+        // Lifetime stats (trapezoidal integration with shunt noise deadband)
         var lf = s.lifetime
         if (prev != null) {
-            val ds = min((r.timestampMs - prev.timestampMs) / 1000.0, 10.0)
-            if (ds > 0) {
+            val ds = ((r.timestampMs - prev.timestampMs) / 1000.0).coerceIn(0.0, 15.0)
+            if (ds > 0.0) {
+                val avgI = (prev.currentA + r.currentA) / 2.0
+                val avgV = (prev.packV + r.packV) / 2.0
+                val dHr = ds / 3600.0
                 lf = lf.copy(
                     connSec = lf.connSec + ds,
                     firstMs = if (lf.firstMs == 0L) prev.timestampMs else lf.firstMs,
-                    chgSec = lf.chgSec + if (r.currentA > 0.5) ds else 0.0,
-                    disSec = lf.disSec + if (r.currentA < -0.5) ds else 0.0,
-                    idleSec = lf.idleSec + if (abs(r.currentA) <= 0.5) ds else 0.0,
-                    ahIn = lf.ahIn + if (r.currentA > 0.5) r.currentA * ds / 3600.0 else 0.0,
-                    whIn = lf.whIn + if (r.currentA > 0.5) r.currentA * r.packV * ds / 3600.0 else 0.0,
-                    ahOut = lf.ahOut + if (r.currentA < -0.5) -r.currentA * ds / 3600.0 else 0.0,
-                    whOut = lf.whOut + if (r.currentA < -0.5) -r.currentA * r.packV * ds / 3600.0 else 0.0,
+                    chgSec = lf.chgSec + if (avgI > 0.5) ds else 0.0,
+                    disSec = lf.disSec + if (avgI < -0.5) ds else 0.0,
+                    idleSec = lf.idleSec + if (abs(avgI) <= 0.5) ds else 0.0,
+                    ahIn = lf.ahIn + if (avgI > 0.15) avgI * dHr else 0.0,
+                    whIn = lf.whIn + if (avgI > 0.15) avgI * avgV * dHr else 0.0,
+                    ahOut = lf.ahOut + if (avgI < -0.15) -avgI * dHr else 0.0,
+                    whOut = lf.whOut + if (avgI < -0.15) -avgI * avgV * dHr else 0.0,
                 )
             }
         }
@@ -1224,7 +1335,10 @@ class BmsBleService : Service() {
                 var status = act.status
                 var calLbl = act.lastCalLabel
 
-                if (iAvg >= 0) {
+                if (abs(iAvg) <= 0.15) {
+                    rest += dtSec
+                    status = "Resting (deadband)"
+                } else if (iAvg > 0.15) {
                     val dAh = iAvg * dtHr; val dWh = vAvg * dAh
                     ahIn += dAh; whIn += dWh; netAh += dAh; netWh += dWh
                     rem += dAh * act.coulombEff
@@ -1260,10 +1374,19 @@ class BmsBleService : Service() {
             }
         }
 
+        // Smooth current EMA for steady, accurate ETA estimates
+        val prevEma = emaCurrentA
+        val nextEma = if (prevEma == null || prevEma * r.currentA < 0.0 || abs(r.currentA - prevEma) > 15.0) {
+            r.currentA
+        } else {
+            prevEma * 0.75 + r.currentA * 0.25
+        }
+        emaCurrentA = nextEma
+
         val cells = JkProtocol.evaluateCells(r, cfg, irMap, hiCounts, loCounts)
         val (warnings, sev) = JkProtocol.evaluateWarnings(r, cfg, cells)
         val usage24h = JkProtocol.computeUsage24h(tcapHist, logs, r)
-        val eta = JkProtocol.computeEtaText(r, cfg.capacityAh)
+        val eta = JkProtocol.computeEtaText(r, cfg.capacityAh, currentOverrideA = nextEma)
         val pwrHist = (s.powerHistory + r.powerW).takeLast(90)
 
         prev2Reading = prev
@@ -1308,16 +1431,19 @@ class BmsBleService : Service() {
             persistAll()
         }
 
-        // Cloud Remote Hosting: publish every 8s (or immediately on critical warning change)
+        // Cloud Remote Hosting: publish at configured interval (default 2s), or immediately on critical alert
         val curRemote = _state.value
-        if (curRemote.remoteMode == "host" && CloudSync.isValidStreamId(curRemote.remoteHostId)) {
+        if (curRemote.remoteMode == "host" && CloudSync.isValidStreamId(curRemote.remoteHostId) && !remotePushInFlight) {
             val critSig = warnings.joinToString("|") { it.title }
             val urgent = sev == Severity.CRITICAL && critSig != lastAlertSig
-            if (urgent || r.timestampMs - lastRemotePushMs >= 8_000L) {
+            val intervalMs = (curRemote.remoteIntervalSec.coerceIn(2, 10)) * 1_000L
+            val sig = buildPushSig(r, sev, "Connected")
+            val changed = sig != lastPushedSig
+            if (urgent || (r.timestampMs - lastRemotePushMs >= intervalMs && (changed || r.timestampMs - lastRemotePushMs >= 10_000L))) {
                 lastRemotePushMs = r.timestampMs
                 pushRemoteNow(
                     curRemote.remoteHostId, r, cfg, warnings, sev, eta,
-                    curRemote.deviceName.ifBlank { "JK BMS" }, "Connected",
+                    curRemote.deviceName.ifBlank { "JK BMS" }, "Connected", sig,
                 )
             }
         }
@@ -1332,7 +1458,7 @@ class BmsBleService : Service() {
             lastSentMs = now
             if (n.mode != "none") {
                 AlertRouter.sendExternalAsync(
-                    n, JkProtocol.formatStatusReport(r, cells, eta, usage24h, nextDcir, "monitoring started"), ::appendDiag,
+                    n, JkProtocol.formatStatusReport(r, cells, eta, usage24h, nextDcir, "monitoring started", cfg.ovp), ::appendDiag,
                 )
             }
         }
@@ -1346,7 +1472,7 @@ class BmsBleService : Service() {
             if (n.soundAlert) playTone(critical = true)
             if (n.mode != "none") {
                 val msg = "ALERT\n${warnings.joinToString("\n") { it.title }}\n\n" +
-                    JkProtocol.formatStatusReport(r, cells, eta, usage24h, nextDcir, "alert")
+                    JkProtocol.formatStatusReport(r, cells, eta, usage24h, nextDcir, "alert", cfg.ovp)
                 AlertRouter.sendExternalAsync(n, msg, ::appendDiag)
             }
         } else if (!isCrit && lastAlertSig.isNotEmpty()) {
@@ -1354,7 +1480,7 @@ class BmsBleService : Service() {
             recordAlert(Severity.OK, "Protection status cleared", "All battery readings returned to safe bounds.")
             if (n.systemNotify) pushAlertNotification("JK BMS Normal", "All readings are back within safe bounds.", Severity.OK)
             if (n.mode != "none") {
-                val msg = "OK\n\n" + JkProtocol.formatStatusReport(r, cells, eta, usage24h, nextDcir, "normal")
+                val msg = "OK\n\n" + JkProtocol.formatStatusReport(r, cells, eta, usage24h, nextDcir, "normal", cfg.ovp)
                 AlertRouter.sendExternalAsync(n, msg, ::appendDiag)
             }
         }

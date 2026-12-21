@@ -227,6 +227,7 @@ export function useBmsEngine() {
   const lastAlertRef = useRef<number>(0);
   const alertSigRef = useRef<string>('');
   const dcirRef = useRef<number | null>(null);
+  const emaCurrentRef = useRef<number | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const silentAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -417,19 +418,21 @@ export function useBmsEngine() {
         const avgI = (prev.i + r.i) / 2;
         const avgV = (prev.pv + r.pv) / 2;
         if (dt > 0) {
-          if (avgI > 0) {
+          if (avgI > 0.15) {
             const ah = avgI * dt;
             d.ai += ah;
             d.wi += ah * avgV;
             setSessionAhIn((v) => v + ah);
-          } else if (avgI < 0) {
+          } else if (avgI < -0.15) {
             const ah = -avgI * dt;
             d.ao += ah;
             d.wo += ah * avgV;
             setSessionAhOut((v) => v + ah);
           }
           if (fullCycleRef.current) {
-            fullCycleRef.current.drawn -= avgI * dt;
+            if (Math.abs(avgI) > 0.15) {
+              fullCycleRef.current.drawn -= avgI * dt;
+            }
             fullCycleRef.current.n++;
             fullCycleRef.current.T += r.t1;
             fullCycleRef.current.I += avgI;
@@ -566,23 +569,25 @@ export function useBmsEngine() {
         setFullCycleDrawn(null);
       }
 
-      // Lifetime stats
+      // Lifetime stats (trapezoidal integration with shunt noise deadband)
       if (prev) {
-        const ds = Math.min((r.t - prev.t) / 1000, 10);
+        const ds = Math.max(0, Math.min((r.t - prev.t) / 1000, 15));
         if (ds > 0) {
+          const avgI = (prev.i + r.i) / 2;
+          const avgV = (prev.pv + r.pv) / 2;
+          const dHr = ds / 3600;
           const lf = { ...lifeRef.current };
           lf.conn += ds;
           if (!lf.first) lf.first = prev.t;
-          if (r.i > 0.5) {
-            lf.chg += ds;
-            lf.ahIn += (r.i * ds) / 3600;
-            lf.whIn += (r.i * r.pv * ds) / 3600;
-          } else if (r.i < -0.5) {
-            lf.dis += ds;
-            lf.ahOut += (-r.i * ds) / 3600;
-            lf.whOut += (-r.i * r.pv * ds) / 3600;
-          } else {
-            lf.idle += ds;
+          if (avgI > 0.5) lf.chg += ds;
+          else if (avgI < -0.5) lf.dis += ds;
+          else lf.idle += ds;
+          if (avgI > 0.15) {
+            lf.ahIn += avgI * dHr;
+            lf.whIn += avgI * avgV * dHr;
+          } else if (avgI < -0.15) {
+            lf.ahOut += -avgI * dHr;
+            lf.whOut += -avgI * avgV * dHr;
           }
           lifeRef.current = lf;
           setLifetime(lf);
@@ -651,7 +656,10 @@ export function useBmsEngine() {
           const iAvg = (act.lastI + r.i) / 2;
           const vAvg = (act.lastV + r.pv) / 2;
           const dtHr = dtSec / 3600;
-          if (iAvg >= 0) {
+          if (Math.abs(iAvg) <= 0.15) {
+            act.restSecs += dtSec;
+            act.status = 'Resting (deadband)';
+          } else if (iAvg > 0.15) {
             const dAhIn = iAvg * dtHr;
             const dWhIn = vAvg * dAhIn;
             act.ahIn += dAhIn;
@@ -740,10 +748,18 @@ export function useBmsEngine() {
         saveAll();
       }
 
+      // Smoothed current EMA for steady, accurate ETA
+      const prevEma = emaCurrentRef.current;
+      const nextEma =
+        prevEma === null || prevEma * r.i < 0 || Math.abs(r.i - prevEma) > 15
+          ? r.i
+          : prevEma * 0.75 + r.i * 0.25;
+      emaCurrentRef.current = nextEma;
+
       // Protection Warning & Notification Dispatch
       const cellEvals = evaluateCells(r, S, irRef.current, hiCRef.current, loCRef.current);
       const { warnings, severity } = evaluateProtectionWarnings(r, S, cellEvals);
-      const eta = computeEtaText(r, S.cap);
+      const eta = computeEtaText(r, S.cap, 5, nextEma);
       const u24 = computeUsage24h(tcapRef.current, logRef.current, r);
       const now = Date.now();
 
@@ -1116,7 +1132,10 @@ export function useBmsEngine() {
   );
 
   const eta = useMemo(
-    () => (lastReading ? computeEtaText(lastReading, settings.cap) : 'Standby'),
+    () =>
+      lastReading
+        ? computeEtaText(lastReading, settings.cap, 5, emaCurrentRef.current ?? undefined)
+        : 'Standby',
     [lastReading, settings.cap],
   );
 

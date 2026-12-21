@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -19,6 +19,7 @@ import {
   buildWatchUrl,
   deleteUserMonitor,
   isValidStreamId,
+  normalizeStreamId,
   optNum,
   parseRemoteExtras,
   saveUserMonitor,
@@ -36,8 +37,10 @@ interface RemoteMonitorViewProps {
   hostStreamId: string;
   hostStatus: string;
   hostLastPushAt: number;
+  hostIntervalSec: number;
   hasLocalReading: boolean;
   onToggleHost: (enable: boolean) => void;
+  onChangeHostInterval: (sec: number) => void;
   onChangeWatchId: (streamId: string) => void;
   onToast: (text: string, tone?: 'ok' | 'wn' | 'bd') => void;
 }
@@ -86,8 +89,10 @@ export function RemoteMonitorView({
   hostStreamId,
   hostStatus,
   hostLastPushAt,
+  hostIntervalSec,
   hasLocalReading,
   onToggleHost,
+  onChangeHostInterval,
   onChangeWatchId,
   onToast,
 }: RemoteMonitorViewProps) {
@@ -102,6 +107,8 @@ export function RemoteMonitorView({
   const [watchError, setWatchError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const lastSeqRef = useRef<number>(-1);
+  const lastChangeLocalRef = useRef<number>(0);
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -129,6 +136,8 @@ export function RemoteMonitorView({
   }, [authReady, user]);
 
   useEffect(() => {
+    lastSeqRef.current = -1;
+    lastChangeLocalRef.current = 0;
     if (!activeWatchId || !isValidStreamId(activeWatchId)) {
       setRemote(null);
       setRemoteEpever(null);
@@ -138,7 +147,20 @@ export function RemoteMonitorView({
     setWatchError(null);
     const unsubBms = subscribeBmsStream(
       activeWatchId,
-      (data) => setRemote(data),
+      (data) => {
+        if (data) {
+          const nowLocal = Date.now();
+          if (data.seq > lastSeqRef.current || lastSeqRef.current < 0) {
+            const firstSight = lastSeqRef.current < 0;
+            lastSeqRef.current = data.seq;
+            lastChangeLocalRef.current =
+              firstSight && data.updatedAtMs > 0 && Math.abs(nowLocal - data.updatedAtMs) > 60000 && nowLocal > data.updatedAtMs
+                ? data.updatedAtMs
+                : nowLocal;
+          }
+        }
+        setRemote(data);
+      },
       (err) => setWatchError(err.message),
     );
     const unsubEpever = subscribeEpeverStream(
@@ -181,11 +203,12 @@ export function RemoteMonitorView({
   };
 
   const handleWatchSubmit = () => {
-    const cleaned = watchInput.trim();
+    const cleaned = normalizeStreamId(watchInput);
     if (!isValidStreamId(cleaned)) {
-      onToast('Enter a valid 16–64 character pairing code', 'wn');
+      onToast('Enter a valid 16–64 character pairing code or watch link', 'wn');
       return;
     }
+    setWatchInput(cleaned);
     setActiveWatchId(cleaned);
     onChangeWatchId(cleaned);
   };
@@ -209,8 +232,9 @@ export function RemoteMonitorView({
     }
   };
 
-  const ageSec = remote ? Math.max(0, Math.floor((nowMs - remote.updatedAtMs) / 1000)) : -1;
-  const isStale = remote ? ageSec > 25 : true;
+  const localRefMs = lastChangeLocalRef.current || remote?.updatedAtMs || 0;
+  const ageSec = remote && localRefMs > 0 ? Math.max(0, Math.floor((nowMs - localRefMs) / 1000)) : -1;
+  const isStale = remote ? ageSec > Math.max(20, hostIntervalSec * 6) : true;
   const packLowV = remote ? remote.uvp * remote.cellCount : 0;
   const packHighV = remote ? remote.ovp * remote.cellCount : 0;
   const vPctPack = remote ? voltageSocPct(remote.packV, packLowV, packHighV) : 0;
@@ -252,6 +276,23 @@ export function RemoteMonitorView({
                 : 'Ready to stream live Bluetooth readings to any phone.'
               : 'Connect a JK BMS here (or in the Android APK Host mode) to broadcast live data.'}
           </p>
+          <div className="mt-2 flex items-center gap-1.5 text-[10.5px]">
+            <span className="text-[#8a94a6]">Refresh:</span>
+            {[2, 5, 10].map((sec) => (
+              <button
+                key={sec}
+                type="button"
+                onClick={() => onChangeHostInterval(sec)}
+                className={`rounded border px-2 py-0.5 font-mono font-semibold cursor-pointer ${
+                  hostIntervalSec === sec
+                    ? 'border-[#f59e0b] bg-[#f59e0b]/20 text-[#fbbf24]'
+                    : 'border-[#272d3b] bg-[#191d26] text-[#8a94a6] hover:border-[#f59e0b]/50'
+                }`}
+              >
+                {sec}s
+              </button>
+            ))}
+          </div>
           {hostEnabled && (
             <div className="mt-2.5 space-y-2 rounded-lg border border-[#272d3b] bg-[#191d26] p-2.5">
               <div className="flex items-center justify-between gap-2">

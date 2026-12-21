@@ -813,6 +813,8 @@ fun RemoteTab(
     onStopRemote: () -> Unit,
     onCopyRemoteCode: (String) -> Unit,
     onShareRemoteLink: (String) -> Unit,
+    onSetRemoteInterval: (Int) -> Unit,
+    onTestRemote: () -> Unit,
     onGoLive: () -> Unit,
 ) {
     var watchInput by remember(state.remoteWatchId) { mutableStateOf(state.remoteWatchId) }
@@ -842,11 +844,23 @@ fun RemoteTab(
                 if (state.remoteHostPlatform.isNotBlank() && state.remoteMode == "viewer") {
                     DensePairRow("Host device", state.deviceName.ifBlank { "JK BMS" }, "Platform", state.remoteHostPlatform.uppercase())
                 }
+                if (state.remoteDiag.isNotBlank()) {
+                    DensePairRow("Cloud check", state.remoteDiag, "Seq", if (state.remoteSeq > 0L) "#${state.remoteSeq}" else "–", InfoBlue, InkSoft)
+                }
                 Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Refresh:", color = InkMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    listOf(2, 5, 10).forEach { sec ->
+                        SmallChipButton("${sec}s", active = state.remoteIntervalSec == sec) { onSetRemoteInterval(sec) }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    SmallChipButton("Test Cloud", active = false, onClick = onTestRemote)
+                }
+                Spacer(Modifier.height(5.dp))
                 Text(
-                    "Share live JK BMS telemetry, Energy & ∫I·dt counters, Consumption Projections, Device Identity, Per-Cell IR, and EPEVER inverter readings between phones.",
+                    "2s gives the fastest live updates. Use 5s or 10s if running continuously all day to conserve daily cloud quota.",
                     color = InkMuted,
-                    fontSize = 11.5.sp,
+                    fontSize = 10.5.sp,
                 )
                 if (state.remoteMode == "viewer" && state.reading != null) {
                     Spacer(Modifier.height(8.dp))
@@ -864,9 +878,9 @@ fun RemoteTab(
 
         item {
             PanelCard(borderColor = if (state.remoteMode == "host") GoodGreen.copy(alpha = 0.65f) else BorderCol) {
-                SectionHeader("Host Mode (Broadcast This Phone)", if (state.remoteMode == "host") "LIVE" else "Idle")
+                SectionHeader("Host Mode (Broadcast This Phone)", if (state.remoteMode == "host") state.remoteStatus else "Idle")
                 Text(
-                    "When connected to your JK BMS via Bluetooth, start Host Mode to publish live data and full Energy / Projections / Identity details to the cloud.",
+                    "When connected to your JK BMS via Bluetooth, start Host Mode to publish live data, Energy / Projections / Identity details, and inverter readings to the cloud.",
                     color = InkMuted,
                     fontSize = 11.5.sp,
                 )
@@ -904,7 +918,7 @@ fun RemoteTab(
             PanelCard(borderColor = if (state.remoteMode == "viewer") InfoBlue.copy(alpha = 0.65f) else BorderCol) {
                 SectionHeader("Watch Mode (Another Phone)", if (state.remoteMode == "viewer") state.remoteStatus else "Ready")
                 Text(
-                    "Paste the pairing code from the host phone connected to your JK BMS to watch live over WiFi or mobile data.",
+                    "Paste the pairing code or full watch link from the Host phone. If you see 404, verify Host Mode says LIVE with the exact same code.",
                     color = InkMuted,
                     fontSize = 11.5.sp,
                 )
@@ -912,7 +926,7 @@ fun RemoteTab(
                 OutlinedTextField(
                     value = watchInput,
                     onValueChange = { watchInput = it.trim() },
-                    label = { Text("Pairing code (jk-...)", fontSize = 11.sp) },
+                    label = { Text("Pairing code (jk-...) or watch link", fontSize = 11.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
