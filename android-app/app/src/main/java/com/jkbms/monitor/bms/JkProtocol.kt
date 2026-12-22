@@ -363,8 +363,6 @@ object JkProtocol {
         val avg = r.avgCellV
         val ovM = (s.ovp - r.highV) * 1000.0
         val uvM = (r.lowV - s.uvp) * 1000.0
-        val ahP = (r.remAh / max(1.0, s.capacityAh)) * 100.0
-        val socGap = r.socPct - ahP
         val tMax = r.maxTempC
 
         activeAlarms(r.errorMask).forEachIndexed { idx, name ->
@@ -412,9 +410,6 @@ object JkProtocol {
         }
         if (avg >= s.ovp - 0.03 && abs(r.currentA) < 3.0 && r.socPct < 90) {
             list += ProtectionWarning("cal_top", "CAL", Severity.WARN, "Possible SOC calibration drift", "Cells sit near ${fmt(avg, 3)} V at low current while BMS reads ${r.socPct}%.")
-        }
-        if (abs(socGap) >= 8.0) {
-            list += ProtectionWarning("cal_ah", "CAL", Severity.WARN, "SOC vs remaining Ah mismatch", "BMS reads ${r.socPct}% while remaining Ah equals ${fmt(ahP, 0)}% of ${fmt(s.capacityAh, 0)} Ah.")
         }
         val badCells = cells.filter { it.severity == Severity.CRITICAL }
         if (badCells.isNotEmpty()) {
@@ -478,6 +473,104 @@ object JkProtocol {
             }
             else -> "Standby"
         }
+    }
+
+    data class IndependentBackup(
+        val socPct: Double,
+        val usableAh: Double,
+        val usableKwh: Double,
+        val capAh: Double,
+        val loadA: Double,
+        val loadW: Double,
+        val loadSource: String,   // Live | Avg | Idle
+        val energySource: String, // ∫I·dt | Cell V
+        val backupHours: Double?,
+        val backupLabel: String,
+    )
+
+    /**
+     * Independent backup meter calculated purely from measured cell voltage (with mild load-sag
+     * compensation) or an independently anchored ∫I·dt engine, divided by actual measured load.
+     * Never reads BMS SOC% or BMS remaining Ah.
+     */
+    fun computeIndependentBackup(
+        lowCellV: Double,
+        packV: Double,
+        currentA: Double,
+        cellCount: Int,
+        capacityAh: Double,
+        uvp: Double,
+        ovp: Double,
+        actual: ActualEngineState?,
+        lifetime: LifetimeStats?,
+        reservePct: Int = 5,
+    ): IndependentBackup {
+        val cap = max(1.0, actual?.capEstAh?.takeIf { it > 1.0 } ?: capacityAh)
+        val calLbl = actual?.lastCalLabel.orEmpty()
+        val isAnchoredInd = actual != null && actual.remAh != null &&
+            (calLbl.startsWith("Manual") || calLbl.startsWith("Anchored"))
+        val indRemAh: Double
+        val indSoc: Double
+        val energySource: String
+        if (isAnchoredInd && actual?.remAh != null) {
+            indRemAh = actual.remAh.coerceIn(0.0, cap)
+            indSoc = ((indRemAh / cap) * 100.0).coerceIn(0.0, 100.0)
+            energySource = "∫I·dt"
+        } else {
+            val sagCompV = if (currentA < -2.0) min(0.08, abs(currentA) * 0.0012) else 0.0
+            indSoc = estimateSocPctFromCellV(lowCellV + sagCompV, uvp, ovp).coerceIn(0.0, 100.0)
+            indRemAh = (indSoc / 100.0) * cap
+            energySource = "Cell V"
+        }
+        val usableAh = max(0.0, indRemAh - cap * (reservePct.coerceIn(0, 20) / 100.0))
+        val nomV = nominalPackVoltage(cellCount, ovp)
+        val usableKwh = (usableAh * nomV) / 1000.0
+
+        val loadA: Double
+        val loadW: Double
+        val loadSource: String
+        val disHrs = (lifetime?.disSec ?: 0.0) / 3600.0
+        if (currentA < -0.5) {
+            loadA = -currentA
+            loadW = abs(packV * currentA)
+            loadSource = "Live"
+        } else if (lifetime != null && lifetime.disSec > 60.0 && lifetime.ahOut > 0.01 && disHrs > 0.0) {
+            loadA = lifetime.ahOut / disHrs
+            loadW = lifetime.whOut / disHrs
+            loadSource = "Avg"
+        } else {
+            loadA = 0.0
+            loadW = 0.0
+            loadSource = "Idle"
+        }
+
+        val backupHours: Double?
+        val backupLabel: String
+        if (loadA > 0.1) {
+            if (usableAh <= 0.1) {
+                backupHours = 0.0
+                backupLabel = "Low"
+            } else {
+                val hrs = usableAh / loadA
+                backupHours = hrs
+                backupLabel = formatEtaDuration(hrs)
+            }
+        } else {
+            backupHours = null
+            backupLabel = "–"
+        }
+        return IndependentBackup(
+            socPct = indSoc,
+            usableAh = usableAh,
+            usableKwh = usableKwh,
+            capAh = cap,
+            loadA = loadA,
+            loadW = loadW,
+            loadSource = loadSource,
+            energySource = energySource,
+            backupHours = backupHours,
+            backupLabel = backupLabel,
+        )
     }
 
     fun computeUsage24h(tcapHist: List<TcapSample>, log: List<LogSample>, last: BmsReading?): Usage24h {

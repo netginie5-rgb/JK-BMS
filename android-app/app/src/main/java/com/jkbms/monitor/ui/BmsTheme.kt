@@ -316,6 +316,75 @@ fun SocRingGauge(
 }
 
 @Composable
+fun BackupRingGauge(
+    socPct: Double,
+    backupLabel: String,
+    sourceLabel: String,
+    loadLabel: String,
+    ringColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier.size(92.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 7.5.dp.toPx()
+            val inset = strokePx / 2f
+            val arcSize = Size(size.width - strokePx, size.height - strokePx)
+            drawArc(
+                color = TrackBg,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+            val sweep = (socPct.coerceIn(0.0, 100.0).toFloat() / 100f) * 360f
+            drawArc(
+                color = ringColor,
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                "BACKUP",
+                color = InkMuted,
+                fontFamily = FontFamily.Monospace,
+                style = tightStyle(8f, 1.0f, 0.2f),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            Text(
+                backupLabel,
+                color = ringColor,
+                fontFamily = FontFamily.Monospace,
+                style = tightStyle(if (backupLabel.length > 5) 13.5f else 16f, 1.0f, -0.3f),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            Text(
+                "${socPct.toInt()}%·$sourceLabel",
+                color = InkSoft,
+                fontFamily = FontFamily.Monospace,
+                style = tightStyle(8.5f, 1.0f, -0.1f),
+                maxLines = 1,
+            )
+            Text(
+                loadLabel,
+                color = InkMuted,
+                fontFamily = FontFamily.Monospace,
+                style = tightStyle(8f, 1.0f, -0.1f),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 fun PowerTrendChart(history: List<Double>, modifier: Modifier = Modifier) {
     if (history.size < 2) {
         Box(

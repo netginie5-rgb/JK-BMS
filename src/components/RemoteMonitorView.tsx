@@ -16,7 +16,13 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
-import { estimateSocPctFromCellV, formatDriftTime, nominalPackVoltage, resolveSohPct } from '../bms/protocol';
+import {
+  computeIndependentBackup,
+  estimateSocPctFromCellV,
+  formatDriftTime,
+  nominalPackVoltage,
+  resolveSohPct,
+} from '../bms/protocol';
 import {
   buildWatchUrl,
   deleteUserMonitor,
@@ -273,6 +279,27 @@ export function RemoteMonitorView({
   const remoteSoh = remote
     ? resolveSohPct({ p: 'R', soh: remote.sohPct }, [], remote.capacityAh, remoteCycCount, remoteRatedCyc)
     : { value: 100, source: 'Est' as const };
+  const remoteIndBackup = remote
+    ? computeIndependentBackup({
+        lowCellV: remote.lowV,
+        packV: remote.packV,
+        currentA: remote.currentA,
+        cellCount: remote.cellCount,
+        capacityAh: remote.capacityAh,
+        uvp: remote.uvp,
+        ovp: remote.ovp,
+        actual: parsedExtras?.act
+          ? {
+              remAh: parsedExtras.act.rem ?? null,
+              capEstAh: parsedExtras.act.cap,
+              lastCalLabel: parsedExtras.act.cal,
+            }
+          : null,
+        lifetime: parsedExtras?.lf
+          ? { dis: parsedExtras.lf.d, ahOut: parsedExtras.lf.ao, whOut: parsedExtras.lf.wo }
+          : null,
+      })
+    : null;
   const avgCell = remote && remote.cells.length ? remote.cellSumV / remote.cells.length : 0;
   const minCell = remote ? Math.min(...remote.cells) - 0.005 : 0;
   const maxCell = remote ? Math.max(...remote.cells) + 0.005 : 0;
@@ -613,23 +640,38 @@ export function RemoteMonitorView({
           {/* Hero */}
           <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-3xl font-bold text-[#f59e0b]">
+              <div className="flex items-center gap-3">
+                <div>
+                  <div className="text-[9px] font-bold uppercase tracking-wider text-[#8a94a6]">BMS SOC</div>
+                  <div className="font-mono text-3xl font-bold leading-none text-[#f59e0b]">
                     {remote.socPct}%
-                  </span>
-                  <div className="leading-tight">
-                    <div className="font-mono text-sm font-bold text-[#f3f4f6]">
-                      {remote.deviceName}
-                    </div>
-                    <div className="text-[10.5px] font-mono text-[#8a94a6]">
-                      {fmt(remote.remAh, 0)}/{fmt(remote.nomAh, 0)} Ah · {remote.cellCount}S ·{' '}
-                      <span className={isStale ? 'text-[#fb923c]' : 'text-[#22c55e]'}>
-                        {isStale ? `STALE ${ageSec}s` : `LIVE ${ageSec}s`}
-                      </span>
-                    </div>
+                  </div>
+                  <div className="mt-0.5 text-[10px] font-mono text-[#8a94a6]">
+                    {fmt(remote.remAh, 0)}/{fmt(remote.nomAh, 0)} Ah
                   </div>
                 </div>
+                {remoteIndBackup && (
+                  <div className="rounded-lg border border-[#38bdf8]/50 bg-[#0b1017] px-2.5 py-1.5 font-mono">
+                    <div className="text-[9px] font-bold uppercase tracking-wider text-[#38bdf8]">
+                      Ind. Backup ({remoteIndBackup.energySource})
+                    </div>
+                    <div
+                      className={`text-xl font-bold leading-tight ${
+                        remoteIndBackup.backupHours !== null && remoteIndBackup.backupHours < 1
+                          ? 'text-[#ef4444]'
+                          : remoteIndBackup.backupHours !== null && remoteIndBackup.backupHours < 3
+                            ? 'text-[#fbbf24]'
+                            : 'text-[#38bdf8]'
+                      }`}
+                    >
+                      {remoteIndBackup.backupLabel}
+                    </div>
+                    <div className="text-[9.5px] text-[#8a94a6]">
+                      {fmt(remoteIndBackup.socPct, 0)}% · {fmt(remoteIndBackup.usableKwh, 1)} kWh ·{' '}
+                      {remoteIndBackup.loadW > 1 ? `${fmt(remoteIndBackup.loadW, 0)}W ${remoteIndBackup.loadSource}` : 'No load'}
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="text-right font-mono">
                 <div className="text-2xl font-bold text-[#f3f4f6]">{fmt(remote.packV, 2)} V</div>
@@ -645,8 +687,11 @@ export function RemoteMonitorView({
                   {signed(remote.currentA, 1)} A · {signed(remote.powerW, 0)} W
                 </div>
                 <div className="text-[10.5px] text-[#8a94a6]">
-                  {remote.etaText} · CHG {remote.chargeOn ? 'ON' : 'OFF'} / DSG{' '}
-                  {remote.dischargeOn ? 'ON' : 'OFF'}
+                  {remote.deviceName} ·{' '}
+                  <span className={isStale ? 'text-[#fb923c]' : 'text-[#22c55e]'}>
+                    {isStale ? `STALE ${ageSec}s` : `LIVE ${ageSec}s`}
+                  </span>{' '}
+                  · CHG {remote.chargeOn ? 'ON' : 'OFF'} / DSG {remote.dischargeOn ? 'ON' : 'OFF'}
                 </div>
               </div>
             </div>
@@ -809,38 +854,29 @@ export function RemoteMonitorView({
                           </div>
                           {row('Today Ah (in/out)', dk ? `${fmt(dk.ai, 1)} / ${fmt(dk.ao, 1)}` : '–')}
                           {row('Today kWh (in/out)', dk ? `${fmt(dk.wi / 1000, 2)} / ${fmt(dk.wo / 1000, 2)}` : '–')}
-                          {row('Session Ah', extras?.sess ? `${fmt(extras.sess[0], 2)} / ${fmt(extras.sess[1], 2)}` : '–')}
-                          {row('Peak W / Full Drawn', `${dk ? `${fmt(dk.pk, 0)}W` : '–'} · ${extras?.fcd !== undefined ? `${fmt(extras.fcd, 1)}Ah` : '–'}`)}
-                          {row('∫I·dt SOC / Rem', act?.soc !== undefined ? `${fmt(act.soc, 1)}% (${fmt(act.rem ?? 0, 1)}/${fmt(act.cap, 0)}Ah)` : '–', 'text-[#f59e0b]')}
+                          {row('Peak W', dk ? `${fmt(dk.pk, 0)}W` : '–')}
+                          {row('∫I·dt SOC / Rem', act?.soc !== undefined ? `${fmt(act.soc, 1)}% (${fmt(act.rem ?? 0, 0)}/${fmt(act.cap, 0)}Ah)` : '–', 'text-[#f59e0b]')}
                           {row('Act In / Out (Ah)', act ? `${fmt(act.ai, 1)} / ${fmt(act.ao, 1)}` : '–', 'text-[#34d399]')}
-                          {row('Net Bal / Drift', `${act ? `${signed(act.na, 2)}Ah` : '–'} · ${act?.dr !== undefined ? `${signed(act.dr, 1)}%` : '–'}`)}
-                          {row('OCV Ref', act?.ocv !== undefined ? `${fmt(act.ocv, 0)}%` : '–')}
                         </div>
                         <div>
                           <div className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-[#38bdf8]">
-                            Consumption Projections ({fmt(hrs, 1)}h)
+                            Projections
                           </div>
-                          {row('Per hour', lf ? `${fmt(kWhPerHr * 1000, 0)}Wh / ${fmt(ahPerHr, 1)}A` : '–')}
-                          {row('Per 24h', lf || (u24 && u24.p > 0) ? `${fmt(kWh24, 2)} kWh (${fmt(ah24, 1)}Ah)` : '–')}
-                          {row('Avg/day', lf ? `${fmt(kDay, 2)} kWh (${fmt(aDay, 1)}Ah)` : '–')}
-                          {row('Proj/wk', lf ? `${fmt(kDay * 7, 1)} kWh` : '–')}
-                          {row('Proj/mo (30d)', lf ? `${fmt(kDay * 30, 1)} kWh` : '–')}
-                          {row('Chg/day', lf ? `${fmt(kInDay, 2)} kWh (${fmt(aInDay, 1)}Ah)` : '–')}
-                          {row('Net/day / Cover', lf ? `${signed(kInDay - kDay, 2)} kWh · ${kDay > 0.05 ? `${fmt((kInDay / kDay) * 100, 0)}%` : '–'}` : '–')}
-                          {row('Avg load / Backup', `${lf && lf.d > 60 ? `${fmt(lf.wo / (lf.d / 3600), 0)}W` : '–'} · ${backupHrs ? `${fmt(backupHrs, 1)}h` : '–'}`)}
+                          {row('Per day (avg)', lf ? `${fmt(kDay, 2)} kWh (${fmt(aDay, 1)}Ah)` : '–')}
+                          {row('Per week', lf ? `${fmt(kDay * 7, 1)} kWh` : '–')}
+                          {row('Per month (30d)', lf ? `${fmt(kDay * 30, 1)} kWh` : '–')}
+                          {row('Avg load', lf && lf.d > 60 ? `${fmt(lf.wo / (lf.d / 3600), 0)}W` : '–')}
+                          {row('Ind. backup', remoteIndBackup ? `${remoteIndBackup.backupLabel} (${remoteIndBackup.energySource})` : backupHrs ? `${fmt(backupHrs, 1)}h` : '–')}
                         </div>
                         <div>
                           <div className="mb-1 text-[9.5px] font-bold uppercase tracking-wider text-[#38bdf8]">
-                            Device, Identity &amp; Lifetime
+                            Identity
                           </div>
-                          {row('Cell ID / In svc', `${maker} · ${id?.dt || '–'}`)}
-                          {row('BMS uptime', fmtDH(remote.runtimeSec))}
-                          {row('Log time', lf ? fmtH(lf.c) : '–')}
-                          {row('D / C / I', lf ? `${fmtH(lf.d)} / ${fmtH(lf.ch)} / ${fmtH(lf.i)}` : '–')}
-                          {row('Cycles / Life %', `${cycCount}/${ratedCycles} (${fmt((cycCount / ratedCycles) * 100, 1)}%)`)}
-                          {row('Log kWh (out/in)', lf ? `${fmt(lf.wo / 1000, 2)} / ${fmt(lf.wi / 1000, 2)}` : '–')}
-                          {row('BMS / Vendor', `${dev?.nm || remote.deviceName} · ${dev?.vn || '–'}`)}
-                          {row('HW / SW / Serial', `${dev?.hw || '–'}/${dev?.sw || '–'} · ${dev?.sn || '–'}`)}
+                          {row('BMS', dev?.nm || remote.deviceName)}
+                          {row('HW / SW', dev ? `${dev.hw || '–'} / ${dev.sw || '–'}` : '–')}
+                          {row('Cycles', `${cycCount}/${ratedCycles}`)}
+                          {row('Uptime', fmtDH(remote.runtimeSec))}
+                          {maker !== '–' && row('Cell ID', maker)}
                         </div>
                       </div>
                     );

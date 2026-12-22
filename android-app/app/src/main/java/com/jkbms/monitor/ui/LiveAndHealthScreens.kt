@@ -164,8 +164,22 @@ fun LiveTab(
         val vGapPct = vPctPack - r.socPct
         val vPctCol = if (vPctLow <= s.lowSocPct) BadRed else if (vPctLow <= 25.0) WarnAmber else InfoBlue
         val (ringRemAh, ringCapAh) = JkProtocol.resolveRingAh(r, s.capacityAh)
-        val ahPct = (ringRemAh / max(1.0, ringCapAh)) * 100.0
-        val socGap = r.socPct - ahPct
+        val indBackup = JkProtocol.computeIndependentBackup(
+            lowCellV = r.lowV,
+            packV = r.packV,
+            currentA = r.currentA,
+            cellCount = s.cellCount,
+            capacityAh = s.capacityAh,
+            uvp = s.uvp,
+            ovp = s.ovp,
+            actual = state.actual,
+            lifetime = state.lifetime,
+        )
+        val indCol = when {
+            indBackup.backupHours != null && indBackup.backupHours < 1.0 -> BadRed
+            indBackup.backupHours != null && indBackup.backupHours < 3.0 -> WarnAmber
+            else -> InfoBlue
+        }
         val dk = state.days[JkProtocol.todayKey()] ?: DayRecord()
         val nomPackV = JkProtocol.nominalPackVoltage(s.cellCount, s.ovp)
         val storedKwh = (ringRemAh * nomPackV) / 1000.0
@@ -233,17 +247,32 @@ fun LiveTab(
             }
         }
 
-        // 1. Ultra-compact Hero Cockpit + Temps + Controls
+        // 1. Hero Cockpit: Side-by-Side BMS Ring & Independent Load Backup Meter
         item {
             PanelCard(borderColor = if (state.severity == Severity.OK) BorderCol else sevCol.copy(alpha = 0.7f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    SocRingGauge(r.socPct, ringRemAh, ringCapAh, if (state.severity == Severity.OK) AccentAmber else sevCol)
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SocRingGauge(r.socPct, ringRemAh, ringCapAh, if (state.severity == Severity.OK) AccentAmber else sevCol)
+                        Text("BMS SOC", color = InkMuted, style = tightStyle(9.5f, 1.0f, 0.2f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        BackupRingGauge(
+                            socPct = indBackup.socPct,
+                            backupLabel = indBackup.backupLabel,
+                            sourceLabel = indBackup.energySource,
+                            loadLabel = if (indBackup.loadW > 1.0) "${indBackup.loadW.toInt()}W ${indBackup.loadSource}" else "No load",
+                            ringColor = indCol,
+                        )
+                        Text("IND. BACKUP (${JkProtocol.fmt(indBackup.usableKwh, 1)}kWh)", color = InfoBlue, style = tightStyle(9.5f, 1.0f, 0.1f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "${JkProtocol.fmt(r.packV, 2)} V",
                                 color = InkMain,
@@ -300,7 +329,6 @@ fun LiveTab(
                             Text("T2 ${JkProtocol.fmt(r.temp2C, 1)}°", color = InkSoft, style = tightStyle(11f, 1.05f, 0f), fontFamily = FontFamily.Monospace)
                             Text("MOS ${JkProtocol.fmt(r.tempMosC, 1)}°", color = if (r.tempMosC >= s.highTempC - 8) WarnAmber else InkSoft, style = tightStyle(11f, 1.05f, 0f), fontFamily = FontFamily.Monospace)
                         }
-                    }
                 }
                 Spacer(Modifier.height(5.dp))
                 Row(
@@ -352,7 +380,7 @@ fun LiveTab(
                 Triple("HEALTHY", "${r.cells.size - weakCells - badCells}/${r.cells.size}", if (badCells > 0) BadRed else if (weakCells > 0) WarnAmber else GoodGreen),
                 Triple("SOH ($sohSource)", "$sohPctVal%", if (sohPctVal < 80) BadRed else if (sohPctVal < 90) WarnAmber else AccentAmber),
                 Triple("CELL IR", irNow?.let { "${JkProtocol.fmt(it, 2)}mΩ" } ?: "$irSamples/3", if (irChg != null && irChg > 20) WarnAmber else InkMain),
-                Triple("SOC GAP", "${signedVal(socGap, 0)}%", if (abs(socGap) >= 8) WarnAmber else GoodGreen),
+                Triple("IND. AH", "${indBackup.usableAh.toInt()}/${indBackup.capAh.toInt()}", indCol),
             )
             val row3 = listOf(
                 Triple("HI CELL", "C${r.highIndex + 1} ${JkProtocol.fmt(r.highV, 3)}", InfoBlue),
@@ -523,7 +551,7 @@ fun LiveTab(
             }
         }
 
-        // 5. Unified Energy & Independent ∫I·dt + Consumption Projections + Device Identity Panel
+        // 5. Streamlined Energy, Projections & Identity Panel
         item {
             val a = state.actual
             val info = state.deviceInfo
@@ -531,35 +559,24 @@ fun LiveTab(
             PanelCard {
                 SectionHeader(
                     "Energy, Projections & Identity",
-                    if (isRemote) "Remote · ${JkProtocol.fmt(hrs, 1)}h" else a.lastCalLabel,
+                    if (isRemote) "Remote" else a.lastCalLabel,
                 )
                 Text(
-                    "ENERGY & INDEPENDENT ∫I·dt ENGINE",
+                    "ENERGY & INDEPENDENT ∫I·dt",
                     color = InfoBlue,
                     style = tightStyle(10f, 1.05f, 0.25f),
                     fontWeight = FontWeight.Bold,
                 )
                 DensePairRow("Today Ah", "${JkProtocol.fmt(dk.ai, 1)}/${JkProtocol.fmt(dk.ao, 1)}", "Today kWh", "${JkProtocol.fmt(dk.wi / 1000.0, 2)}/${JkProtocol.fmt(dk.wo / 1000.0, 2)}")
-                DensePairRow("Sess Ah", "${JkProtocol.fmt(state.sessionAhIn, 2)}/${JkProtocol.fmt(state.sessionAhOut, 2)}", "Eff today", if (dk.wi > 50) "${JkProtocol.fmt((dk.wo / dk.wi) * 100.0, 0)}%" else "–")
-                DensePairRow("Peak W", "${JkProtocol.fmt(dk.pk, 0)}W", "Full Drawn", state.fullCycleDrawnAh?.let { "${JkProtocol.fmt(it, 1)}Ah" } ?: "–")
-                DensePairRow("∫I·dt SOC", a.socPct?.let { "${JkProtocol.fmt(it, 1)}%" } ?: "–", "∫I·dt Rem", "${a.remAh?.let { JkProtocol.fmt(it, 1) } ?: "–"}/${JkProtocol.fmt(a.capEstAh, 0)}Ah", AccentAmber, InkMain)
-                DensePairRow("Act In", "${JkProtocol.fmt(a.ahIn, 2)}Ah/${JkProtocol.fmt(a.whIn / 1000.0, 2)}k", "Act Out", "${JkProtocol.fmt(a.ahOut, 2)}Ah/${JkProtocol.fmt(a.whOut / 1000.0, 2)}k", GoodGreen, WarnAmber)
-                DensePairRow(
-                    "Net Bal", "${signedVal(a.netAh, 2)}Ah",
-                    "Drift/BMS", a.driftVsBmsPct?.let { "${signedVal(it, 1)}%" } ?: "–",
-                    InkMain, if (a.driftVsBmsPct != null && abs(a.driftVsBmsPct) >= 8) WarnAmber else GoodGreen,
-                )
+                DensePairRow("∫I·dt SOC", a.socPct?.let { "${JkProtocol.fmt(it, 1)}%" } ?: "–", "Peak W", "${JkProtocol.fmt(dk.pk, 0)}W", AccentAmber, InkMain)
+                DensePairRow("Act In", "${JkProtocol.fmt(a.ahIn, 1)}Ah", "Act Out", "${JkProtocol.fmt(a.ahOut, 1)}Ah", GoodGreen, WarnAmber)
                 if (!isRemote) {
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         SmallChipButton("Anchor 100%") { onAnchorActual(100) }
                         SmallChipButton("Anchor 0%") { onAnchorActual(0) }
                         SmallChipButton("Reset", danger = true) { onResetActual() }
-                        Spacer(Modifier.weight(1f))
-                        Text("OCV ${a.ocvSocPct?.let { "${JkProtocol.fmt(it, 0)}%" } ?: "–"}", color = InkMuted, style = tightStyle(11f, 1.08f, 0f), fontFamily = FontFamily.Monospace)
                     }
-                } else {
-                    DensePairRow("Anchor", a.lastCalLabel.take(18), "OCV Ref", a.ocvSocPct?.let { "${JkProtocol.fmt(it, 0)}%" } ?: "–")
                 }
 
                 Spacer(Modifier.height(6.dp))
@@ -567,35 +584,29 @@ fun LiveTab(
                 Spacer(Modifier.height(5.dp))
 
                 Text(
-                    "CONSUMPTION PROJECTIONS · ${JkProtocol.fmt(hrs, 1)}H LOGGED",
+                    "PROJECTIONS",
                     color = InfoBlue,
                     style = tightStyle(10f, 1.05f, 0.25f),
                     fontWeight = FontWeight.Bold,
                 )
-                DensePairRow("Per hour", "${JkProtocol.fmt(kWhPerHr * 1000.0, 0)}Wh/${JkProtocol.fmt(ahPerHr, 1)}A", "Per 24h", formatEnergyPair(kWh24, ah24))
-                DensePairRow("Avg/day", formatEnergyPair(kDay, aDay), "Proj/wk", formatEnergyPair(kDay * 7, aDay * 7))
-                DensePairRow("Proj/mo", formatEnergyPair(kDay * 30, aDay * 30), "Chg/day", formatEnergyPair(kInDay, aInDay))
-                DensePairRow("Net/day", "${signedVal(kInDay - kDay, 2)} kWh", "Cover", if (kDay > 0.05) "${JkProtocol.fmt((kInDay / kDay) * 100.0, 0)}%" else "–")
-                DensePairRow("Avg load", if (state.lifetime.disSec > 60) "${JkProtocol.fmt(state.lifetime.whOut / (state.lifetime.disSec / 3600.0), 0)}W" else "–", "Backup", backupHrs?.let { "${JkProtocol.fmt(it, 1)}h" } ?: "–")
+                DensePairRow("Per day", formatEnergyPair(kDay, aDay), "Per wk", "${JkProtocol.fmt(kDay * 7, 1)} kWh")
+                DensePairRow("Per mo", "${JkProtocol.fmt(kDay * 30, 1)} kWh", "Backup", indBackup.backupLabel)
+                DensePairRow("Avg load", if (state.lifetime.disSec > 60) "${JkProtocol.fmt(state.lifetime.whOut / (state.lifetime.disSec / 3600.0), 0)}W" else "–", "Ind. src", indBackup.energySource)
 
                 Spacer(Modifier.height(6.dp))
                 Box(Modifier.fillMaxWidth().height(1.dp).background(BorderCol))
                 Spacer(Modifier.height(5.dp))
 
                 Text(
-                    "DEVICE, IDENTITY & LIFETIME · $cycCount/$ratedCycles CYC",
+                    "IDENTITY",
                     color = InfoBlue,
                     style = tightStyle(10f, 1.05f, 0.25f),
                     fontWeight = FontWeight.Bold,
                 )
-                DensePairRow("Cell ID", maker, "In svc", state.identity.installDate.ifBlank { "–" })
-                DensePairRow("Uptime", formatDaysHours(r.runtimeSec), "Log time", formatHours(state.lifetime.connSec))
-                DensePairRow("D/C/I", "${formatHours(state.lifetime.disSec)}/${formatHours(state.lifetime.chgSec)}/${formatHours(state.lifetime.idleSec)}", "Eq cyc", JkProtocol.fmt(eqCycles, 2))
-                DensePairRow("Log kWh", "${JkProtocol.fmt(state.lifetime.whOut / 1000.0, 2)}/${JkProtocol.fmt(state.lifetime.whIn / 1000.0, 2)}", "Life %", "${JkProtocol.fmt((cycCount.toDouble() / ratedCycles) * 100.0, 1)}%")
-                if (info != null) {
-                    DensePairRow("BMS", info.name.ifBlank { "–" }, "Vendor", info.vendor.ifBlank { "–" })
-                    DensePairRow("HW / SW", "${info.hw.ifBlank { "–" }}/${info.sw.ifBlank { "–" }}", "Pwr-on", "${info.powerOnCount}")
-                    KvRow("Serial / Mfg", "${info.serial.ifBlank { "–" }} · ${info.manufactured.ifBlank { "–" }}")
+                DensePairRow("BMS", info?.name?.ifBlank { state.deviceName.ifBlank { "–" } } ?: state.deviceName.ifBlank { "–" }, "Cycles", "$cycCount/$ratedCycles")
+                DensePairRow("Uptime", formatDaysHours(r.runtimeSec), "HW/SW", info?.let { "${it.hw.ifBlank { "–" }}/${it.sw.ifBlank { "–" }}" } ?: "–")
+                if (maker != "–") {
+                    KvRow("Cell ID", maker)
                 }
             }
         }

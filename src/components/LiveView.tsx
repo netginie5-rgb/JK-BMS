@@ -9,6 +9,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  computeIndependentBackup,
   computeIrDayMedian,
   formatDriftTime,
   getActiveAlarms,
@@ -249,8 +250,23 @@ export function LiveView(props: LiveViewProps) {
   const ovM = (S.ovp - r.hi) * 1000;
   const uvM = (r.lo - S.uvp) * 1000;
   const { remAh: ringRemAh, capAh: ringCapAh } = resolveRingAh(r, S.cap);
-  const ahP = (ringRemAh / Math.max(1, ringCapAh)) * 100;
-  const socGap = r.soc - ahP;
+  const indBackup = computeIndependentBackup({
+    lowCellV: r.lo,
+    packV: r.pv,
+    currentA: r.i,
+    cellCount: S.n,
+    capacityAh: S.cap,
+    uvp: S.uvp,
+    ovp: S.ovp,
+    actual,
+    lifetime,
+  });
+  const indStroke =
+    indBackup.backupHours !== null && indBackup.backupHours < 1
+      ? '#ef4444'
+      : indBackup.backupHours !== null && indBackup.backupHours < 3
+        ? '#f59e0b'
+        : '#38bdf8';
   const tMax = Math.max(r.t1, r.t2, r.tmos || 0);
   const pwr = r.pv * r.i;
   const stateLabel = r.i > 0.5 ? 'Charging' : r.i < -0.5 ? 'Discharging' : 'Idle';
@@ -280,6 +296,7 @@ export function LiveView(props: LiveViewProps) {
   const ringStroke = severity === 'bd' ? '#ef4444' : severity === 'wn' ? '#f59e0b' : '#14b8a6';
   const circumference = 2 * Math.PI * 52;
   const dash = Math.max(0, Math.min(100, r.soc)) / 100 * circumference;
+  const indDash = (Math.max(0, Math.min(100, indBackup.socPct)) / 100) * circumference;
 
   // Consumption calculations
   const hrs = lifetime.conn / 3600;
@@ -357,26 +374,73 @@ export function LiveView(props: LiveViewProps) {
       {/* Hero Telemetry Panel */}
       <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
         <div className="flex flex-col gap-6 md:flex-row md:items-center">
-          <div className="relative flex h-32 w-32 shrink-0 items-center justify-center self-center md:self-auto">
-            <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
-              <circle cx="60" cy="60" r="52" fill="none" stroke="#1e2736" strokeWidth="9" />
-              <circle
-                cx="60"
-                cy="60"
-                r="52"
-                fill="none"
-                stroke={ringStroke}
-                strokeWidth="9"
-                strokeLinecap="round"
-                strokeDasharray={`${dash} ${circumference}`}
-              />
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-              <span className="font-mono text-3xl font-bold leading-none text-[#e6ecf2] tabular-nums">
-                {r.soc}%
+          <div className="flex items-center justify-center gap-4 shrink-0 self-center md:self-auto">
+            <div className="flex flex-col items-center">
+              <div className="relative flex h-32 w-32 items-center justify-center">
+                <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
+                  <circle cx="60" cy="60" r="52" fill="none" stroke="#1e2736" strokeWidth="9" />
+                  <circle
+                    cx="60"
+                    cy="60"
+                    r="52"
+                    fill="none"
+                    stroke={ringStroke}
+                    strokeWidth="9"
+                    strokeLinecap="round"
+                    strokeDasharray={`${dash} ${circumference}`}
+                  />
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                  <span className="font-mono text-3xl font-bold leading-none text-[#e6ecf2] tabular-nums">
+                    {r.soc}%
+                  </span>
+                  <span className="mt-1 font-mono text-[11px] text-[#8b99ab] tabular-nums">
+                    {ringRemAh.toFixed(0)}/{ringCapAh.toFixed(0)} Ah
+                  </span>
+                </div>
+              </div>
+              <span className="mt-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#8b99ab]">
+                BMS SOC
               </span>
-              <span className="mt-1 font-mono text-[11px] text-[#8b99ab] tabular-nums">
-                {ringRemAh.toFixed(0)}/{ringCapAh.toFixed(0)} Ah
+            </div>
+
+            <div className="flex flex-col items-center">
+              <div className="relative flex h-32 w-32 items-center justify-center">
+                <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
+                  <circle cx="60" cy="60" r="52" fill="none" stroke="#1e2736" strokeWidth="9" />
+                  <circle
+                    cx="60"
+                    cy="60"
+                    r="52"
+                    fill="none"
+                    stroke={indStroke}
+                    strokeWidth="9"
+                    strokeLinecap="round"
+                    strokeDasharray={`${indDash} ${circumference}`}
+                  />
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
+                  <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-[#8b99ab]">
+                    BACKUP
+                  </span>
+                  <span
+                    className={`font-mono font-bold leading-tight tabular-nums ${
+                      indBackup.backupLabel.length > 5 ? 'text-lg' : 'text-xl'
+                    }`}
+                    style={{ color: indStroke }}
+                  >
+                    {indBackup.backupLabel}
+                  </span>
+                  <span className="font-mono text-[10px] text-[#c6d0dc] tabular-nums">
+                    {indBackup.socPct.toFixed(0)}% · {indBackup.energySource}
+                  </span>
+                  <span className="font-mono text-[9.5px] text-[#8b99ab] tabular-nums">
+                    {indBackup.loadW > 1 ? `${indBackup.loadW.toFixed(0)}W ${indBackup.loadSource}` : 'No load'}
+                  </span>
+                </div>
+              </div>
+              <span className="mt-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#38bdf8]">
+                Ind. {indBackup.usableKwh.toFixed(1)} kWh
               </span>
             </div>
           </div>
@@ -554,10 +618,16 @@ export function LiveView(props: LiveViewProps) {
           tone={irChg !== null ? (irChg > 50 ? 'bd' : irChg > 20 ? 'wn' : 'ok') : undefined}
         />
         <MetricTile
-          label="SOC vs Ah gap"
-          value={`${socGap >= 0 ? '+' : ''}${socGap.toFixed(0)}%`}
-          sub={`BMS ${r.soc}% · Ah ${ahP.toFixed(0)}%`}
-          tone={Math.abs(socGap) >= 8 ? 'wn' : 'ok'}
+          label="Ind. Backup"
+          value={indBackup.backupLabel}
+          sub={`${indBackup.usableAh.toFixed(0)} Ah · ${indBackup.usableKwh.toFixed(2)} kWh (${indBackup.energySource})`}
+          tone={
+            indBackup.backupHours !== null && indBackup.backupHours < 1
+              ? 'bd'
+              : indBackup.backupHours !== null && indBackup.backupHours < 3
+                ? 'wn'
+                : 'ok'
+          }
         />
         <MetricTile
           label="Used (24h)"
@@ -713,17 +783,12 @@ export function LiveView(props: LiveViewProps) {
         <PowerChart history={pwrHist} />
       </section>
 
-      {/* Combined Energy, Independent Engine, Projections & Device Identity */}
+      {/* Streamlined Energy, Projections & Device Identity */}
       <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b border-[#222d3d] pb-3">
-          <div>
-            <h2 className="text-sm font-semibold text-[#e6ecf2]">
-              Energy, Projections &amp; Device Identity
-            </h2>
-            <p className="text-xs text-[#8b99ab]">
-              {stateLabel} · Trapezoidal ∫I·dt · {hrs < 6 ? `est. from ${hrs.toFixed(1)} h` : `${hrs.toFixed(0)} h logged`} · {cycCount}/{ratedCycles} cycles
-            </p>
-          </div>
+          <h2 className="text-sm font-semibold text-[#e6ecf2]">
+            Energy, Projections &amp; Identity
+          </h2>
           <span className="font-mono text-xs text-[#14b8a6]">{actual.lastCalLabel}</span>
         </div>
 
@@ -732,38 +797,17 @@ export function LiveView(props: LiveViewProps) {
             <h3 className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#38bdf8]">
               Energy &amp; Independent ∫I·dt
             </h3>
-            <KeyValueRow label="Power now" value={`${pwr.toFixed(0)} W (${r.i.toFixed(1)} A)`} />
-            <KeyValueRow label="Time estimate" value={eta} />
-            <KeyValueRow label="Today in / out" value={`${dk.ai.toFixed(1)} / ${dk.ao.toFixed(1)} Ah`} />
-            <KeyValueRow label="Today kWh in / out" value={`${(dk.wi / 1000).toFixed(2)} / ${(dk.wo / 1000).toFixed(2)} kWh`} />
-            <KeyValueRow label="Efficiency today" value={dk.wi > 50 ? `${((dk.wo / dk.wi) * 100).toFixed(0)}%` : '–'} />
+            <KeyValueRow label="Today Ah (in / out)" value={`${dk.ai.toFixed(1)} / ${dk.ao.toFixed(1)} Ah`} />
+            <KeyValueRow label="Today kWh (in / out)" value={`${(dk.wi / 1000).toFixed(2)} / ${(dk.wo / 1000).toFixed(2)} kWh`} />
             <KeyValueRow label="Peak power today" value={`${dk.pk.toFixed(0)} W`} />
-            <KeyValueRow label="Session in / out" value={`${sessionAhIn.toFixed(1)} / ${sessionAhOut.toFixed(1)} Ah`} />
             <KeyValueRow
-              label="Full-cycle drawn"
-              value={fullCycleDrawn !== null ? `${fullCycleDrawn.toFixed(1)} Ah` : '–'}
-            />
-            <KeyValueRow
-              label="∫I·dt SOC / rem"
-              value={`${actual.socPct !== null ? `${actual.socPct.toFixed(1)}%` : '–'} (${actual.remAh !== null ? actual.remAh.toFixed(1) : '–'}/${(actual.capEstAh || S.cap).toFixed(0)} Ah)`}
+              label="∫I·dt SOC / Rem"
+              value={`${actual.socPct !== null ? `${actual.socPct.toFixed(1)}%` : '–'} (${actual.remAh !== null ? actual.remAh.toFixed(0) : '–'}/${(actual.capEstAh || S.cap).toFixed(0)} Ah)`}
             />
             <KeyValueRow
               label="Actual in / out"
               value={`${actual.ahIn.toFixed(1)} / ${actual.ahOut.toFixed(1)} Ah`}
               tone="ok"
-            />
-            <KeyValueRow
-              label="Net balance"
-              value={`${actual.netAh >= 0 ? '+' : ''}${actual.netAh.toFixed(2)} Ah · ${(actual.netWh / 1000).toFixed(2)} kWh`}
-            />
-            <KeyValueRow
-              label="Drift vs BMS SOC"
-              value={
-                actual.driftVsBmsPct !== null
-                  ? `${actual.driftVsBmsPct >= 0 ? '+' : ''}${actual.driftVsBmsPct.toFixed(1)}%`
-                  : '–'
-              }
-              tone={actual.driftVsBmsPct !== null && Math.abs(actual.driftVsBmsPct) >= 8 ? 'wn' : 'ok'}
             />
             <div className="mt-3 flex flex-wrap gap-2">
               <button
@@ -792,47 +836,24 @@ export function LiveView(props: LiveViewProps) {
 
           <div>
             <h3 className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#38bdf8]">
-              Consumption Projections
+              Projections
             </h3>
-            <KeyValueRow label="Per hour" value={`${(kWhPerHr * 1000).toFixed(0)} Wh (${ahPerHr.toFixed(1)} Ah)`} />
-            <KeyValueRow label="Per 24h" value={fmtE(kWh24, ah24)} />
             <KeyValueRow label="Per day (avg)" value={fmtE(kDay, aDay)} />
-            <KeyValueRow label="Per week (proj.)" value={fmtE(kDay * 7, aDay * 7)} />
-            <KeyValueRow label="Per month (30d)" value={fmtE(kDay * 30, aDay * 30)} />
-            <KeyValueRow label="Avg charge / day" value={fmtE(kInDay, aInDay)} />
-            <KeyValueRow label="Net per day" value={`${kInDay - kDay >= 0 ? '+' : ''}${(kInDay - kDay).toFixed(2)} kWh`} />
-            <KeyValueRow label="Charge covers use" value={kDay > 0.05 ? `${((kInDay / kDay) * 100).toFixed(0)}%` : '–'} />
+            <KeyValueRow label="Per week" value={`${(kDay * 7).toFixed(1)} kWh`} />
+            <KeyValueRow label="Per month (30d)" value={`${(kDay * 30).toFixed(1)} kWh`} />
             <KeyValueRow label="Avg discharge load" value={lifetime.dis > 60 ? `${(lifetime.whOut / (lifetime.dis / 3600)).toFixed(0)} W` : '–'} />
-            <KeyValueRow label="Backup at avg use" value={backupHrs ? `${backupHrs.toFixed(1)} h` : '–'} />
-            <KeyValueRow label="OCV reference" value={actual.ocvSocPct !== null ? `${actual.ocvSocPct.toFixed(0)}% (15m rest)` : '–'} />
+            <KeyValueRow label="Ind. backup" value={`${indBackup.backupLabel} (${indBackup.energySource})`} />
           </div>
 
           <div>
             <h3 className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#38bdf8]">
-              Device, Identity &amp; Lifetime
+              Identity
             </h3>
-            <KeyValueRow label="Cell maker / model" value={maker} />
-            {ID.batch && <KeyValueRow label="Batch / serial" value={ID.batch} />}
-            <KeyValueRow label="In service" value={ageDays === null ? 'Set date in Settings' : `${ageDays} days`} />
-            <KeyValueRow label="BMS uptime" value={`${formatHours(r.run)} (${formatDaysHours(r.run)})`} />
-            <KeyValueRow label="Cycle life used" value={`${((cycCount / ratedCycles) * 100).toFixed(1)}%`} />
-            <KeyValueRow
-              label="Logged time"
-              value={`${formatHours(lifetime.conn)} since ${lifetime.first ? new Date(lifetime.first).toLocaleDateString() : 'now'}`}
-            />
-            <KeyValueRow
-              label="Dsg / Chg / Idle"
-              value={`${formatHours(lifetime.dis)} / ${formatHours(lifetime.chg)} / ${formatHours(lifetime.idle)}`}
-            />
-            <KeyValueRow label="Logged out / in" value={`${(lifetime.whOut / 1000).toFixed(1)} / ${(lifetime.whIn / 1000).toFixed(1)} kWh`} />
-            <KeyValueRow label="Eq full cycles" value={eqCycles.toFixed(1)} />
-            {info && (
-              <>
-                <KeyValueRow label="BMS name" value={info.name || '–'} />
-                <KeyValueRow label="HW / SW" value={`${info.hw || '–'} / ${info.sw || '–'}`} />
-                <KeyValueRow label="Serial / power-on" value={`${info.serial || '–'} · ${info.pwron}`} />
-              </>
-            )}
+            <KeyValueRow label="BMS" value={info?.name || '–'} />
+            <KeyValueRow label="HW / SW" value={info ? `${info.hw || '–'} / ${info.sw || '–'}` : '–'} />
+            <KeyValueRow label="Cycles" value={`${cycCount} / ${ratedCycles}`} />
+            <KeyValueRow label="Uptime" value={formatDaysHours(r.run)} />
+            {(ID.brand || ID.model) && <KeyValueRow label="Cell ID" value={maker} />}
           </div>
         </div>
       </section>

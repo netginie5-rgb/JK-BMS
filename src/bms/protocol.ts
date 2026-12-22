@@ -291,8 +291,6 @@ export function evaluateProtectionWarnings(
   const avg = r.sum / Math.max(1, r.cells.length);
   const ovM = (settings.ovp - r.hi) * 1000;
   const uvM = (r.lo - settings.uvp) * 1000;
-  const ahP = (r.rem / Math.max(1, settings.cap)) * 100;
-  const socGap = r.soc - ahP;
   const tMax = Math.max(r.t1, r.t2, r.tmos || 0);
 
   // Hardware BMS alarm bits
@@ -429,16 +427,6 @@ export function evaluateProtectionWarnings(
     });
   }
 
-  if (Math.abs(socGap) >= 8) {
-    warnings.push({
-      id: 'soc_ah_gap',
-      code: 'CAL',
-      severity: 'wn',
-      title: `SOC vs remaining Ah mismatch`,
-      detail: `BMS reports ${r.soc}% while remaining capacity equals ${ahP.toFixed(0)}% of ${settings.cap} Ah.`,
-    });
-  }
-
   const badCells = cells.filter((c) => c.lvl === 'bd').length;
   const weakCells = cells.filter((c) => c.lvl === 'wn').length;
   if (badCells > 0) {
@@ -493,6 +481,109 @@ export function computeEtaText(
     return `${formatEtaDuration(need / effI)} to 100%`;
   }
   return 'Standby';
+}
+
+export interface IndependentBackup {
+  socPct: number;
+  usableAh: number;
+  usableKwh: number;
+  capAh: number;
+  loadA: number;
+  loadW: number;
+  loadSource: 'Live' | 'Avg' | 'Idle';
+  energySource: '∫I·dt' | 'Cell V';
+  backupHours: number | null;
+  backupLabel: string;
+}
+
+export function computeIndependentBackup(params: {
+  lowCellV: number;
+  packV: number;
+  currentA: number;
+  cellCount: number;
+  capacityAh: number;
+  uvp: number;
+  ovp: number;
+  actual?: { remAh: number | null; capEstAh: number | null; lastCalLabel?: string } | null;
+  lifetime?: { dis: number; ahOut: number; whOut: number } | null;
+  reservePct?: number;
+}): IndependentBackup {
+  const {
+    lowCellV,
+    packV,
+    currentA,
+    cellCount,
+    capacityAh,
+    uvp,
+    ovp,
+    actual,
+    lifetime,
+    reservePct = 5,
+  } = params;
+  const capAh = Math.max(1, actual?.capEstAh && actual.capEstAh > 1 ? actual.capEstAh : capacityAh);
+  const calLbl = actual?.lastCalLabel || '';
+  const isAnchoredInd =
+    actual !== null &&
+    actual !== undefined &&
+    actual.remAh !== null &&
+    (calLbl.startsWith('Manual') || calLbl.startsWith('Anchored'));
+
+  let indRemAh: number;
+  let socPct: number;
+  let energySource: '∫I·dt' | 'Cell V';
+  if (isAnchoredInd && actual?.remAh !== null && actual?.remAh !== undefined) {
+    indRemAh = Math.max(0, Math.min(capAh, actual.remAh));
+    socPct = Math.max(0, Math.min(100, (indRemAh / capAh) * 100));
+    energySource = '∫I·dt';
+  } else {
+    const sagCompV = currentA < -2 ? Math.min(0.08, Math.abs(currentA) * 0.0012) : 0;
+    socPct = Math.max(0, Math.min(100, estimateSocPctFromCellV(lowCellV + sagCompV, uvp, ovp)));
+    indRemAh = (socPct / 100) * capAh;
+    energySource = 'Cell V';
+  }
+
+  const usableAh = Math.max(0, indRemAh - capAh * (Math.max(0, Math.min(20, reservePct)) / 100));
+  const nomV = nominalPackVoltage(cellCount, ovp);
+  const usableKwh = (usableAh * nomV) / 1000;
+
+  let loadA = 0;
+  let loadW = 0;
+  let loadSource: 'Live' | 'Avg' | 'Idle' = 'Idle';
+  const disHrs = (lifetime?.dis || 0) / 3600;
+  if (currentA < -0.5) {
+    loadA = -currentA;
+    loadW = Math.abs(packV * currentA);
+    loadSource = 'Live';
+  } else if (lifetime && lifetime.dis > 60 && lifetime.ahOut > 0.01 && disHrs > 0) {
+    loadA = lifetime.ahOut / disHrs;
+    loadW = lifetime.whOut / disHrs;
+    loadSource = 'Avg';
+  }
+
+  let backupHours: number | null = null;
+  let backupLabel = '–';
+  if (loadA > 0.1) {
+    if (usableAh <= 0.1) {
+      backupHours = 0;
+      backupLabel = 'Low';
+    } else {
+      backupHours = usableAh / loadA;
+      backupLabel = formatEtaDuration(backupHours);
+    }
+  }
+
+  return {
+    socPct,
+    usableAh,
+    usableKwh,
+    capAh,
+    loadA,
+    loadW,
+    loadSource,
+    energySource,
+    backupHours,
+    backupLabel,
+  };
 }
 
 export function computeUsage24h(
