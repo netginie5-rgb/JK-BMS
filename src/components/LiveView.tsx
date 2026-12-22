@@ -960,7 +960,7 @@ export function LiveView(props: LiveViewProps) {
           </div>
         </div>
         <div className="mt-3 border-t border-[#222d3d]/70 pt-3 text-xs text-[#8b99ab]">
-          <span>Sense wire resistance (mΩ): </span>
+          <span>BMS cell wire resistance (mΩ, from JK BMS): </span>
           <span className="font-mono text-[#c6d0dc] tabular-nums">
             {r.wire.some((x) => x > 0) ? r.wire.map((x, idx) => `C${idx + 1} ${x}`).join(' · ') : 'all 0'}
           </span>

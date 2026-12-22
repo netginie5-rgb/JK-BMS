@@ -23,11 +23,16 @@ export function HealthView({
   ir,
   capTests,
 }: HealthViewProps) {
+  const [calcMode, setCalcMode] = useState<'ir' | 'wire'>('ir');
   const [v1, setV1] = useState('');
   const [v2, setV2] = useState('');
-  const [di, setDi] = useState('');
+  const [i1, setI1] = useState('');
+  const [i2, setI2] = useState('');
+  const [vRest, setVRest] = useState('');
+  const [vBal, setVBal] = useState('');
+  const [iBal, setIBal] = useState('');
   const [calcResult, setCalcResult] = useState<string>(
-    'Enter resting voltage V1, loaded voltage V2, and current step ΔI (A) to estimate pack and per-cell IR.',
+    'Cell IR: R = (V1 − V2) ÷ (I2 − I1). Example: 3.320 V → 3.305 V at 5 A → 55 A gives 0.0003 Ω = 0.30 mΩ.',
   );
 
   const irDays = Object.keys(ir)
@@ -42,23 +47,47 @@ export function HealthView({
 
   const latestIr = irDays.length ? irDays[irDays.length - 1] : null;
   const flaggedCount = cellEvaluations.filter((c) => c.lvl !== 'ok').length;
+  const hasWireData = Boolean(reading && reading.wire.some((x) => x > 0));
 
   const calculateManualIr = () => {
     const a = Number(v1);
     const b = Number(v2);
-    const step = Number(di);
-    const cells = Math.max(1, settings.n);
-    if (!a || !b || !step) {
-      setCalcResult('Enter valid numeric values for V1, V2, and ΔI (for example 52.800, 51.900, and 45).');
+    const c1 = i1 === '' ? 0 : Number(i1);
+    const c2 = Number(i2);
+    const diVal = c2 - c1;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c1) || !Number.isFinite(c2) || a <= 0 || b <= 0 || Math.abs(diVal) < 0.001) {
+      setCalcResult('Enter valid V1, V2, and discharge currents I1, I2 with I2 ≠ I1 (example: 3.320, 3.305, 5, 55).');
       return;
     }
-    const dv = Math.abs(a - b);
-    const packMohm = (dv / Math.abs(step)) * 1000;
-    const cellMohm = packMohm / cells;
+    const dv = a - b;
+    const rOhm = Math.abs(dv / diVal);
+    const rMohm = rOhm * 1000;
+    const isPack = a > 6;
+    const cells = Math.max(1, settings.n);
     setCalcResult(
-      `ΔV = ${dv.toFixed(3)} V  |  ΔI = ${Math.abs(step).toFixed(1)} A\n` +
-        `Pack IR = ${packMohm.toFixed(2)} mΩ\n` +
-        `Est. per-cell IR (${cells}S) = ${cellMohm.toFixed(2)} mΩ/cell`,
+      `R = (${a.toFixed(3)} − ${b.toFixed(3)}) ÷ (${c2.toFixed(1)} − ${c1.toFixed(1)})\n` +
+        `ΔV = ${Math.abs(dv).toFixed(3)} V  |  ΔI = ${Math.abs(diVal).toFixed(1)} A\n` +
+        `${isPack ? 'Pack IR' : 'Cell IR'} = ${rOhm.toFixed(5)} Ω = ${rMohm.toFixed(2)} mΩ` +
+        (isPack ? `\nEst. per-cell IR (${cells}S) = ${(rMohm / cells).toFixed(2)} mΩ/cell` : ''),
+    );
+  };
+
+  const calculateWireRes = () => {
+    const vr = Number(vRest);
+    const vb = Number(vBal);
+    const ib = Number(iBal);
+    if (!Number.isFinite(vr) || !Number.isFinite(vb) || !Number.isFinite(ib) || vr <= 0 || vb <= 0 || Math.abs(ib) < 0.01) {
+      setCalcResult('Enter valid V rest, V balancing, and balance current I bal (example: 3.320, 3.280, 1.0).');
+      return;
+    }
+    const dv = Math.abs(vr - vb);
+    const rOhm = dv / Math.abs(ib);
+    const rMohm = rOhm * 1000;
+    setCalcResult(
+      `R = (${vr.toFixed(3)} − ${vb.toFixed(3)}) ÷ ${Math.abs(ib).toFixed(2)}\n` +
+        `Shift = ${(dv * 1000).toFixed(1)} mV  |  I balance = ${Math.abs(ib).toFixed(2)} A\n` +
+        `Est. wire/lead R = ${rOhm.toFixed(4)} Ω = ${rMohm.toFixed(1)} mΩ\n` +
+        `Estimate only (both leads & connectors in path; depends on balancer type).`,
     );
   };
 
@@ -127,12 +156,12 @@ export function HealthView({
       <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-sm font-semibold text-[#e6ecf2]">
-            {latestIr ? `Per-cell internal resistance (${latestIr.key.slice(5)})` : 'Live cell internal resistance'}
+            {latestIr ? `Cell IR — load step (${latestIr.key.slice(5)})` : 'Cell IR — load step (mΩ)'}
           </h2>
           <span className="text-xs text-[#8b99ab]">
             {latestIr
-              ? `Avg ${latestIr.mean.toFixed(3)} mΩ · ${latestIr.steps} load steps`
-              : `Auto-captures load steps ≥ ${Math.max(5, Math.min(settings.ir_step || 8, 8))} A`}
+              ? `Avg ${latestIr.mean.toFixed(3)} mΩ · ${latestIr.steps} load steps · balancer off`
+              : `Auto-captures load steps ≥ ${Math.max(5, Math.min(settings.ir_step || 8, 8))} A (skips balancing)`}
           </span>
         </div>
 
@@ -141,35 +170,72 @@ export function HealthView({
             const med = [...latestIr.vals].filter((v) => v > 0.02).sort((a, b) => a - b)[Math.floor(latestIr.vals.filter((v) => v > 0.02).length / 2)] || 0.1;
             const maxVal = Math.max(1, ...latestIr.vals);
             return (
-              <div className="grid grid-cols-4 gap-2 sm:grid-cols-8 lg:grid-cols-16">
-                {latestIr.vals.map((rawVal, idx) => {
-                  const val = Math.max(0, rawVal);
-                  const ratio = val > 0.02 ? val / med : 0;
-                  const pct = Math.max(8, Math.min(100, (val / maxVal) * 100));
-                  const barCls =
-                    ratio > 1.5 ? 'bg-[#ef4444]' : ratio > 1.25 ? 'bg-[#f59e0b]' : 'bg-[#14b8a6]';
-                  const txtCls =
-                    ratio > 1.5 ? 'text-[#f87171]' : ratio > 1.25 ? 'text-[#fbbf24]' : 'text-[#34d399]';
-                  return (
-                    <div
-                      key={idx}
-                      className="flex flex-col items-center gap-1.5 rounded-lg border border-[#222d3d] bg-[#0b1017] p-2 font-mono tabular-nums"
-                    >
-                      <span className="text-[11px] font-semibold text-[#e6ecf2]">{val > 0.02 ? val.toFixed(2) : '–'}</span>
-                      <div className="flex h-24 w-full items-end overflow-hidden rounded bg-[#161e29] p-0.5">
-                        <div className={`w-full rounded-sm ${barCls}`} style={{ height: `${pct}%` }} />
+              <>
+                <div className="grid grid-cols-4 gap-2 sm:grid-cols-8 lg:grid-cols-16">
+                  {latestIr.vals.map((rawVal, idx) => {
+                    const val = Math.max(0, rawVal);
+                    const ratio = val > 0.02 ? val / med : 0;
+                    const pct = Math.max(8, Math.min(100, (val / maxVal) * 100));
+                    const barCls =
+                      ratio > 1.5 ? 'bg-[#ef4444]' : ratio > 1.25 ? 'bg-[#f59e0b]' : 'bg-[#14b8a6]';
+                    const txtCls =
+                      ratio > 1.5 ? 'text-[#f87171]' : ratio > 1.25 ? 'text-[#fbbf24]' : 'text-[#34d399]';
+                    return (
+                      <div
+                        key={idx}
+                        className="flex flex-col items-center gap-1.5 rounded-lg border border-[#222d3d] bg-[#0b1017] p-2 font-mono tabular-nums"
+                      >
+                        <span className="text-[11px] font-semibold text-[#e6ecf2]">{val > 0.02 ? val.toFixed(2) : '–'}</span>
+                        <div className="flex h-24 w-full items-end overflow-hidden rounded bg-[#161e29] p-0.5">
+                          <div className={`w-full rounded-sm ${barCls}`} style={{ height: `${pct}%` }} />
+                        </div>
+                        <span className="text-[11px] text-[#8b99ab]">C{idx + 1}</span>
+                        <span className={`text-[10px] font-semibold ${txtCls}`}>{ratio > 0 ? `${ratio.toFixed(1)}x` : '–'}</span>
                       </div>
-                      <span className="text-[11px] text-[#8b99ab]">C{idx + 1}</span>
-                      <span className={`text-[10px] font-semibold ${txtCls}`}>{ratio > 0 ? `${ratio.toFixed(1)}x` : '–'}</span>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+                <p className="mt-3 text-xs text-[#8b99ab]">
+                  Formula: <span className="font-mono text-[#c6d0dc]">R = (V1 − V2) ÷ (I2 − I1)</span>. Frames with active balancing are skipped so sense-lead drop does not skew cell IR.
+                </p>
+              </>
             );
           })()
         ) : (
           <p className="rounded-lg border border-[#222d3d] bg-[#0b1017] p-5 text-sm text-[#8b99ab]">
-            Switch a load of at least {Math.max(5, Math.min(settings.ir_step || 8, 8))} A on or off while connected. Median per-cell IR bars appear after 3 clean load steps.
+            Switch a load of at least {Math.max(5, Math.min(settings.ir_step || 8, 8))} A on or off while balancing is idle. Uses <span className="font-mono text-[#c6d0dc]">R = (V1 − V2) ÷ (I2 − I1)</span> in mΩ.
+          </p>
+        )}
+      </section>
+
+      {/* JK BMS Reported Cell Wire Resistance */}
+      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-sm font-semibold text-[#e6ecf2]">JK BMS cell wire resistance</h2>
+          <span className="text-xs text-[#8b99ab]">
+            {hasWireData ? 'mΩ · reported by BMS (1 mΩ/LSB)' : 'Not reported (all 0 mΩ)'}
+          </span>
+        </div>
+        {hasWireData && reading ? (
+          <>
+            <p className="mb-3 text-xs text-[#8b99ab]">
+              Includes the balance sense lead and connector resistance measured by the JK BMS itself — separate from cell internal resistance above.
+            </p>
+            <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
+              {reading.wire.map((w, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-lg border border-[#222d3d] bg-[#0b1017] px-2.5 py-2 font-mono tabular-nums"
+                >
+                  <div className="text-[10px] text-[#8b99ab]">C{idx + 1}</div>
+                  <div className="text-xs font-semibold text-[#e6ecf2]">{w} mΩ</div>
+                </div>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="text-sm text-[#8b99ab]">
+            Connect to a JK BMS that reports cell wire resistance registers (typically tens of mΩ per lead).
           </p>
         )}
       </section>
@@ -218,50 +284,132 @@ export function HealthView({
           )}
         </section>
 
-        {/* Manual IR Pulse Calculator */}
+        {/* IR & Wire Resistance Calculator */}
         <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
-          <h2 className="mb-4 text-sm font-semibold text-[#e6ecf2]">Manual IR pulse calculator</h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
-              <span>Before load (V1)</span>
-              <input
-                type="number"
-                step="0.001"
-                value={v1}
-                onChange={(e) => setV1(e.target.value)}
-                placeholder="52.800"
-                className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
-              <span>Under load (V2)</span>
-              <input
-                type="number"
-                step="0.001"
-                value={v2}
-                onChange={(e) => setV2(e.target.value)}
-                placeholder="51.900"
-                className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
-              <span>Current step ΔI (A)</span>
-              <input
-                type="number"
-                step="0.1"
-                value={di}
-                onChange={(e) => setDi(e.target.value)}
-                placeholder="45"
-                className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
-              />
-            </label>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[#e6ecf2]">IR &amp; wire resistance calculator</h2>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCalcMode('ir');
+                  setCalcResult('Cell IR: R = (V1 − V2) ÷ (I2 − I1). Example: 3.320 V → 3.305 V at 5 A → 55 A gives 0.0003 Ω = 0.30 mΩ.');
+                }}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                  calcMode === 'ir'
+                    ? 'border-[#14b8a6] bg-[#14b8a6]/15 text-[#2dd4bf]'
+                    : 'border-[#222d3d] bg-[#0b1017] text-[#8b99ab]'
+                }`}
+              >
+                Cell IR (load step)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCalcMode('wire');
+                  setCalcResult('Wire R = (V rest − V bal) ÷ I bal. Example: 40 mV shift at 1 A = 0.040 Ω = 40 mΩ (estimate only).');
+                }}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                  calcMode === 'wire'
+                    ? 'border-[#14b8a6] bg-[#14b8a6]/15 text-[#2dd4bf]'
+                    : 'border-[#222d3d] bg-[#0b1017] text-[#8b99ab]'
+                }`}
+              >
+                Wire R (balance)
+              </button>
+            </div>
           </div>
+
+          {calcMode === 'ir' ? (
+            <div className="grid grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+                <span>V1 before (V)</span>
+                <input
+                  type="number"
+                  step="0.001"
+                  value={v1}
+                  onChange={(e) => setV1(e.target.value)}
+                  placeholder="3.320"
+                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+                <span>V2 after (V)</span>
+                <input
+                  type="number"
+                  step="0.001"
+                  value={v2}
+                  onChange={(e) => setV2(e.target.value)}
+                  placeholder="3.305"
+                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+                <span>I1 before (A)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={i1}
+                  onChange={(e) => setI1(e.target.value)}
+                  placeholder="5"
+                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+                <span>I2 after (A)</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={i2}
+                  onChange={(e) => setI2(e.target.value)}
+                  placeholder="55"
+                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                />
+              </label>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+                <span>V rest (V)</span>
+                <input
+                  type="number"
+                  step="0.001"
+                  value={vRest}
+                  onChange={(e) => setVRest(e.target.value)}
+                  placeholder="3.320"
+                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+                <span>V balancing (V)</span>
+                <input
+                  type="number"
+                  step="0.001"
+                  value={vBal}
+                  onChange={(e) => setVBal(e.target.value)}
+                  placeholder="3.280"
+                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+                <span>I balance (A)</span>
+                <input
+                  type="number"
+                  step="0.05"
+                  value={iBal}
+                  onChange={(e) => setIBal(e.target.value)}
+                  placeholder="1.0"
+                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                />
+              </label>
+            </div>
+          )}
           <button
             type="button"
-            onClick={calculateManualIr}
+            onClick={calcMode === 'ir' ? calculateManualIr : calculateWireRes}
             className="mt-4 min-h-[42px] w-full rounded-lg bg-[#161e29] border border-[#2f3e54] px-4 py-2 text-sm font-medium text-[#e6ecf2] transition-colors hover:border-[#14b8a6] cursor-pointer"
           >
-            Calculate pack and cell IR
+            {calcMode === 'ir' ? 'Calculate Cell IR' : 'Estimate Wire Resistance'}
           </button>
           <pre className="mt-4 whitespace-pre-wrap rounded-lg border border-[#222d3d] bg-[#0b1017] p-3.5 font-mono text-xs leading-relaxed text-[#c6d0dc]">
             {calcResult}

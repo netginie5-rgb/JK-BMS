@@ -1312,16 +1312,20 @@ class BmsBleService : Service() {
                     abs(diAR) >= stepThresh &&
                     (prev.currentA - prev2.currentA) * (r.currentA - prev.currentA) >= 0.0
 
-                if (steadyStep || rampStep) {
+                // Skip when balancer is active so sense-lead drop (I_bal * R_wire) does not corrupt cell IR
+                val balancerQuiet = !prev2.balanceActive && !prev.balanceActive && !r.balanceActive
+
+                if (balancerQuiet && (steadyStep || rampStep)) {
                     val endR = if (steadyStep) prev else r
                     val di = if (steadyStep) diAB else diAR
+                    // Algebraically identical to discharge-positive R = (V1 - V2) / (I2 - I1)
                     val inst = (abs((endR.packV - prev2.packV) / di) / max(1, cfg.cellCount)) * 1000.0
                     if (inst.isFinite() && inst in 0.02..8.0) {
                         val tf = (1.0 + 0.02 * (25.0 - endR.temp1C)).coerceIn(0.7, 1.4)
                         var validCells = 0
                         val sample = endR.cells.mapIndexed { j, v ->
                             val aV = prev2.cells.getOrNull(j)
-                            if (aV == null) -1.0
+                            if (aV == null || abs(v - aV) < 0.0015) -1.0
                             else {
                                 val rc = ((v - aV) / di) * 1000.0 / tf
                                 if (rc.isFinite() && rc in 0.02..8.0) {

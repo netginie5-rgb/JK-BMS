@@ -468,16 +468,20 @@ export function useBmsEngine() {
             Math.abs(diAR) >= stepThresh &&
             (B.i - A.i) * (r.i - B.i) >= 0;
 
-          if (steadyStep || rampStep) {
+          // Skip when balancer is active so sense-lead drop (I_bal × R_wire) does not corrupt cell IR
+          const balancerQuiet = !A.balActive && !B.balActive && !r.balActive;
+
+          if (balancerQuiet && (steadyStep || rampStep)) {
             const end = steadyStep ? B : r;
             const di = steadyStep ? diAB : diAR;
+            // Algebraically identical to discharge-positive R = (V1 - V2) / (I2 - I1)
             const inst = (Math.abs((end.pv - A.pv) / di) / Math.max(1, S.n)) * 1000;
             if (Number.isFinite(inst) && inst >= 0.02 && inst <= 8.0) {
               const tf = Math.max(0.7, Math.min(1.4, 1 + 0.02 * (25 - end.t1)));
               let validCells = 0;
               const sample = end.cells.map((v, j) => {
                 const aV = A.cells[j];
-                if (aV === undefined) return -1;
+                if (aV === undefined || Math.abs(v - aV) < 0.0015) return -1;
                 const rc = (((v - aV) / di) * 1000) / tf;
                 if (Number.isFinite(rc) && rc >= 0.02 && rc <= 8.0) {
                   validCells++;

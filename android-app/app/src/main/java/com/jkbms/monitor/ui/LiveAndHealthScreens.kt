@@ -646,7 +646,7 @@ fun LiveTab(
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "Wire mΩ: " + if (r.wireResMohm.any { it > 0 }) {
+                    "BMS cell wire mΩ: " + if (r.wireResMohm.any { it > 0 }) {
                         r.wireResMohm.mapIndexed { idx, v -> "C${idx + 1}:$v" }.joinToString(" ")
                     } else "all 0",
                     color = InkMuted,
@@ -660,11 +660,16 @@ fun LiveTab(
 
 @Composable
 fun HealthTab(state: BmsUiState) {
+    var calcMode by remember { mutableStateOf("ir") } // "ir" | "wire"
     var v1 by remember { mutableStateOf("") }
     var v2 by remember { mutableStateOf("") }
-    var di by remember { mutableStateOf("") }
+    var i1 by remember { mutableStateOf("") }
+    var i2 by remember { mutableStateOf("") }
+    var vRest by remember { mutableStateOf("") }
+    var vBal by remember { mutableStateOf("") }
+    var iBal by remember { mutableStateOf("") }
     var calcOut by remember {
-        mutableStateOf("Enter resting V1, loaded V2, and step ΔI (A) to estimate pack & per-cell IR.")
+        mutableStateOf("Cell IR: R = (V1 − V2) ÷ (I2 − I1). Example: 3.320 V → 3.305 V at 5 A → 55 A = 0.0003 Ω = 0.30 mΩ.")
     }
 
     val irDays = state.irDays.keys.sorted().mapNotNull { k ->
@@ -734,8 +739,8 @@ fun HealthTab(state: BmsUiState) {
         item {
             PanelCard {
                 SectionHeader(
-                    if (latestIr != null) "Per-cell IR (${latestIr.first.takeLast(6)})" else "Cell internal resistance",
-                    if (latestIr != null) "${latestIr.third} steps" else "≥ ${effStepA}A",
+                    if (latestIr != null) "Cell IR — load step (${latestIr.first.takeLast(6)})" else "Cell IR — load step (mΩ)",
+                    if (latestIr != null) "${latestIr.third} steps" else "≥ ${effStepA}A · bal off",
                 )
                 if (latestIr != null) {
                     val vals = latestIr.second
@@ -756,9 +761,48 @@ fun HealthTab(state: BmsUiState) {
                             Text(if (ratio > 0.0) "${JkProtocol.fmt(ratio, 1)}x" else "–", color = col, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.05f, 0f), modifier = Modifier.width(36.dp))
                         }
                     }
+                    Spacer(Modifier.height(3.dp))
+                    Text("R = (V1 − V2) ÷ (I2 − I1) · Skips active balancing frames so lead drop doesn't skew IR.", color = InkMuted, fontSize = 9.5.sp)
                 } else {
                     Text(
-                        "Switch a load ≥ $effStepA A on/off while connected. Median per-cell IR bars appear after 3 clean steps (supports ramp transitions).",
+                        "Switch a load ≥ $effStepA A on/off while balancing is idle. Uses R = (V1 − V2) ÷ (I2 − I1) in mΩ.",
+                        color = InkMuted, fontSize = 11.sp,
+                    )
+                }
+            }
+        }
+
+        item {
+            val wireList = state.reading?.wireResMohm.orEmpty()
+            val hasWire = wireList.any { it > 0 }
+            PanelCard {
+                SectionHeader("JK BMS cell wire resistance", if (hasWire) "mΩ (from BMS)" else "Not reported")
+                if (hasWire) {
+                    Text(
+                        "Reported by JK BMS (1 mΩ/LSB, includes balance sense wire & connector — separate from cell IR).",
+                        color = InkMuted, fontSize = 10.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val mxW = max(1, wireList.maxOrNull() ?: 1)
+                    wireList.chunked(4).forEachIndexed { rowIdx, chunk ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            chunk.forEachIndexed { colIdx, w ->
+                                val cIdx = rowIdx * 4 + colIdx
+                                val col = if (w >= mxW && w > 80) WarnAmber else InkMain
+                                Column(
+                                    Modifier.weight(1f).background(SubPanelBg, RoundedCornerShape(5.dp)).border(0.7.dp, BorderCol, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 4.dp),
+                                ) {
+                                    Text("C${cIdx + 1}", color = InkMuted, fontFamily = FontFamily.Monospace, style = tightStyle(9.5f, 1.0f, 0f))
+                                    Text("${w}mΩ", color = col, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, style = tightStyle(11.5f, 1.08f, 0f))
+                                }
+                            }
+                            repeat(4 - chunk.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
+                } else {
+                    Text(
+                        "No non-zero cell wire resistance reported by BMS yet (all 0 mΩ).",
                         color = InkMuted, fontSize = 11.sp,
                     )
                 }
@@ -782,30 +826,86 @@ fun HealthTab(state: BmsUiState) {
 
         item {
             PanelCard {
-                SectionHeader("Manual IR pulse calculator")
+                SectionHeader("IR & wire resistance calculator", if (calcMode == "ir") "Load step" else "Balance")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    OutlinedTextField(value = v1, onValueChange = { v1 = it }, label = { Text("V1", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = v2, onValueChange = { v2 = it }, label = { Text("V2", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = di, onValueChange = { di = it }, label = { Text("ΔI (A)", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = {
+                            calcMode = "ir"
+                            calcOut = "Cell IR: R = (V1 − V2) ÷ (I2 − I1). Example: 3.320 V → 3.305 V at 5 A → 55 A = 0.0003 Ω = 0.30 mΩ."
+                        },
+                        modifier = Modifier.weight(1f).height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (calcMode == "ir") AccentAmber.copy(alpha = 0.16f) else Color.Transparent,
+                            contentColor = if (calcMode == "ir") AccentAmber else InkSoft,
+                        ),
+                    ) { Text("Cell IR (load)", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    OutlinedButton(
+                        onClick = {
+                            calcMode = "wire"
+                            calcOut = "Wire R = (V rest − V bal) ÷ I bal. Example: 40 mV shift at 1 A = 0.040 Ω = 40 mΩ (estimate only)."
+                        },
+                        modifier = Modifier.weight(1f).height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (calcMode == "wire") AccentAmber.copy(alpha = 0.16f) else Color.Transparent,
+                            contentColor = if (calcMode == "wire") AccentAmber else InkSoft,
+                        ),
+                    ) { Text("Wire R (balance)", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                }
+                Spacer(Modifier.height(6.dp))
+                if (calcMode == "ir") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        OutlinedTextField(value = v1, onValueChange = { v1 = it }, label = { Text("V1 (V)", fontSize = 10.sp) }, placeholder = { Text("3.320", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = v2, onValueChange = { v2 = it }, label = { Text("V2 (V)", fontSize = 10.sp) }, placeholder = { Text("3.305", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        OutlinedTextField(value = i1, onValueChange = { i1 = it }, label = { Text("I1 (A)", fontSize = 10.sp) }, placeholder = { Text("5", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = i2, onValueChange = { i2 = it }, label = { Text("I2 (A)", fontSize = 10.sp) }, placeholder = { Text("55", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        OutlinedTextField(value = vRest, onValueChange = { vRest = it }, label = { Text("V rest (V)", fontSize = 10.sp) }, placeholder = { Text("3.320", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = vBal, onValueChange = { vBal = it }, label = { Text("V bal (V)", fontSize = 10.sp) }, placeholder = { Text("3.280", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = iBal, onValueChange = { iBal = it }, label = { Text("I bal (A)", fontSize = 10.sp) }, placeholder = { Text("1.0", fontSize = 11.sp) }, modifier = Modifier.weight(1f))
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Button(
                     onClick = {
-                        val a = v1.toDoubleOrNull(); val b = v2.toDoubleOrNull(); val step = di.toDoubleOrNull()
-                        if (a == null || b == null || step == null || step == 0.0) {
-                            calcOut = "Enter valid numbers for V1, V2, and ΔI."
+                        if (calcMode == "ir") {
+                            val a = v1.toDoubleOrNull(); val b = v2.toDoubleOrNull()
+                            val c1 = if (i1.isBlank()) 0.0 else i1.toDoubleOrNull()
+                            val c2 = i2.toDoubleOrNull()
+                            if (a == null || b == null || c1 == null || c2 == null || a <= 0.0 || b <= 0.0 || abs(c2 - c1) < 0.001) {
+                                calcOut = "Enter valid V1, V2, and discharge currents I1, I2 with I2 ≠ I1."
+                            } else {
+                                val dv = abs(a - b)
+                                val diAbs = abs(c2 - c1)
+                                val rOhm = dv / diAbs
+                                val rMohm = rOhm * 1000.0
+                                val isPack = a > 6.0
+                                val cellTxt = if (isPack) " | Cell ${JkProtocol.fmt(rMohm / max(1, state.settings.cellCount), 2)} mΩ" else ""
+                                calcOut = "ΔV ${JkProtocol.fmt(dv, 3)}V ÷ ΔI ${JkProtocol.fmt(diAbs, 1)}A = ${"%.5f".format(Locale.US, rOhm)} Ω = ${JkProtocol.fmt(rMohm, 2)} mΩ$cellTxt"
+                            }
                         } else {
-                            val dv = abs(a - b)
-                            val packMohm = (dv / abs(step)) * 1000.0
-                            val cellMohm = packMohm / max(1, state.settings.cellCount)
-                            calcOut = "ΔV ${JkProtocol.fmt(dv, 3)}V | ΔI ${JkProtocol.fmt(abs(step), 1)}A → Pack ${JkProtocol.fmt(packMohm, 2)} mΩ | Cell ${JkProtocol.fmt(cellMohm, 2)} mΩ"
+                            val vr = vRest.toDoubleOrNull(); val vb = vBal.toDoubleOrNull(); val ib = iBal.toDoubleOrNull()
+                            if (vr == null || vb == null || ib == null || vr <= 0.0 || vb <= 0.0 || abs(ib) < 0.01) {
+                                calcOut = "Enter valid V rest, V bal, and I bal (A)."
+                            } else {
+                                val dv = abs(vr - vb)
+                                val rOhm = dv / abs(ib)
+                                val rMohm = rOhm * 1000.0
+                                calcOut = "${JkProtocol.fmt(dv * 1000.0, 1)} mV ÷ ${JkProtocol.fmt(abs(ib), 2)}A = ${"%.4f".format(Locale.US, rOhm)} Ω = ${JkProtocol.fmt(rMohm, 1)} mΩ (estimate: includes both leads & connectors)."
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
                     modifier = Modifier.fillMaxWidth().height(36.dp),
                     contentPadding = PaddingValues(vertical = 2.dp),
                 ) {
-                    Text("Calculate IR", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(if (calcMode == "ir") "Calculate Cell IR" else "Calculate Wire R", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(5.dp))
                 Text(
