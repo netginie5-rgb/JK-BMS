@@ -31,6 +31,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -47,6 +50,8 @@ import androidx.compose.ui.unit.sp
 import com.jkbms.monitor.bms.EpeverProtocol
 import com.jkbms.monitor.bms.EpeverReading
 import com.jkbms.monitor.bms.EpeverUiState
+import com.jkbms.monitor.bms.SettingsAudit
+import com.jkbms.monitor.bms.Severity
 import kotlin.math.max
 
 @Suppress("UNUSED_PARAMETER")
@@ -506,6 +511,169 @@ fun EpeverTab(
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text("— PV Solar (W)", color = GoodGreen, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
                     Text("— AC Load (W)", color = WarnAmber, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // 9) JK BMS vs EPEVER Settings Audit & Full Lists
+        item {
+            SettingsAuditCard()
+        }
+    }
+}
+
+@Composable
+private fun SettingsAuditCard() {
+    var mode by remember { mutableStateOf("issues") } // issues | compare | jk | epever
+    val comps = remember { SettingsAudit.comparisons() }
+    val jkList = remember { SettingsAudit.jkAllSettings() }
+    val epList = remember { SettingsAudit.epeverAllSettings() }
+    val crit = comps.count { it.severity == Severity.CRITICAL }
+    val warn = comps.count { it.severity == Severity.WARN }
+    val ok = comps.count { it.severity == Severity.OK }
+
+    PanelCard {
+        SectionHeader("JK BMS vs EPEVER Audit", "${SettingsAudit.MODEL}")
+        Text(
+            "$crit critical · $warn review · $ok matched (16S LFP 300Ah)",
+            color = InkMuted,
+            fontSize = 10.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(
+                "issues" to "Issues (${crit + warn})",
+                "compare" to "Compare",
+                "jk" to "JK (${jkList.size})",
+                "epever" to "EPEV (${epList.size})",
+            ).forEach { (id, label) ->
+                val active = mode == id
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(
+                            if (active) AccentAmber.copy(alpha = 0.16f) else SubPanelBg,
+                            RoundedCornerShape(6.dp),
+                        )
+                        .border(
+                            0.9.dp,
+                            if (active) AccentAmber else BorderCol,
+                            RoundedCornerShape(6.dp),
+                        )
+                        .clickable { mode = id }
+                        .padding(vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = if (active) AccentAmber else InkSoft,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        when (mode) {
+            "issues", "compare" -> {
+                val list = if (mode == "issues") comps.filter { it.severity != Severity.OK } else comps
+                list.forEach { c ->
+                    val col = when (c.severity) {
+                        Severity.CRITICAL -> BadRed
+                        Severity.WARN -> WarnAmber
+                        Severity.OK -> GoodGreen
+                    }
+                    val badge = when (c.severity) {
+                        Severity.CRITICAL -> "CRIT"
+                        Severity.WARN -> "WARN"
+                        Severity.OK -> "OK"
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .background(SubPanelBg, RoundedCornerShape(6.dp))
+                            .border(0.7.dp, col.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                c.parameter,
+                                color = InkMain,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(badge, color = col, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            "JK: ${c.jkValue}  |  EP: ${c.epeverValue}  (${c.diff})",
+                            color = InkSoft,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                        )
+                        Text(c.advice, color = InkMuted, fontSize = 9.5.sp, lineHeight = 12.sp)
+                    }
+                }
+            }
+            "jk" -> {
+                jkList.forEach { item ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "${item.group} · ${item.label}",
+                            color = InkSoft,
+                            fontSize = 10.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            item.value,
+                            color = AccentAmber,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 9.5.sp,
+                        )
+                    }
+                }
+            }
+            "epever" -> {
+                epList.forEach { item ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "${item.group} · ${item.label}",
+                            color = InkSoft,
+                            fontSize = 10.sp,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            item.value,
+                            color = InfoBlue,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 9.5.sp,
+                        )
+                    }
                 }
             }
         }
