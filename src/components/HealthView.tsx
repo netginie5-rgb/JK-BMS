@@ -94,12 +94,12 @@ export function HealthView({
   return (
     <div className="space-y-6">
       {/* Per-Cell Health Diagnosis */}
-      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+      <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#e6ecf2]">
+          <h2 className="text-sm font-semibold text-[#f8fafc]">
             Per-cell health diagnosis ({settings.n} cells)
           </h2>
-          <span className="text-xs text-[#8b99ab]">
+          <span className="text-xs text-[#94a3b8]">
             {!reading
               ? 'Waiting for live Bluetooth frame'
               : flaggedCount > 0
@@ -109,7 +109,7 @@ export function HealthView({
         </div>
 
         {!reading ? (
-          <div className="rounded-lg border border-[#222d3d] bg-[#0b1017] p-6 text-center text-sm text-[#8b99ab]">
+          <div className="rounded-lg border border-[#24344d] bg-[#070c16] p-6 text-center text-sm text-[#94a3b8]">
             Connect your JK BMS to evaluate cell drift, over/undervoltage margins, and internal resistance per cell.
           </div>
         ) : (
@@ -117,10 +117,10 @@ export function HealthView({
             {cellEvaluations.map((c) => {
               const borderCls =
                 c.lvl === 'bd'
-                  ? 'border-[#ef4444]/60 bg-[#ef4444]/5'
+                  ? 'border-[#f43f5e]/60 bg-[#f43f5e]/5'
                   : c.lvl === 'wn'
                     ? 'border-[#f59e0b]/55 bg-[#f59e0b]/5'
-                    : 'border-[#222d3d] bg-[#0b1017]';
+                    : 'border-[#24344d] bg-[#070c16]';
               const toneCls =
                 c.lvl === 'bd'
                   ? 'text-[#f87171]'
@@ -130,19 +130,19 @@ export function HealthView({
               return (
                 <div key={c.i} className={`rounded-lg border p-3.5 font-mono tabular-nums ${borderCls}`}>
                   <div className="flex items-center justify-between text-xs font-semibold">
-                    <span className="text-[#e6ecf2]">
+                    <span className="text-[#f8fafc]">
                       Cell #{c.i + 1} {c.balRole ? `(${c.balRole})` : ''}
                     </span>
                     <span className={toneCls}>{c.label}</span>
                   </div>
-                  <div className="mt-2 flex items-baseline justify-between text-xs text-[#c6d0dc]">
+                  <div className="mt-2 flex items-baseline justify-between text-xs text-[#cbd5e1]">
                     <span>
                       {c.v.toFixed(3)} V ({c.devMv >= 0 ? '+' : ''}
                       {(c.devMv / 1000).toFixed(3)} V)
                     </span>
                     <span>{c.cellIR ? `${c.cellIR.toFixed(2)} mΩ` : 'IR –'}</span>
                   </div>
-                  <div className={`mt-1.5 font-sans text-xs ${c.reasons.length ? toneCls : 'text-[#8b99ab]'}`}>
+                  <div className={`mt-1.5 font-sans text-xs ${c.reasons.length ? toneCls : 'text-[#94a3b8]'}`}>
                     {c.reasons.length ? c.reasons.join(', ') : 'Balanced and nominal'}
                   </div>
                 </div>
@@ -153,12 +153,12 @@ export function HealthView({
       </section>
 
       {/* Live Cell IR Bar Chart */}
-      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+      <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#e6ecf2]">
+          <h2 className="text-sm font-semibold text-[#f8fafc]">
             {latestIr ? `Cell IR — load step (${latestIr.key.slice(5)})` : 'Cell IR — load step (mΩ)'}
           </h2>
-          <span className="text-xs text-[#8b99ab]">
+          <span className="text-xs text-[#94a3b8]">
             {latestIr
               ? `Avg ${latestIr.mean.toFixed(3)} mΩ · ${latestIr.steps} load steps · balancer off`
               : `Auto-captures load steps ≥ ${Math.max(20, settings.ir_step || 20)} A (skips balancing)`}
@@ -177,64 +177,64 @@ export function HealthView({
                     const ratio = val > 0.02 ? val / med : 0;
                     const pct = Math.max(8, Math.min(100, (val / maxVal) * 100));
                     const barCls =
-                      ratio > 1.5 ? 'bg-[#ef4444]' : ratio > 1.25 ? 'bg-[#f59e0b]' : 'bg-[#14b8a6]';
+                      ratio > 1.5 ? 'bg-[#f43f5e]' : ratio > 1.25 ? 'bg-[#f59e0b]' : 'bg-[#f59e0b]';
                     const txtCls =
                       ratio > 1.5 ? 'text-[#f87171]' : ratio > 1.25 ? 'text-[#fbbf24]' : 'text-[#34d399]';
                     return (
                       <div
                         key={idx}
-                        className="flex flex-col items-center gap-1.5 rounded-lg border border-[#222d3d] bg-[#0b1017] p-2 font-mono tabular-nums"
+                        className="flex flex-col items-center gap-1.5 rounded-lg border border-[#24344d] bg-[#070c16] p-2 font-mono tabular-nums"
                       >
-                        <span className="text-[11px] font-semibold text-[#e6ecf2]">{val > 0.02 ? val.toFixed(2) : '–'}</span>
-                        <div className="flex h-24 w-full items-end overflow-hidden rounded bg-[#161e29] p-0.5">
+                        <span className="text-[11px] font-semibold text-[#f8fafc]">{val > 0.02 ? val.toFixed(2) : '–'}</span>
+                        <div className="flex h-24 w-full items-end overflow-hidden rounded bg-[#162033] p-0.5">
                           <div className={`w-full rounded-sm ${barCls}`} style={{ height: `${pct}%` }} />
                         </div>
-                        <span className="text-[11px] text-[#8b99ab]">C{idx + 1}</span>
+                        <span className="text-[11px] text-[#94a3b8]">C{idx + 1}</span>
                         <span className={`text-[10px] font-semibold ${txtCls}`}>{ratio > 0 ? `${ratio.toFixed(1)}x` : '–'}</span>
                       </div>
                     );
                   })}
                 </div>
-                <p className="mt-3 text-xs text-[#8b99ab]">
-                  Formula: <span className="font-mono text-[#c6d0dc]">R = (V1 − V2) ÷ (I2 − I1)</span>. Frames with active balancing are skipped so sense-lead drop does not skew cell IR.
+                <p className="mt-3 text-xs text-[#94a3b8]">
+                  Formula: <span className="font-mono text-[#cbd5e1]">R = (V1 − V2) ÷ (I2 − I1)</span>. Frames with active balancing are skipped so sense-lead drop does not skew cell IR.
                 </p>
               </>
             );
           })()
         ) : (
-          <p className="rounded-lg border border-[#222d3d] bg-[#0b1017] p-5 text-sm text-[#8b99ab]">
-            Switch a load of at least {Math.max(20, settings.ir_step || 20)} A on or off while balancing is idle. Uses <span className="font-mono text-[#c6d0dc]">R = (V1 − V2) ÷ (I2 − I1)</span> in mΩ.
+          <p className="rounded-lg border border-[#24344d] bg-[#070c16] p-5 text-sm text-[#94a3b8]">
+            Switch a load of at least {Math.max(20, settings.ir_step || 20)} A on or off while balancing is idle. Uses <span className="font-mono text-[#cbd5e1]">R = (V1 − V2) ÷ (I2 − I1)</span> in mΩ.
           </p>
         )}
       </section>
 
       {/* JK BMS Reported Cell Wire Resistance */}
-      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+      <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
         <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#e6ecf2]">JK BMS cell wire resistance</h2>
-          <span className="text-xs text-[#8b99ab]">
+          <h2 className="text-sm font-semibold text-[#f8fafc]">JK BMS cell wire resistance</h2>
+          <span className="text-xs text-[#94a3b8]">
             {hasWireData ? 'mΩ · reported by BMS (1 mΩ/LSB)' : 'Not reported (all 0 mΩ)'}
           </span>
         </div>
         {hasWireData && reading ? (
           <>
-            <p className="mb-3 text-xs text-[#8b99ab]">
+            <p className="mb-3 text-xs text-[#94a3b8]">
               Includes the balance sense lead and connector resistance measured by the JK BMS itself — separate from cell internal resistance above.
             </p>
             <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
               {reading.wire.map((w, idx) => (
                 <div
                   key={idx}
-                  className="rounded-lg border border-[#222d3d] bg-[#0b1017] px-2.5 py-2 font-mono tabular-nums"
+                  className="rounded-lg border border-[#24344d] bg-[#070c16] px-2.5 py-2 font-mono tabular-nums"
                 >
-                  <div className="text-[10px] text-[#8b99ab]">C{idx + 1}</div>
-                  <div className="text-xs font-semibold text-[#e6ecf2]">{w} mΩ</div>
+                  <div className="text-[10px] text-[#94a3b8]">C{idx + 1}</div>
+                  <div className="text-xs font-semibold text-[#f8fafc]">{w} mΩ</div>
                 </div>
               ))}
             </div>
           </>
         ) : (
-          <p className="text-sm text-[#8b99ab]">
+          <p className="text-sm text-[#94a3b8]">
             Connect to a JK BMS that reports cell wire resistance registers (typically tens of mΩ per lead).
           </p>
         )}
@@ -242,16 +242,16 @@ export function HealthView({
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Capacity Tests */}
-        <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+        <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
           <div className="mb-4 flex items-baseline justify-between gap-2">
-            <h2 className="text-sm font-semibold text-[#e6ecf2]">Capacity tests</h2>
-            <span className="text-xs text-[#8b99ab]">{capTests.length} logged</span>
+            <h2 className="text-sm font-semibold text-[#f8fafc]">Capacity tests</h2>
+            <span className="text-xs text-[#94a3b8]">{capTests.length} logged</span>
           </div>
           {capTests.length > 0 ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left font-mono text-xs tabular-nums">
                 <thead>
-                  <tr className="border-b border-[#222d3d] text-[#8b99ab]">
+                  <tr className="border-b border-[#24344d] text-[#94a3b8]">
                     <th className="py-2 pr-3 font-medium">Date</th>
                     <th className="py-2 px-3 text-right font-medium">Ah</th>
                     <th className="py-2 px-3 text-right font-medium">SoH</th>
@@ -264,30 +264,30 @@ export function HealthView({
                     .slice(-10)
                     .reverse()
                     .map((t, i) => (
-                      <tr key={i} className="border-b border-[#222d3d]/60 last:border-b-0">
-                        <td className="py-2 pr-3 text-[#c6d0dc]">{new Date(t.t).toISOString().slice(5, 10)}</td>
-                        <td className="py-2 px-3 text-right text-[#e6ecf2]">{t.ah.toFixed(1)}</td>
-                        <td className="py-2 px-3 text-right text-[#14b8a6]">
+                      <tr key={i} className="border-b border-[#24344d]/60 last:border-b-0">
+                        <td className="py-2 pr-3 text-[#cbd5e1]">{new Date(t.t).toISOString().slice(5, 10)}</td>
+                        <td className="py-2 px-3 text-right text-[#f8fafc]">{t.ah.toFixed(1)}</td>
+                        <td className="py-2 px-3 text-right text-[#f59e0b]">
                           {((t.ah / Math.max(1, settings.cap)) * 100).toFixed(0)}%
                         </td>
-                        <td className="py-2 px-3 text-right text-[#c6d0dc]">{(-t.I).toFixed(1)}</td>
-                        <td className="py-2 pl-3 text-right text-[#c6d0dc]">{t.T.toFixed(0)}</td>
+                        <td className="py-2 px-3 text-right text-[#cbd5e1]">{(-t.I).toFixed(1)}</td>
+                        <td className="py-2 pl-3 text-right text-[#cbd5e1]">{t.T.toFixed(0)}</td>
                       </tr>
                     ))}
                 </tbody>
               </table>
             </div>
           ) : (
-            <p className="text-sm text-[#8b99ab]">
+            <p className="text-sm text-[#94a3b8]">
               Automatically records a capacity test after a full charge discharged down to {(settings.uvp + 0.03).toFixed(2)} V per cell.
             </p>
           )}
         </section>
 
         {/* IR & Wire Resistance Calculator */}
-        <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+        <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-[#e6ecf2]">IR &amp; wire resistance calculator</h2>
+            <h2 className="text-sm font-semibold text-[#f8fafc]">IR &amp; wire resistance calculator</h2>
             <div className="flex gap-1.5">
               <button
                 type="button"
@@ -297,8 +297,8 @@ export function HealthView({
                 }}
                 className={`rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer ${
                   calcMode === 'ir'
-                    ? 'border-[#14b8a6] bg-[#14b8a6]/15 text-[#2dd4bf]'
-                    : 'border-[#222d3d] bg-[#0b1017] text-[#8b99ab]'
+                    ? 'border-[#f59e0b] bg-[#f59e0b]/15 text-[#fbbf24]'
+                    : 'border-[#24344d] bg-[#070c16] text-[#94a3b8]'
                 }`}
               >
                 Cell IR (load step)
@@ -311,8 +311,8 @@ export function HealthView({
                 }}
                 className={`rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer ${
                   calcMode === 'wire'
-                    ? 'border-[#14b8a6] bg-[#14b8a6]/15 text-[#2dd4bf]'
-                    : 'border-[#222d3d] bg-[#0b1017] text-[#8b99ab]'
+                    ? 'border-[#f59e0b] bg-[#f59e0b]/15 text-[#fbbf24]'
+                    : 'border-[#24344d] bg-[#070c16] text-[#94a3b8]'
                 }`}
               >
                 Wire R (balance)
@@ -322,7 +322,7 @@ export function HealthView({
 
           {calcMode === 'ir' ? (
             <div className="grid grid-cols-2 gap-3">
-              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
                 <span>V1 before (V)</span>
                 <input
                   type="number"
@@ -330,10 +330,10 @@ export function HealthView({
                   value={v1}
                   onChange={(e) => setV1(e.target.value)}
                   placeholder="3.320"
-                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                  className="min-h-[42px] rounded-lg border border-[#24344d] bg-[#070c16] px-3 font-mono text-sm text-[#f8fafc] outline-none focus:border-[#f59e0b]"
                 />
               </label>
-              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
                 <span>V2 after (V)</span>
                 <input
                   type="number"
@@ -341,10 +341,10 @@ export function HealthView({
                   value={v2}
                   onChange={(e) => setV2(e.target.value)}
                   placeholder="3.305"
-                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                  className="min-h-[42px] rounded-lg border border-[#24344d] bg-[#070c16] px-3 font-mono text-sm text-[#f8fafc] outline-none focus:border-[#f59e0b]"
                 />
               </label>
-              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
                 <span>I1 before (A)</span>
                 <input
                   type="number"
@@ -352,10 +352,10 @@ export function HealthView({
                   value={i1}
                   onChange={(e) => setI1(e.target.value)}
                   placeholder="5"
-                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                  className="min-h-[42px] rounded-lg border border-[#24344d] bg-[#070c16] px-3 font-mono text-sm text-[#f8fafc] outline-none focus:border-[#f59e0b]"
                 />
               </label>
-              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
                 <span>I2 after (A)</span>
                 <input
                   type="number"
@@ -363,13 +363,13 @@ export function HealthView({
                   value={i2}
                   onChange={(e) => setI2(e.target.value)}
                   placeholder="55"
-                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                  className="min-h-[42px] rounded-lg border border-[#24344d] bg-[#070c16] px-3 font-mono text-sm text-[#f8fafc] outline-none focus:border-[#f59e0b]"
                 />
               </label>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
                 <span>V rest (V)</span>
                 <input
                   type="number"
@@ -377,10 +377,10 @@ export function HealthView({
                   value={vRest}
                   onChange={(e) => setVRest(e.target.value)}
                   placeholder="3.320"
-                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                  className="min-h-[42px] rounded-lg border border-[#24344d] bg-[#070c16] px-3 font-mono text-sm text-[#f8fafc] outline-none focus:border-[#f59e0b]"
                 />
               </label>
-              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
                 <span>V balancing (V)</span>
                 <input
                   type="number"
@@ -388,10 +388,10 @@ export function HealthView({
                   value={vBal}
                   onChange={(e) => setVBal(e.target.value)}
                   placeholder="3.280"
-                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                  className="min-h-[42px] rounded-lg border border-[#24344d] bg-[#070c16] px-3 font-mono text-sm text-[#f8fafc] outline-none focus:border-[#f59e0b]"
                 />
               </label>
-              <label className="flex flex-col gap-1.5 text-xs text-[#8b99ab]">
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
                 <span>I balance (A)</span>
                 <input
                   type="number"
@@ -399,7 +399,7 @@ export function HealthView({
                   value={iBal}
                   onChange={(e) => setIBal(e.target.value)}
                   placeholder="1.0"
-                  className="min-h-[42px] rounded-lg border border-[#222d3d] bg-[#0b1017] px-3 font-mono text-sm text-[#e6ecf2] outline-none focus:border-[#14b8a6]"
+                  className="min-h-[42px] rounded-lg border border-[#24344d] bg-[#070c16] px-3 font-mono text-sm text-[#f8fafc] outline-none focus:border-[#f59e0b]"
                 />
               </label>
             </div>
@@ -407,11 +407,11 @@ export function HealthView({
           <button
             type="button"
             onClick={calcMode === 'ir' ? calculateManualIr : calculateWireRes}
-            className="mt-4 min-h-[42px] w-full rounded-lg bg-[#161e29] border border-[#2f3e54] px-4 py-2 text-sm font-medium text-[#e6ecf2] transition-colors hover:border-[#14b8a6] cursor-pointer"
+            className="mt-4 min-h-[42px] w-full rounded-lg bg-[#162033] border border-[#334155] px-4 py-2 text-sm font-medium text-[#f8fafc] transition-colors hover:border-[#f59e0b] cursor-pointer"
           >
             {calcMode === 'ir' ? 'Calculate Cell IR' : 'Estimate Wire Resistance'}
           </button>
-          <pre className="mt-4 whitespace-pre-wrap rounded-lg border border-[#222d3d] bg-[#0b1017] p-3.5 font-mono text-xs leading-relaxed text-[#c6d0dc]">
+          <pre className="mt-4 whitespace-pre-wrap rounded-lg border border-[#24344d] bg-[#070c16] p-3.5 font-mono text-xs leading-relaxed text-[#cbd5e1]">
             {calcResult}
           </pre>
         </section>

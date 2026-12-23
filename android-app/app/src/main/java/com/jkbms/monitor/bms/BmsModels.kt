@@ -208,8 +208,8 @@ data class ActualEngineState(
     val driftVsBmsPct: Double? = null,
     val status: String = "Waiting for BMS telemetry",
     val lastCalLabel: String = "Not anchored yet",
-    val peukert: Double = 1.04,
-    val coulombEff: Double = 0.985,
+    val peukert: Double = 1.02,
+    val coulombEff: Double = 0.99,
 )
 
 data class ProtectionWarning(

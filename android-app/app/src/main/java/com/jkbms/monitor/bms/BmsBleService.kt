@@ -190,7 +190,7 @@ class BmsBleService : Service() {
                 }
             }
 
-            val intervalMs = (s.remoteIntervalSec.coerceIn(2, 10)) * 1_000L
+            val intervalMs = (s.remoteIntervalSec.coerceIn(2, 300)) * 1_000L
 
             // Remote Host mode: heartbeat publish so saved/paused/live data is always reachable by viewers
             if (s.remoteMode == "host" && CloudSync.isValidStreamId(s.remoteHostId) &&
@@ -554,7 +554,7 @@ class BmsBleService : Service() {
         "${r.socPct}|${JkProtocol.fmt(r.packV, 2)}|${JkProtocol.fmt(r.currentA, 1)}|${JkProtocol.fmt(r.spreadMv, 0)}|${sev.name}|$connState|${r.chargeOn}|${r.dischargeOn}|${r.balanceActive}"
 
     fun setRemoteIntervalSec(sec: Int) {
-        val safe = if (sec in listOf(2, 5, 10)) sec else 2
+        val safe = if (sec in listOf(2, 5, 10, 15, 30, 60, 120, 300)) sec else 2
         val cur = _state.value
         storage.saveRemoteConfig(
             BmsStorage.RemoteConfig(
@@ -1321,7 +1321,7 @@ class BmsBleService : Service() {
                     // Algebraically identical to discharge-positive R = (V1 - V2) / (I2 - I1)
                     val inst = (abs((endR.packV - prev2.packV) / di) / max(1, cfg.cellCount)) * 1000.0
                     if (inst.isFinite() && inst in 0.02..8.0) {
-                        val tf = (1.0 + 0.02 * (25.0 - endR.temp1C)).coerceIn(0.7, 1.4)
+                        val tf = (1.0 + 0.02 * (25.0 - endR.temp1C)).coerceIn(0.75, 1.8)
                         var validCells = 0
                         val sample = endR.cells.mapIndexed { j, v ->
                             val aV = prev2.cells.getOrNull(j)
@@ -1557,7 +1557,7 @@ class BmsBleService : Service() {
         if (curRemote.remoteMode == "host" && CloudSync.isValidStreamId(curRemote.remoteHostId) && !remotePushInFlight) {
             val critSig = warnings.joinToString("|") { it.title }
             val urgent = sev == Severity.CRITICAL && critSig != lastAlertSig
-            val intervalMs = (curRemote.remoteIntervalSec.coerceIn(2, 10)) * 1_000L
+            val intervalMs = (curRemote.remoteIntervalSec.coerceIn(2, 300)) * 1_000L
             val sig = buildPushSig(r, sev, "Connected")
             val changed = sig != lastPushedSig
             if (urgent || (r.timestampMs - lastRemotePushMs >= intervalMs && (changed || r.timestampMs - lastRemotePushMs >= 10_000L))) {

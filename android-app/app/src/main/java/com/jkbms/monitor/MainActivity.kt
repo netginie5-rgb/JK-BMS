@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
                     background = BgCanvas,
                     surface = PanelBg,
                     primary = AccentTeal,
-                    onPrimary = Color(0xFF0A0B0E),
+                    onPrimary = Color(0xFF090D16),
                     onBackground = InkMain,
                     onSurface = InkMain,
                 ),
@@ -482,7 +482,7 @@ private fun BmsRootScreen(
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier.height(32.dp),
                         ) {
-                            Text(if (state.isScanning) "Scanning…" else "Scan BMS", color = Color(0xFF0A0B0E), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(if (state.isScanning) "Scanning…" else "Scan BMS", color = Color(0xFF090D16), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

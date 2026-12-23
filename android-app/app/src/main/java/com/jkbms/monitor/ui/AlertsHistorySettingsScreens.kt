@@ -74,7 +74,7 @@ fun AlertsTab(
                         onClick = onTestAlert,
                         colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
                     ) {
-                        Text("Test Alert", color = Color(0xFF0A0B0E), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Text("Test Alert", color = Color(0xFF090D16), fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                     }
                 }
                 Spacer(Modifier.height(10.dp))

@@ -189,17 +189,21 @@ object JkProtocol {
     }
 
     fun lfpCellOcvToSoc(vCell: Double): Double {
+        // EVE LF280K / LF304 300Ah prismatic LiFePO4 rested 25°C OCV-to-SOC table
         val pts = listOf(
-            2.80 to 0.0,
-            3.00 to 5.0,
-            3.15 to 10.0,
-            3.20 to 15.0,
-            3.25 to 25.0,
-            3.28 to 40.0,
-            3.30 to 60.0,
+            2.50 to 0.0,
+            2.80 to 2.0,
+            3.00 to 10.0,
+            3.15 to 14.0,
+            3.20 to 20.0,
+            3.22 to 30.0,
+            3.25 to 40.0,
+            3.26 to 50.0,
+            3.27 to 60.0,
+            3.30 to 70.0,
             3.32 to 80.0,
             3.35 to 90.0,
-            3.40 to 97.0,
+            3.40 to 99.0,
             3.45 to 100.0,
         )
         if (vCell <= pts.first().first) return 0.0
@@ -469,7 +473,8 @@ object JkProtocol {
             effI > 0.5 -> {
                 val needAh = cap - remAh
                 if (needAh <= 0.1 || r.socPct >= 100) "Full"
-                else "${formatEtaDuration(needAh / effI)} to 100%"
+                // Account for 99% LiFePO4 Coulombic charging efficiency
+                else "${formatEtaDuration(needAh / (effI * 0.99))} to 100%"
             }
             else -> "Standby"
         }
@@ -479,6 +484,11 @@ object JkProtocol {
         val socPct: Double,
         val usableAh: Double,
         val usableKwh: Double,
+        val usableDcKwh: Double,
+        val usableAcKwh: Double,
+        val reservePctUsed: Double,
+        val sagCompV: Double,
+        val peukertFactor: Double,
         val capAh: Double,
         val loadA: Double,
         val loadW: Double,
@@ -489,9 +499,9 @@ object JkProtocol {
     )
 
     /**
-     * Independent backup meter calculated purely from measured cell voltage (with mild load-sag
-     * compensation) or an independently anchored ∫I·dt engine, divided by actual measured load.
-     * Never reads BMS SOC% or BMS remaining Ah.
+     * Independent backup meter calculated purely from measured cell voltage (with IR-based load-sag
+     * compensation) or an independently anchored ∫I·dt engine, divided by actual DC load.
+     * Never reads BMS SOC% or BMS remaining Ah, and never double-counts inverter efficiency.
      */
     fun computeIndependentBackup(
         lowCellV: Double,
@@ -507,11 +517,20 @@ object JkProtocol {
         avgCellV: Double? = null,
         tempC: Double? = null,
         invEff: Double = 0.92,
+        cellIrMohm: Double? = null,
     ): IndependentBackup {
         val cap = max(1.0, actual?.capEstAh?.takeIf { it > 1.0 } ?: capacityAh)
         val calLbl = actual?.lastCalLabel.orEmpty()
         val isAnchoredInd = actual != null && actual.remAh != null &&
             (calLbl.startsWith("Manual") || calLbl.startsWith("Anchored"))
+
+        // Measured cell DCIR (clamped 0.15–4.0 mΩ), fallback 0.55 mΩ (300Ah prismatic LFP + busbar)
+        val rCellMohm = if (cellIrMohm != null && cellIrMohm.isFinite() && cellIrMohm >= 0.15) {
+            min(4.0, cellIrMohm)
+        } else 0.55
+        val rCellOhm = rCellMohm / 1000.0
+        val sagCompV = if (currentA < -1.0) min(0.06, abs(currentA) * rCellOhm) else 0.0
+
         val indRemAh: Double
         val indSoc: Double
         val energySource: String
@@ -520,21 +539,29 @@ object JkProtocol {
             indSoc = ((indRemAh / cap) * 100.0).coerceIn(0.0, 100.0)
             energySource = "∫I·dt"
         } else {
-            // Weighted cell voltage (70% limiting lowest cell + 30% pack average) with mild sag compensation
+            // Weighted cell voltage (70% limiting lowest cell + 30% pack average) + IR-based sag comp
             val effCellV = if (avgCellV != null && avgCellV > 1.0) lowCellV * 0.7 + avgCellV * 0.3 else lowCellV
-            val sagCompV = if (currentA < -2.0) min(0.08, abs(currentA) * 0.0012) else 0.0
             indSoc = estimateSocPctFromCellV(effCellV + sagCompV, uvp, ovp).coerceIn(0.0, 100.0)
             indRemAh = (indSoc / 100.0) * cap
             energySource = "Cell V"
         }
-        // Cold temperature derating below 20°C
-        val tempDerate = if (tempC != null && tempC.isFinite() && tempC < 20.0) {
-            (1.0 - 0.005 * (20.0 - tempC)).coerceIn(0.75, 1.0)
+        // Temperature derating referenced to 25°C (IEC / EVE datasheet: 0.5%/°C, clamped 0.75–1.02)
+        val tempDerate = if (tempC != null && tempC.isFinite()) {
+            (1.0 - 0.005 * (25.0 - tempC)).coerceIn(0.75, 1.02)
         } else 1.0
-        val usableAh = max(0.0, (indRemAh - cap * (reservePct.coerceIn(0, 20) / 100.0)) * tempDerate)
+
+        val baseReserve = reservePct.coerceIn(0, 20).toDouble()
+        val disLoadForFloor = if (currentA < -0.5) -currentA else 0.0
+        val uvpFloorPct = if (ovp < 3.8) {
+            lfpCellOcvToSoc(uvp + min(0.06, disLoadForFloor * rCellOhm)).coerceIn(0.0, 25.0)
+        } else 0.0
+        val reservePctUsed = max(baseReserve, uvpFloorPct)
+
+        val usableAh = max(0.0, (indRemAh - cap * (reservePctUsed / 100.0)) * tempDerate)
         val nomV = nominalPackVoltage(cellCount, ovp)
         val safeInvEff = invEff.coerceIn(0.75, 1.0)
-        val usableKwh = (usableAh * nomV * safeInvEff) / 1000.0
+        val usableDcKwh = (usableAh * nomV) / 1000.0
+        val usableAcKwh = usableDcKwh * safeInvEff
 
         val loadA: Double
         val loadW: Double
@@ -556,17 +583,19 @@ object JkProtocol {
 
         val backupHours: Double?
         val backupLabel: String
+        var peukertFactor = 1.0
         if (loadA > 0.1) {
             if (usableAh <= 0.1) {
                 backupHours = 0.0
                 backupLabel = "Low"
             } else {
-                // Peukert rate correction relative to C/20 reference rate (k = 1.04 typical for LiFePO4)
-                val k = actual?.peukert?.takeIf { it in 1.0..1.25 } ?: 1.04
+                // Peukert rate correction relative to C/20 reference rate (k = 1.02 typical for prismatic LFP)
+                val k = actual?.peukert?.takeIf { it in 1.0..1.25 } ?: 1.02
                 val refA = max(1.0, cap / 20.0)
-                val peukertFactor = Math.pow(max(0.5, loadA / refA), k - 1.0)
+                peukertFactor = Math.pow(max(0.5, loadA / refA), k - 1.0)
                 val effectiveA = loadA * peukertFactor
-                val hrs = (usableAh * safeInvEff) / effectiveA
+                // currentA is DC battery current measured by JK BMS (inverter losses already included in loadA)
+                val hrs = usableAh / effectiveA
                 backupHours = hrs
                 backupLabel = formatEtaDuration(hrs)
             }
@@ -577,7 +606,12 @@ object JkProtocol {
         return IndependentBackup(
             socPct = indSoc,
             usableAh = usableAh,
-            usableKwh = usableKwh,
+            usableKwh = usableAcKwh,
+            usableDcKwh = usableDcKwh,
+            usableAcKwh = usableAcKwh,
+            reservePctUsed = reservePctUsed,
+            sagCompV = sagCompV,
+            peukertFactor = peukertFactor,
             capAh = cap,
             loadA = loadA,
             loadW = loadW,

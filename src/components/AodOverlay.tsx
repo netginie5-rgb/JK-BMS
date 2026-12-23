@@ -79,12 +79,12 @@ export function AodOverlay({ open, reading, lastRxAt, severity, eta, onClose }: 
 
   const isStale = lastRxAt > 0 && staleSeconds > 15;
   const accent = isStale
-    ? '#ef4444'
+    ? '#f43f5e'
     : severity === 'bd'
-      ? '#ef4444'
+      ? '#f43f5e'
       : severity === 'wn'
         ? '#f59e0b'
-        : '#14b8a6';
+        : '#f59e0b';
 
   const modeLabel = !reading
     ? 'Waiting for BMS data'
@@ -134,7 +134,7 @@ export function AodOverlay({ open, reading, lastRxAt, severity, eta, onClose }: 
             </div>
             <div className="mt-3 font-mono text-sm text-[#7d8b9c] tabular-nums">
               High {reading.hi.toFixed(3)} V · Low {reading.lo.toFixed(3)} V · Balancer{' '}
-              <span className={reading.balActive ? 'text-[#14b8a6]' : ''}>
+              <span className={reading.balActive ? 'text-[#f59e0b]' : ''}>
                 {reading.balActive ? 'ON' : 'OFF'}
               </span>{' '}
               · {Math.max(reading.t1, reading.t2).toFixed(0)} °C · {eta}

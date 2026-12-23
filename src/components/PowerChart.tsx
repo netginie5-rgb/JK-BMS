@@ -49,7 +49,7 @@ export function PowerChart({ history }: PowerChartProps) {
         ctx.lineTo(w - padR, y);
         ctx.stroke();
 
-        ctx.fillStyle = lvl === 0 ? '#e6ecf2' : '#8b99ab';
+        ctx.fillStyle = lvl === 0 ? '#f8fafc' : '#94a3b8';
         const lbl = Math.abs(lvl) >= 1000 ? `${(lvl / 1000).toFixed(1)}kW` : `${Math.round(lvl)}W`;
         ctx.fillText(`${lvl > 0 ? '+' : ''}${lbl}`, padL - 8, y);
       });
@@ -79,13 +79,16 @@ export function PowerChart({ history }: PowerChartProps) {
       history.forEach((v, i) => ctx.lineTo(xOf(i), yOf(v)));
       ctx.lineTo(xOf(history.length - 1), mid);
       ctx.closePath();
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.18)';
       ctx.fill();
       ctx.restore();
 
-      // Primary line
-      ctx.strokeStyle = '#14b8a6';
-      ctx.lineWidth = 2;
+      // Primary line — matches live energy direction
+      const lastV = history[history.length - 1];
+      ctx.strokeStyle = lastV > 5 ? '#10b981' : lastV < -5 ? '#f43f5e' : '#f59e0b';
+      ctx.lineWidth = 2.25;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
       ctx.beginPath();
       history.forEach((v, i) => {
         const x = xOf(i);
@@ -96,13 +99,12 @@ export function PowerChart({ history }: PowerChartProps) {
       ctx.stroke();
 
       // Latest sample point
-      const lastV = history[history.length - 1];
-      ctx.fillStyle = lastV > 5 ? '#10b981' : lastV < -5 ? '#ef4444' : '#e6ecf2';
+      ctx.fillStyle = lastV > 5 ? '#10b981' : lastV < -5 ? '#f43f5e' : '#f59e0b';
       ctx.beginPath();
       ctx.arc(xOf(history.length - 1), yOf(lastV), 3.5, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#8b99ab';
+      ctx.fillStyle = '#94a3b8';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
       ctx.fillText(`Older (${history.length} pts)`, padL, h - 2);
@@ -118,7 +120,7 @@ export function PowerChart({ history }: PowerChartProps) {
 
   if (history.length < 2) {
     return (
-      <div className="flex h-[160px] items-center justify-center rounded-lg border border-[#222d3d] bg-[#0b1017] text-xs text-[#8b99ab]">
+      <div className="flex h-[160px] items-center justify-center rounded-lg border border-[#24344d] bg-[#070c16] text-xs text-[#94a3b8]">
         Power trend updates automatically once live frames arrive.
       </div>
     );
@@ -127,7 +129,7 @@ export function PowerChart({ history }: PowerChartProps) {
   return (
     <canvas
       ref={canvasRef}
-      className="block h-[170px] w-full rounded-lg border border-[#222d3d] bg-[#0b1017]"
+      className="block h-[170px] w-full rounded-lg border border-[#24344d] bg-[#070c16]"
     />
   );
 }

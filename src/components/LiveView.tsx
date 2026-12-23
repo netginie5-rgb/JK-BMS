@@ -81,7 +81,7 @@ function formatDaysHours(sec: number): string {
 }
 
 function sevText(sev: Severity): { label: string; color: string; bg: string } {
-  if (sev === 'bd') return { label: 'Alert', color: 'text-[#f87171]', bg: 'border-[#ef4444]/40 bg-[#ef4444]/10' };
+  if (sev === 'bd') return { label: 'Alert', color: 'text-[#f87171]', bg: 'border-[#f43f5e]/40 bg-[#f43f5e]/10' };
   if (sev === 'wn') return { label: 'Watch', color: 'text-[#fbbf24]', bg: 'border-[#f59e0b]/40 bg-[#f59e0b]/10' };
   return { label: 'Healthy', color: 'text-[#34d399]', bg: 'border-[#10b981]/30 bg-[#10b981]/10' };
 }
@@ -102,10 +102,10 @@ function KeyValueRow({
         ? 'text-[#fbbf24]'
         : tone === 'ok'
           ? 'text-[#34d399]'
-          : 'text-[#e6ecf2]';
+          : 'text-[#f8fafc]';
   return (
-    <div className="flex items-baseline justify-between gap-4 border-b border-[#222d3d]/70 py-2.5 text-sm last:border-b-0">
-      <span className="text-[#8b99ab]">{label}</span>
+    <div className="flex items-baseline justify-between gap-4 border-b border-[#24344d]/70 py-2.5 text-sm last:border-b-0">
+      <span className="text-[#94a3b8]">{label}</span>
       <span className={`font-mono text-right tabular-nums ${cls}`}>{value}</span>
     </div>
   );
@@ -153,21 +153,21 @@ export function LiveView(props: LiveViewProps) {
     const todayRec = days[todayKey()];
     return (
       <div className="space-y-6">
-        <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-6 sm:p-8">
+        <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-6 sm:p-8">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
             <div className="max-w-2xl">
-              <div className="flex items-center gap-2 text-xs text-[#8b99ab]">
-                <Lock className="h-3.5 w-3.5 text-[#14b8a6]" aria-hidden="true" />
+              <div className="flex items-center gap-2 text-xs text-[#94a3b8]">
+                <Lock className="h-3.5 w-3.5 text-[#f59e0b]" aria-hidden="true" />
                 <span>Read-only Bluetooth telemetry</span>
                 <span aria-hidden="true">·</span>
                 <span>{S.n}S LiFePO4</span>
                 <span aria-hidden="true">·</span>
                 <span>{S.cap} Ah</span>
               </div>
-              <h1 className="mt-3 text-2xl font-semibold tracking-tight text-[#e6ecf2] text-balance sm:text-3xl">
+              <h1 className="mt-3 text-2xl font-semibold tracking-tight text-[#f8fafc] text-balance sm:text-3xl">
                 Connect your JK BMS to inspect live cell health
               </h1>
-              <p className="mt-2.5 text-sm leading-relaxed text-[#8b99ab]">
+              <p className="mt-2.5 text-sm leading-relaxed text-[#94a3b8]">
                 {connMessage} Only read queries (0x97 device info and 0x96 cell telemetry) are ever sent to your battery management system. No pack parameters or MOS switches are modified.
               </p>
               {!bluetoothSupported && (
@@ -182,7 +182,7 @@ export function LiveView(props: LiveViewProps) {
                 type="button"
                 onClick={onConnect}
                 disabled={connState === 'connecting'}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#14b8a6] px-5 py-2.5 text-sm font-semibold text-[#061316] transition-colors hover:bg-[#2dd4bf] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#f59e0b] px-5 py-2.5 text-sm font-semibold text-[#090d16] transition-colors hover:bg-[#fbbf24] disabled:opacity-60 whitespace-nowrap cursor-pointer"
               >
                 <Bluetooth className="h-4 w-4" aria-hidden="true" />
                 <span>{connState === 'connecting' ? 'Connecting...' : 'Connect BMS'}</span>
@@ -191,28 +191,28 @@ export function LiveView(props: LiveViewProps) {
             </div>
           </div>
 
-          <div className="mt-6 grid grid-cols-2 gap-4 border-t border-[#222d3d] pt-6 sm:grid-cols-4">
+          <div className="mt-6 grid grid-cols-2 gap-4 border-t border-[#24344d] pt-6 sm:grid-cols-4">
             <div>
-              <div className="text-xs text-[#8b99ab]">Pack configuration</div>
-              <div className="mt-1 font-mono text-lg font-semibold text-[#e6ecf2] tabular-nums">
+              <div className="text-xs text-[#94a3b8]">Pack configuration</div>
+              <div className="mt-1 font-mono text-lg font-semibold text-[#f8fafc] tabular-nums">
                 {S.n}S · {S.cap} Ah
               </div>
             </div>
             <div>
-              <div className="text-xs text-[#8b99ab]">OVP / UVP limits</div>
-              <div className="mt-1 font-mono text-lg font-semibold text-[#e6ecf2] tabular-nums">
+              <div className="text-xs text-[#94a3b8]">OVP / UVP limits</div>
+              <div className="mt-1 font-mono text-lg font-semibold text-[#f8fafc] tabular-nums">
                 {packOvp} / {packUvp} V
               </div>
             </div>
             <div>
-              <div className="text-xs text-[#8b99ab]">Cell drift alert</div>
-              <div className="mt-1 font-mono text-lg font-semibold text-[#e6ecf2] tabular-nums">
+              <div className="text-xs text-[#94a3b8]">Cell drift alert</div>
+              <div className="mt-1 font-mono text-lg font-semibold text-[#f8fafc] tabular-nums">
                 {(S.drift_warn / 1000).toFixed(3)} / {(S.drift_crit / 1000).toFixed(3)} V
               </div>
             </div>
             <div>
-              <div className="text-xs text-[#8b99ab]">Today logged</div>
-              <div className="mt-1 font-mono text-lg font-semibold text-[#e6ecf2] tabular-nums">
+              <div className="text-xs text-[#94a3b8]">Today logged</div>
+              <div className="mt-1 font-mono text-lg font-semibold text-[#f8fafc] tabular-nums">
                 {todayRec ? `${(todayRec.wo / 1000).toFixed(2)} kWh` : '0.00 kWh'}
               </div>
             </div>
@@ -220,9 +220,9 @@ export function LiveView(props: LiveViewProps) {
         </section>
 
         <section className="grid gap-6 lg:grid-cols-2">
-          <div className="rounded-xl border border-[#222d3d] bg-[#111720] p-6">
-            <h2 className="text-sm font-semibold text-[#e6ecf2]">Quick connection checklist</h2>
-            <ol className="mt-4 space-y-3 text-sm text-[#8b99ab]">
+          <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-6">
+            <h2 className="text-sm font-semibold text-[#f8fafc]">Quick connection checklist</h2>
+            <ol className="mt-4 space-y-3 text-sm text-[#94a3b8]">
               <li>1. Close the official JK BMS app so it releases the Bluetooth GATT connection.</li>
               <li>2. Enable Bluetooth (and Location on older Android phones) before tapping Connect BMS.</li>
               <li>3. Select your JK BMS unit from the browser picker. Live frames arrive within 1–2 seconds.</li>
@@ -230,8 +230,8 @@ export function LiveView(props: LiveViewProps) {
             </ol>
           </div>
 
-          <div className="rounded-xl border border-[#222d3d] bg-[#111720] p-6">
-            <h2 className="text-sm font-semibold text-[#e6ecf2]">Configured protection limits</h2>
+          <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-6">
+            <h2 className="text-sm font-semibold text-[#f8fafc]">Configured protection limits</h2>
             <div className="mt-2">
               <KeyValueRow label="Cell OVP / OVPR" value={`${S.ovp.toFixed(3)} V / ${S.ovpr.toFixed(3)} V`} />
               <KeyValueRow label="Cell UVP / UVPR" value={`${S.uvp.toFixed(3)} V / ${S.uvpr.toFixed(3)} V`} />
@@ -250,30 +250,6 @@ export function LiveView(props: LiveViewProps) {
   const ovM = (S.ovp - r.hi) * 1000;
   const uvM = (r.lo - S.uvp) * 1000;
   const { remAh: ringRemAh, capAh: ringCapAh } = resolveRingAh(r, S.cap);
-  const indBackup = computeIndependentBackup({
-    lowCellV: r.lo,
-    avgCellV: r.cells.length ? r.sum / r.cells.length : r.lo,
-    tempC: r.t1,
-    packV: r.pv,
-    currentA: r.i,
-    cellCount: S.n,
-    capacityAh: S.cap,
-    uvp: S.uvp,
-    ovp: S.ovp,
-    actual,
-    lifetime,
-  });
-  const indStroke =
-    indBackup.backupHours !== null && indBackup.backupHours < 1
-      ? '#ef4444'
-      : indBackup.backupHours !== null && indBackup.backupHours < 3
-        ? '#f59e0b'
-        : '#38bdf8';
-  const tMax = Math.max(r.t1, r.t2, r.tmos || 0);
-  const pwr = r.pv * r.i;
-  const stateLabel = r.i > 0.5 ? 'Charging' : r.i < -0.5 ? 'Discharging' : 'Idle';
-  const dk = days[todayKey()] || { ai: 0, ao: 0, wi: 0, wo: 0, pk: 0, n: 0, sp: 0, hi: 0, lo: 0, tm: 0, jump: 0, irMax: 0 };
-
   const irKeys = Object.keys(ir).sort().filter((k) => computeIrDayMedian(ir, k));
   const meanIrOf = (k: string) => {
     const arr = computeIrDayMedian(ir, k);
@@ -286,6 +262,31 @@ export function LiveView(props: LiveViewProps) {
     .slice(-3)
     .reduce((acc, k) => acc + (ir[k].s?.length || 0), 0);
 
+  const indBackup = computeIndependentBackup({
+    lowCellV: r.lo,
+    avgCellV: r.cells.length ? r.sum / r.cells.length : r.lo,
+    tempC: r.t1,
+    packV: r.pv,
+    currentA: r.i,
+    cellCount: S.n,
+    capacityAh: S.cap,
+    uvp: S.uvp,
+    ovp: S.ovp,
+    cellIrMohm: irNow,
+    actual,
+    lifetime,
+  });
+  const indStroke =
+    indBackup.backupHours !== null && indBackup.backupHours < 1
+      ? '#f43f5e'
+      : indBackup.backupHours !== null && indBackup.backupHours < 3
+        ? '#f59e0b'
+        : '#38bdf8';
+  const tMax = Math.max(r.t1, r.t2, r.tmos || 0);
+  const pwr = r.pv * r.i;
+  const stateLabel = r.i > 0.5 ? 'Charging' : r.i < -0.5 ? 'Discharging' : 'Idle';
+  const dk = days[todayKey()] || { ai: 0, ao: 0, wi: 0, wo: 0, pk: 0, n: 0, sp: 0, hi: 0, lo: 0, tm: 0, jump: 0, irMax: 0 };
+
   const badCells = cellEvaluations.filter((c) => c.lvl === 'bd').length;
   const weakCells = cellEvaluations.filter((c) => c.lvl === 'wn').length;
   const mnV = Math.min(...r.cells) - 0.006;
@@ -295,7 +296,7 @@ export function LiveView(props: LiveViewProps) {
   const activeAlarms = getActiveAlarms(r.err);
 
   const sevMeta = sevText(severity);
-  const ringStroke = severity === 'bd' ? '#ef4444' : severity === 'wn' ? '#f59e0b' : '#14b8a6';
+  const ringStroke = severity === 'bd' ? '#f43f5e' : severity === 'wn' ? '#f59e0b' : '#f59e0b';
   const circumference = 2 * Math.PI * 52;
   const dash = Math.max(0, Math.min(100, r.soc)) / 100 * circumference;
   const indDash = (Math.max(0, Math.min(100, indBackup.socPct)) / 100) * circumference;
@@ -356,7 +357,7 @@ export function LiveView(props: LiveViewProps) {
                 ? 'Reconnecting to BMS…'
                 : 'Showing last saved reading'}
             </span>
-            <span className="ml-2 text-xs text-[#e6ecf2]/80">
+            <span className="ml-2 text-xs text-[#f8fafc]/80">
               {r.t ? `Saved ${new Date(r.t).toLocaleString()} · ` : ''}
               Browsers close Bluetooth whenever a page refreshes.
             </span>
@@ -365,7 +366,7 @@ export function LiveView(props: LiveViewProps) {
             type="button"
             onClick={onConnect}
             disabled={connState === 'connecting'}
-            className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[#14b8a6] px-4 py-1.5 text-xs font-semibold text-[#061316] hover:bg-[#2dd4bf] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[#f59e0b] px-4 py-1.5 text-xs font-semibold text-[#090d16] hover:bg-[#fbbf24] disabled:opacity-60 whitespace-nowrap cursor-pointer"
           >
             <Bluetooth className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{connState === 'connecting' ? 'Connecting...' : 'Reconnect BMS'}</span>
@@ -374,7 +375,7 @@ export function LiveView(props: LiveViewProps) {
       )}
 
       {/* Hero Telemetry Panel */}
-      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+      <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
         <div className="flex flex-col gap-6 md:flex-row md:items-center">
           <div className="flex items-center justify-center gap-4 shrink-0 self-center md:self-auto">
             <div className="flex flex-col items-center">
@@ -393,15 +394,15 @@ export function LiveView(props: LiveViewProps) {
                   />
                 </svg>
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                  <span className="font-mono text-3xl font-bold leading-none text-[#e6ecf2] tabular-nums">
+                  <span className="font-mono text-3xl font-bold leading-none text-[#f8fafc] tabular-nums">
                     {r.soc}%
                   </span>
-                  <span className="mt-1 font-mono text-[11px] text-[#8b99ab] tabular-nums">
+                  <span className="mt-1 font-mono text-[11px] text-[#94a3b8] tabular-nums">
                     {ringRemAh.toFixed(0)}/{ringCapAh.toFixed(0)} Ah
                   </span>
                 </div>
               </div>
-              <span className="mt-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#8b99ab]">
+              <span className="mt-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#94a3b8]">
                 BMS SOC
               </span>
             </div>
@@ -422,7 +423,7 @@ export function LiveView(props: LiveViewProps) {
                   />
                 </svg>
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
-                  <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-[#8b99ab]">
+                  <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-[#94a3b8]">
                     BACKUP
                   </span>
                   <span
@@ -433,16 +434,16 @@ export function LiveView(props: LiveViewProps) {
                   >
                     {indBackup.backupLabel}
                   </span>
-                  <span className="font-mono text-[10px] text-[#c6d0dc] tabular-nums">
+                  <span className="font-mono text-[10px] text-[#cbd5e1] tabular-nums">
                     {indBackup.socPct.toFixed(0)}% · {indBackup.energySource}
                   </span>
-                  <span className="font-mono text-[9.5px] text-[#8b99ab] tabular-nums">
+                  <span className="font-mono text-[9.5px] text-[#94a3b8] tabular-nums">
                     {indBackup.loadW > 1 ? `${indBackup.loadW.toFixed(0)}W ${indBackup.loadSource}` : 'No load'}
                   </span>
                 </div>
               </div>
               <span className="mt-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#38bdf8]">
-                Ind. {indBackup.usableKwh.toFixed(1)} kWh
+                Ind. {indBackup.usableAcKwh.toFixed(1)} kWh AC · {Math.round(indBackup.reservePctUsed)}% res
               </span>
             </div>
           </div>
@@ -460,35 +461,35 @@ export function LiveView(props: LiveViewProps) {
                 {sevMeta.label}
               </span>
               <span className="text-[#4f5d6e]" aria-hidden="true">·</span>
-              <span className="text-[#c6d0dc]">{stateLabel}</span>
+              <span className="text-[#cbd5e1]">{stateLabel}</span>
               <span className="text-[#4f5d6e]" aria-hidden="true">·</span>
-              <span className="text-[#8b99ab]">{eta}</span>
+              <span className="text-[#94a3b8]">{eta}</span>
               <span className="text-[#4f5d6e]" aria-hidden="true">·</span>
-              <span className="font-mono text-[#8b99ab] tabular-nums">{storedKwh.toFixed(2)} kWh stored</span>
+              <span className="font-mono text-[#94a3b8] tabular-nums">{storedKwh.toFixed(2)} kWh stored</span>
             </div>
 
             <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1">
-              <span className="font-mono text-4xl font-bold tracking-tight text-[#e6ecf2] tabular-nums">
+              <span className="font-mono text-4xl font-bold tracking-tight text-[#f8fafc] tabular-nums">
                 {r.pv.toFixed(2)}
-                <span className="ml-1.5 text-sm font-medium text-[#8b99ab]">V</span>
+                <span className="ml-1.5 text-sm font-medium text-[#94a3b8]">V</span>
               </span>
-              <span className="font-mono text-2xl font-semibold text-[#c6d0dc] tabular-nums">
+              <span className="font-mono text-2xl font-semibold text-[#cbd5e1] tabular-nums">
                 {r.i >= 0 ? '+' : ''}
                 {r.i.toFixed(1)}
-                <span className="ml-1 text-xs font-medium text-[#8b99ab]">A</span>
+                <span className="ml-1 text-xs font-medium text-[#94a3b8]">A</span>
               </span>
               <span
                 className={`font-mono text-2xl font-semibold tabular-nums ${
-                  pwr > 5 ? 'text-[#34d399]' : pwr < -5 ? 'text-[#f87171]' : 'text-[#8b99ab]'
+                  pwr > 5 ? 'text-[#34d399]' : pwr < -5 ? 'text-[#f87171]' : 'text-[#94a3b8]'
                 }`}
               >
                 {pwr >= 0 ? '+' : ''}
                 {pwr.toFixed(0)}
-                <span className="ml-1 text-xs font-medium text-[#8b99ab]">W</span>
+                <span className="ml-1 text-xs font-medium text-[#94a3b8]">W</span>
               </span>
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-[#8b99ab]">
+            <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-[#94a3b8]">
               <span>
                 Charge MOS:{' '}
                 <strong className={r.chg ? 'text-[#34d399]' : 'text-[#f87171]'}>
@@ -503,12 +504,12 @@ export function LiveView(props: LiveViewProps) {
               </span>
               <span>
                 Balancer:{' '}
-                <strong className={r.balActive ? 'text-[#14b8a6]' : 'text-[#c6d0dc]'}>
+                <strong className={r.balActive ? 'text-[#f59e0b]' : 'text-[#cbd5e1]'}>
                   {r.balActive ? `${Math.abs(r.bal).toFixed(2)} A (C${r.hiI + 1}→C${r.loI + 1})` : 'Idle'}
                 </strong>
               </span>
               <span>
-                Layout: <strong className="font-mono text-[#c6d0dc]">{r.p}S</strong>
+                Layout: <strong className="font-mono text-[#cbd5e1]">{r.p}S</strong>
               </span>
             </div>
           </div>
@@ -519,8 +520,8 @@ export function LiveView(props: LiveViewProps) {
               onClick={onToggleAwake}
               className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 keepAwakeOn
-                  ? 'border-[#14b8a6] bg-[#14b8a6]/15 text-[#2dd4bf]'
-                  : 'border-[#222d3d] bg-[#161e29] text-[#c6d0dc] hover:border-[#2f3e54]'
+                  ? 'border-[#f59e0b] bg-[#f59e0b]/15 text-[#fbbf24]'
+                  : 'border-[#24344d] bg-[#162033] text-[#cbd5e1] hover:border-[#334155]'
               }`}
             >
               <Sun className="h-3.5 w-3.5" aria-hidden="true" />
@@ -529,7 +530,7 @@ export function LiveView(props: LiveViewProps) {
             <button
               type="button"
               onClick={onOpenAod}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#222d3d] bg-[#161e29] px-3.5 py-2 text-xs font-medium text-[#c6d0dc] transition-colors hover:border-[#2f3e54] hover:text-white whitespace-nowrap cursor-pointer"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-lg border border-[#24344d] bg-[#162033] px-3.5 py-2 text-xs font-medium text-[#cbd5e1] transition-colors hover:border-[#334155] hover:text-white whitespace-nowrap cursor-pointer"
             >
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Always-On View</span>
@@ -548,7 +549,7 @@ export function LiveView(props: LiveViewProps) {
                 <span className="font-semibold">
                   {warnings.length} active warning{warnings.length === 1 ? '' : 's'}:{' '}
                 </span>
-                <span className="text-[#e6ecf2]/90">
+                <span className="text-[#f8fafc]/90">
                   {warnings.slice(0, 3).map((w) => w.title).join(' · ')}
                   {warnings.length > 3 ? ` · +${warnings.length - 3} more` : ''}
                 </span>
@@ -557,7 +558,7 @@ export function LiveView(props: LiveViewProps) {
             <button
               type="button"
               onClick={onGoAlerts}
-              className="min-h-[38px] shrink-0 rounded-md border border-current/30 px-3 py-1.5 text-xs font-medium text-[#e6ecf2] hover:bg-white/5 whitespace-nowrap cursor-pointer"
+              className="min-h-[38px] shrink-0 rounded-md border border-current/30 px-3 py-1.5 text-xs font-medium text-[#f8fafc] hover:bg-white/5 whitespace-nowrap cursor-pointer"
             >
               Inspect alerts
             </button>
@@ -654,13 +655,13 @@ export function LiveView(props: LiveViewProps) {
       </section>
 
       {/* Cell Voltage Map */}
-      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+      <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-[#e6ecf2]">
+            <h2 className="text-sm font-semibold text-[#f8fafc]">
               Cell map ({r.cells.length}S)
             </h2>
-            <p className="text-xs text-[#8b99ab]">
+            <p className="text-xs text-[#94a3b8]">
               Drift in V vs average &amp; previous · probe temp T1 (1–{Math.max(1, Math.ceil(r.cells.length / 2))}) / T2 ({Math.min(r.cells.length, Math.ceil(r.cells.length / 2) + 1)}–{r.cells.length}) · ▼ discharging · ▲ receiving
               {latestIrArr ? ' · median IR shown' : ' · IR requires 3 load steps'}
             </p>
@@ -669,7 +670,7 @@ export function LiveView(props: LiveViewProps) {
             <button
               type="button"
               onClick={onResetDriftTimers}
-              className="rounded-md border border-[#222d3d] bg-[#161e29] px-2.5 py-1 text-xs font-medium text-[#c6d0dc] hover:border-[#f59e0b]/60 hover:text-white cursor-pointer"
+              className="rounded-md border border-[#24344d] bg-[#162033] px-2.5 py-1 text-xs font-medium text-[#cbd5e1] hover:border-[#f59e0b]/60 hover:text-white cursor-pointer"
             >
               Reset drift timers
             </button>
@@ -688,7 +689,7 @@ export function LiveView(props: LiveViewProps) {
                 ? 'text-[#f87171]'
                 : cellTemp >= S.high_temp - 8
                   ? 'text-[#fbbf24]'
-                  : 'text-[#c6d0dc]';
+                  : 'text-[#cbd5e1]';
             const driftSec = cellDriftSec[c.i] || 0;
             const isDriftingNow = Math.abs(c.devMv) >= S.drift_warn;
             const driftTimeCls = isDriftingNow
@@ -696,22 +697,22 @@ export function LiveView(props: LiveViewProps) {
                 ? 'text-[#f87171] font-semibold'
                 : 'text-[#fbbf24] font-semibold'
               : driftSec >= 1
-                ? 'text-[#c6d0dc]'
-                : 'text-[#8b99ab]';
+                ? 'text-[#cbd5e1]'
+                : 'text-[#94a3b8]';
             const borderCls =
               c.lvl === 'bd'
-                ? 'border-[#ef4444]/60'
+                ? 'border-[#f43f5e]/60'
                 : c.lvl === 'wn'
                   ? 'border-[#f59e0b]/55'
                   : c.balRole
-                    ? 'border-[#14b8a6]/70'
-                    : 'border-[#222d3d]';
+                    ? 'border-[#f59e0b]/70'
+                    : 'border-[#24344d]';
             const barCls =
               c.lvl === 'bd'
-                ? 'bg-[#ef4444]'
+                ? 'bg-[#f43f5e]'
                 : c.lvl === 'wn'
                   ? 'bg-[#f59e0b]'
-                  : 'bg-[#14b8a6]';
+                  : 'bg-[#f59e0b]';
             const labelCls =
               c.lvl === 'bd'
                 ? 'text-[#f87171]'
@@ -722,30 +723,30 @@ export function LiveView(props: LiveViewProps) {
             return (
               <div
                 key={c.i}
-                className={`rounded-lg border ${borderCls} bg-[#0b1017] p-3 font-mono tabular-nums`}
+                className={`rounded-lg border ${borderCls} bg-[#070c16] p-3 font-mono tabular-nums`}
               >
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-[#e6ecf2]">C{c.i + 1}</span>
-                  <span className="text-[#8b99ab]">
+                  <span className="font-semibold text-[#f8fafc]">C{c.i + 1}</span>
+                  <span className="text-[#94a3b8]">
                     #{c.rank}
                     {c.balRole === 'BAL -' && <span className="ml-1 text-[#38bdf8]">▼</span>}
                     {c.balRole === 'BAL +' && <span className="ml-1 text-[#34d399]">▲</span>}
                   </span>
                 </div>
-                <div className="mt-1.5 text-lg font-semibold text-[#e6ecf2]">
+                <div className="mt-1.5 text-lg font-semibold text-[#f8fafc]">
                   {c.v.toFixed(3)}
                 </div>
                 <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#1d2633]">
                   <div className={`h-full rounded-full ${barCls}`} style={{ width: `${pct}%` }} />
                 </div>
-                <div className="mt-2 space-y-0.5 text-[11px] text-[#8b99ab]">
+                <div className="mt-2 space-y-0.5 text-[11px] text-[#94a3b8]">
                   <div className="flex justify-between">
                     <span>avg</span>
-                    <span className="text-[#c6d0dc]">{signedV(c.devMv)}</span>
+                    <span className="text-[#cbd5e1]">{signedV(c.devMv)}</span>
                   </div>
                   <div className="flex justify-between">
                     <span>prev</span>
-                    <span className="text-[#c6d0dc]">{c.neighborMv === null ? '–' : signedV(c.neighborMv)}</span>
+                    <span className="text-[#cbd5e1]">{c.neighborMv === null ? '–' : signedV(c.neighborMv)}</span>
                   </div>
                   <div className="flex justify-between">
                     <span>{probeTag}</span>
@@ -757,11 +758,11 @@ export function LiveView(props: LiveViewProps) {
                   </div>
                   <div className="flex justify-between">
                     <span>mΩ</span>
-                    <span className="text-[#c6d0dc]">{c.cellIR ? c.cellIR.toFixed(2) : '–'}</span>
+                    <span className="text-[#cbd5e1]">{c.cellIR ? c.cellIR.toFixed(2) : '–'}</span>
                   </div>
                   <div className="flex justify-between">
                     <span>hi/lo</span>
-                    <span className="text-[#c6d0dc]">{c.hiPct}/{c.loPct}%</span>
+                    <span className="text-[#cbd5e1]">{c.hiPct}/{c.loPct}%</span>
                   </div>
                 </div>
                 <div className={`mt-2 border-t border-[#1e2836] pt-1.5 text-[11px] font-medium ${labelCls}`}>
@@ -774,10 +775,10 @@ export function LiveView(props: LiveViewProps) {
       </section>
 
       {/* Power Trend Chart */}
-      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+      <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#e6ecf2]">Power trend</h2>
-          <p className="font-mono text-xs text-[#8b99ab] tabular-nums">
+          <h2 className="text-sm font-semibold text-[#f8fafc]">Power trend</h2>
+          <p className="font-mono text-xs text-[#94a3b8] tabular-nums">
             Trend {pwrTrend} · Peak charge +{Math.round(mxC)} W · Peak discharge {Math.round(mxD)} W · Avg {avgP >= 0 ? '+' : ''}
             {Math.round(avgP)} W
           </p>
@@ -786,12 +787,12 @@ export function LiveView(props: LiveViewProps) {
       </section>
 
       {/* Streamlined Energy, Projections & Device Identity */}
-      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
-        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b border-[#222d3d] pb-3">
-          <h2 className="text-sm font-semibold text-[#e6ecf2]">
+      <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
+        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2 border-b border-[#24344d] pb-3">
+          <h2 className="text-sm font-semibold text-[#f8fafc]">
             Energy, Projections &amp; Identity
           </h2>
-          <span className="font-mono text-xs text-[#14b8a6]">{actual.lastCalLabel}</span>
+          <span className="font-mono text-xs text-[#f59e0b]">{actual.lastCalLabel}</span>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-3">
@@ -815,21 +816,21 @@ export function LiveView(props: LiveViewProps) {
               <button
                 type="button"
                 onClick={() => onAnchorActual(100)}
-                className="min-h-[34px] rounded-lg border border-[#222d3d] bg-[#161e29] px-2.5 py-1 text-xs font-medium text-[#e6ecf2] hover:border-[#14b8a6] cursor-pointer"
+                className="min-h-[34px] rounded-lg border border-[#24344d] bg-[#162033] px-2.5 py-1 text-xs font-medium text-[#f8fafc] hover:border-[#f59e0b] cursor-pointer"
               >
                 Anchor 100%
               </button>
               <button
                 type="button"
                 onClick={() => onAnchorActual(0)}
-                className="min-h-[34px] rounded-lg border border-[#222d3d] bg-[#161e29] px-2.5 py-1 text-xs font-medium text-[#e6ecf2] hover:border-[#14b8a6] cursor-pointer"
+                className="min-h-[34px] rounded-lg border border-[#24344d] bg-[#162033] px-2.5 py-1 text-xs font-medium text-[#f8fafc] hover:border-[#f59e0b] cursor-pointer"
               >
                 Anchor 0%
               </button>
               <button
                 type="button"
                 onClick={onRequestResetActual}
-                className="min-h-[34px] rounded-lg border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1 text-xs font-medium text-[#f87171] hover:bg-[#ef4444]/20 cursor-pointer"
+                className="min-h-[34px] rounded-lg border border-[#f43f5e]/40 bg-[#f43f5e]/10 px-2.5 py-1 text-xs font-medium text-[#f87171] hover:bg-[#f43f5e]/20 cursor-pointer"
               >
                 Reset
               </button>
@@ -861,10 +862,10 @@ export function LiveView(props: LiveViewProps) {
       </section>
 
       {/* Read-Only BMS Limits & Safety Cautions */}
-      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+      <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#e6ecf2]">BMS limits and safety cautions</h2>
-          <span className="text-xs text-[#8b99ab]">{S.n}S LFP · {S.cap} Ah · {S.can_proto}</span>
+          <h2 className="text-sm font-semibold text-[#f8fafc]">BMS limits and safety cautions</h2>
+          <span className="text-xs text-[#94a3b8]">{S.n}S LFP · {S.cap} Ah · {S.can_proto}</span>
         </div>
         <div className="grid gap-x-8 md:grid-cols-2">
           <div>
@@ -918,10 +919,10 @@ export function LiveView(props: LiveViewProps) {
       </section>
 
       {/* Complete Read-Only BMS Register Dump */}
-      <section className="rounded-xl border border-[#222d3d] bg-[#111720] p-5 sm:p-6">
+      <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-5 sm:p-6">
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#e6ecf2]">All read-only BMS readings</h2>
-          <span className="text-xs text-[#8b99ab]">Direct telemetry from 300-byte frame</span>
+          <h2 className="text-sm font-semibold text-[#f8fafc]">All read-only BMS readings</h2>
+          <span className="text-xs text-[#94a3b8]">Direct telemetry from 300-byte frame</span>
         </div>
         <div className="grid gap-x-8 md:grid-cols-2">
           <div>
@@ -961,9 +962,9 @@ export function LiveView(props: LiveViewProps) {
             />
           </div>
         </div>
-        <div className="mt-3 border-t border-[#222d3d]/70 pt-3 text-xs text-[#8b99ab]">
+        <div className="mt-3 border-t border-[#24344d]/70 pt-3 text-xs text-[#94a3b8]">
           <span>BMS cell wire resistance (mΩ, from JK BMS): </span>
-          <span className="font-mono text-[#c6d0dc] tabular-nums">
+          <span className="font-mono text-[#cbd5e1] tabular-nums">
             {r.wire.some((x) => x > 0) ? r.wire.map((x, idx) => `C${idx + 1} ${x}`).join(' · ') : 'all 0'}
           </span>
         </div>
@@ -990,12 +991,12 @@ function MetricTile({
         ? 'text-[#fbbf24]'
         : tone === 'ok'
           ? 'text-[#34d399]'
-          : 'text-[#e6ecf2]';
+          : 'text-[#f8fafc]';
   return (
-    <div className="rounded-xl border border-[#222d3d] bg-[#111720] p-4">
-      <div className="text-xs text-[#8b99ab]">{label}</div>
+    <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-4">
+      <div className="text-xs text-[#94a3b8]">{label}</div>
       <div className={`mt-1.5 font-mono text-xl font-semibold tabular-nums ${valColor}`}>{value}</div>
-      <div className="mt-1 truncate text-[11px] text-[#8b99ab]">{sub}</div>
+      <div className="mt-1 truncate text-[11px] text-[#94a3b8]">{sub}</div>
     </div>
   );
 }

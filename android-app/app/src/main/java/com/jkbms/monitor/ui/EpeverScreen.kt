@@ -161,7 +161,7 @@ fun EpeverTab(
                                     wifiActive -> "Connect"
                                     else -> "Scan"
                                 },
-                                color = Color(0xFF0A0B0E),
+                                color = Color(0xFF090D16),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                             )

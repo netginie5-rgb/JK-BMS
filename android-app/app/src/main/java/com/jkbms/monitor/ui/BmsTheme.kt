@@ -38,20 +38,20 @@ import com.jkbms.monitor.bms.Severity
 import kotlin.math.abs
 import kotlin.math.max
 
-// Modern Deep Obsidian Slate & Electric Amber high-contrast instrument palette
-val BgCanvas = Color(0xFF0B0F17)
-val PanelBg = Color(0xFF131A26)
-val SubPanelBg = Color(0xFF1A2332)
-val TrackBg = Color(0xFF283347)
-val BorderCol = Color(0xFF293548)
-val InkMain = Color(0xFFF1F5F9)
+// Modern Deep Obsidian Slate & Electric Telemetry Amber high-contrast instrument palette
+val BgCanvas = Color(0xFF060A12)
+val PanelBg = Color(0xFF0F172A)
+val SubPanelBg = Color(0xFF162033)
+val TrackBg = Color(0xFF1E293B)
+val BorderCol = Color(0xFF24344D)
+val InkMain = Color(0xFFF8FAFC)
 val InkSoft = Color(0xFFCBD5E1)
-val InkMuted = Color(0xFFA0AEC0)
-val AccentAmber = Color(0xFFF5A623)
+val InkMuted = Color(0xFF94A3B8)
+val AccentAmber = Color(0xFFF59E0B)
 val AccentTeal = AccentAmber // Alias kept for shared screen compatibility
-val GoodGreen = Color(0xFF22C55E)
+val GoodGreen = Color(0xFF10B981)
 val WarnAmber = Color(0xFFFB923C)
-val BadRed = Color(0xFFEF4444)
+val BadRed = Color(0xFFF43F5E)
 val InfoBlue = Color(0xFF38BDF8)
 
 fun tightStyle(fontSizeSp: Float, lineMult: Float = 1.12f, letterSp: Float = 0f): TextStyle = TextStyle(
@@ -83,9 +83,9 @@ fun PanelCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(bgColor, RoundedCornerShape(9.dp))
-            .border(1.dp, borderColor, RoundedCornerShape(9.dp))
-            .padding(horizontal = if (compact) 8.dp else 11.dp, vertical = if (compact) 6.dp else 9.dp),
+            .background(bgColor, RoundedCornerShape(12.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .padding(horizontal = if (compact) 10.dp else 13.dp, vertical = if (compact) 8.dp else 11.dp),
         content = content,
     )
 }
@@ -190,10 +190,10 @@ fun MicroTile(
 ) {
     Column(
         modifier = modifier
-            .background(SubPanelBg, RoundedCornerShape(7.dp))
-            .border(0.8.dp, BorderCol, RoundedCornerShape(7.dp))
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp),
+            .background(SubPanelBg, RoundedCornerShape(8.dp))
+            .border(0.9.dp, BorderCol, RoundedCornerShape(8.dp))
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(1.5.dp),
     ) {
         Text(label, color = InkMuted, style = tightStyle(10f, 1.08f, 0f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
@@ -271,9 +271,9 @@ fun SocRingGauge(
     ringColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier = modifier.size(92.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.size(96.dp), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 7.5.dp.toPx()
+            val strokePx = 8.5.dp.toPx()
             val inset = strokePx / 2f
             val arcSize = Size(size.width - strokePx, size.height - strokePx)
             drawArc(
@@ -324,9 +324,9 @@ fun BackupRingGauge(
     ringColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier = modifier.size(92.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.size(96.dp), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 7.5.dp.toPx()
+            val strokePx = 8.5.dp.toPx()
             val inset = strokePx / 2f
             val arcSize = Size(size.width - strokePx, size.height - strokePx)
             drawArc(

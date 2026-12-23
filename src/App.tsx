@@ -250,9 +250,9 @@ export default function App() {
   const activeWarningCount = bms.protection.warnings.length;
 
   return (
-    <div className="min-h-dvh bg-[#090d12] text-[#e6ecf2]">
+    <div className="min-h-dvh bg-[#060a12] text-[#f8fafc]">
       {/* Top Bar: Clean 3-zone contract on desktop, compact bar on mobile */}
-      <header className="sticky top-0 z-30 border-b border-[#222d3d] bg-[#090d12]/95 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-[#24344d] bg-[#060a12]/95 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:h-16 lg:gap-8">
           <a
             href="#live"
@@ -260,7 +260,7 @@ export default function App() {
               e.preventDefault();
               setActiveTab('live');
             }}
-            className="text-base font-bold tracking-tight text-[#e6ecf2] whitespace-nowrap shrink-0 sm:text-lg"
+            className="text-base font-bold tracking-tight text-[#f8fafc] whitespace-nowrap shrink-0 sm:text-lg"
           >
             JK BMS Monitor
           </a>
@@ -274,7 +274,7 @@ export default function App() {
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
                   className={`relative py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isActive ? 'text-[#e6ecf2]' : 'text-[#8b99ab] hover:text-[#e6ecf2]'
+                    isActive ? 'text-[#f8fafc]' : 'text-[#94a3b8] hover:text-[#f8fafc]'
                   }`}
                 >
                   <span>
@@ -282,7 +282,7 @@ export default function App() {
                     {tab.id === 'alerts' && activeWarningCount > 0 ? ` (${activeWarningCount})` : ''}
                   </span>
                   {isActive && (
-                    <span className="absolute inset-x-0 -bottom-[17px] h-0.5 bg-[#14b8a6]" />
+                    <span className="absolute inset-x-0 -bottom-[17px] h-0.5 bg-[#f59e0b]" />
                   )}
                 </button>
               );
@@ -296,7 +296,7 @@ export default function App() {
             className={`inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer sm:text-sm ${
               bms.connState === 'connected'
                 ? 'border border-[#10b981]/50 bg-[#10b981]/15 text-[#34d399]'
-                : 'bg-[#14b8a6] text-[#061316] hover:bg-[#2dd4bf]'
+                : 'bg-[#f59e0b] text-[#090d16] hover:bg-[#fbbf24]'
             }`}
           >
             <Bluetooth className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -429,7 +429,7 @@ export default function App() {
       {/* Mobile Bottom Tab Navigation (Thumb zone, >=44px hit targets) */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-30 border-t border-[#222d3d] bg-[#090d12]/95 pb-safe backdrop-blur-md lg:hidden"
+        className="fixed bottom-0 left-0 right-0 z-30 border-t border-[#24344d] bg-[#060a12]/95 pb-safe backdrop-blur-md lg:hidden"
       >
         <div className="grid grid-cols-7">
           {TABS.map((tab) => {
@@ -441,7 +441,7 @@ export default function App() {
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
                 className={`relative flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-0.5 text-[10px] font-medium tracking-tight transition-colors cursor-pointer ${
-                  isActive ? 'text-[#14b8a6]' : 'text-[#8b99ab]'
+                  isActive ? 'text-[#f59e0b]' : 'text-[#94a3b8]'
                 }`}
               >
                 <Icon className="h-4.5 w-4.5" aria-hidden="true" />
@@ -461,7 +461,7 @@ export default function App() {
           role="status"
           className={`fixed right-4 top-18 z-50 rounded-lg border px-4 py-2.5 text-xs font-medium ${
             bms.toast.tone === 'bd'
-              ? 'border-[#ef4444]/50 bg-[#1e1012] text-[#f87171]'
+              ? 'border-[#f43f5e]/50 bg-[#1e1012] text-[#f87171]'
               : bms.toast.tone === 'wn'
                 ? 'border-[#f59e0b]/50 bg-[#1c160b] text-[#fbbf24]'
                 : 'border-[#10b981]/50 bg-[#0d1c17] text-[#34d399]'

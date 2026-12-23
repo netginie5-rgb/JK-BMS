@@ -113,7 +113,7 @@ fun LiveTab(
                             modifier = Modifier.fillMaxWidth().height(38.dp),
                             contentPadding = PaddingValues(vertical = 4.dp),
                         ) {
-                            Text("Reconnect ${state.deviceName.ifBlank { "JK BMS" }}", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Reconnect ${state.deviceName.ifBlank { "JK BMS" }}", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -133,7 +133,7 @@ fun LiveTab(
                         modifier = Modifier.fillMaxWidth().height(36.dp),
                         contentPadding = PaddingValues(vertical = 2.dp),
                     ) {
-                        Text("Open Remote Tab", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Open Remote Tab", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -165,31 +165,6 @@ fun LiveTab(
         val vGapPct = vPctPack - r.socPct
         val vPctCol = if (vPctLow <= s.lowSocPct) BadRed else if (vPctLow <= 25.0) WarnAmber else InfoBlue
         val (ringRemAh, ringCapAh) = JkProtocol.resolveRingAh(r, s.capacityAh)
-        val indBackup = JkProtocol.computeIndependentBackup(
-            lowCellV = r.lowV,
-            packV = r.packV,
-            currentA = r.currentA,
-            cellCount = s.cellCount,
-            capacityAh = s.capacityAh,
-            uvp = s.uvp,
-            ovp = s.ovp,
-            actual = state.actual,
-            lifetime = state.lifetime,
-            avgCellV = r.avgCellV,
-            tempC = r.temp1C,
-        )
-        val indCol = when {
-            indBackup.backupHours != null && indBackup.backupHours < 1.0 -> BadRed
-            indBackup.backupHours != null && indBackup.backupHours < 3.0 -> WarnAmber
-            else -> InfoBlue
-        }
-        val dk = state.days[JkProtocol.todayKey()] ?: DayRecord()
-        val nomPackV = JkProtocol.nominalPackVoltage(s.cellCount, s.ovp)
-        val storedKwh = (ringRemAh * nomPackV) / 1000.0
-        val etaDisplay = JkProtocol.computeEtaText(r, s.capacityAh)
-        val badCells = state.cells.count { it.severity == Severity.CRITICAL }
-        val weakCells = state.cells.count { it.severity == Severity.WARN }
-
         val irDayKeys = state.irDays.keys.sorted().filter { JkProtocol.computeIrDayMedian(state.irDays, it) != null }
         val meanIrOf: (String) -> Double = { k ->
             val arr = JkProtocol.computeIrDayMedian(state.irDays, k)
@@ -206,6 +181,32 @@ fun LiveTab(
         } else null
         val irSamples = if (state.remoteMode == "viewer") state.remoteIrSamples
         else state.irDays.keys.sorted().takeLast(3).sumOf { state.irDays[it]?.samples?.size ?: 0 }
+
+        val indBackup = JkProtocol.computeIndependentBackup(
+            lowCellV = r.lowV,
+            packV = r.packV,
+            currentA = r.currentA,
+            cellCount = s.cellCount,
+            capacityAh = s.capacityAh,
+            uvp = s.uvp,
+            ovp = s.ovp,
+            actual = state.actual,
+            lifetime = state.lifetime,
+            avgCellV = r.avgCellV,
+            tempC = r.temp1C,
+            cellIrMohm = irNow,
+        )
+        val indCol = when {
+            indBackup.backupHours != null && indBackup.backupHours < 1.0 -> BadRed
+            indBackup.backupHours != null && indBackup.backupHours < 3.0 -> WarnAmber
+            else -> InfoBlue
+        }
+        val dk = state.days[JkProtocol.todayKey()] ?: DayRecord()
+        val nomPackV = JkProtocol.nominalPackVoltage(s.cellCount, s.ovp)
+        val storedKwh = (ringRemAh * nomPackV) / 1000.0
+        val etaDisplay = JkProtocol.computeEtaText(r, s.capacityAh)
+        val badCells = state.cells.count { it.severity == Severity.CRITICAL }
+        val weakCells = state.cells.count { it.severity == Severity.WARN }
 
         val hrs = state.lifetime.connSec / 3600.0
         val kWhPerHr = if (hrs > 0.05) state.lifetime.whOut / 1000.0 / hrs else 0.0
@@ -270,7 +271,7 @@ fun LiveTab(
                             loadLabel = if (indBackup.loadW > 1.0) "${indBackup.loadW.toInt()}W ${indBackup.loadSource}" else "No load",
                             ringColor = indCol,
                         )
-                        Text("IND. BACKUP (${JkProtocol.fmt(indBackup.usableKwh, 1)}kWh)", color = InfoBlue, style = tightStyle(9.5f, 1.0f, 0.1f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text("IND. ${JkProtocol.fmt(indBackup.usableAcKwh, 1)}kWh AC · ${indBackup.reservePctUsed.toInt()}% res", color = InfoBlue, style = tightStyle(9f, 1.0f, 0.05f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -908,7 +909,7 @@ fun HealthTab(state: BmsUiState) {
                     modifier = Modifier.fillMaxWidth().height(36.dp),
                     contentPadding = PaddingValues(vertical = 2.dp),
                 ) {
-                    Text(if (calcMode == "ir") "Calculate Cell IR" else "Calculate Wire R", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(if (calcMode == "ir") "Calculate Cell IR" else "Calculate Wire R", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 Spacer(Modifier.height(5.dp))
                 Text(
@@ -998,7 +999,7 @@ fun RemoteTab(
                         modifier = Modifier.fillMaxWidth().height(36.dp),
                         contentPadding = PaddingValues(vertical = 2.dp),
                     ) {
-                        Text("Open Live Remote Telemetry", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Open Live Remote Telemetry", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -1025,7 +1026,7 @@ fun RemoteTab(
                             modifier = Modifier.weight(1f).height(36.dp),
                             contentPadding = PaddingValues(vertical = 2.dp),
                         ) {
-                            Text("Host This BMS", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Host This BMS", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -1066,7 +1067,7 @@ fun RemoteTab(
                         modifier = Modifier.weight(1f).height(36.dp),
                         contentPadding = PaddingValues(vertical = 2.dp),
                     ) {
-                        Text("Watch Live", color = Color(0xFF0A0B0E), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Watch Live", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                     if (state.remoteMode == "viewer") {
                         SmallChipButton("Stop", danger = true, onClick = onStopRemote)

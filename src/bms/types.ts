@@ -371,8 +371,8 @@ export const DEFAULT_ACTUAL: ActualEngineState = {
 };
 
 export const DEFAULT_ACTUAL_CFG: ActualEngineConfig = {
-  peukert: 1.04,
-  coulombEff: 0.985,
+  peukert: 1.02,
+  coulombEff: 0.99,
   calMode: 'auto',
   manualSoc: null,
   lastCalAt: 0,

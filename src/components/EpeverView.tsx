@@ -266,7 +266,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
     const url = cfg.wsUrl.trim();
     if (!url) {
       setShowBridgeOption(true);
-      setStatusNote('For direct WiFi auto-connect, open the Android app (v3.16.0) or enter a local bridge link below.');
+      setStatusNote('For direct WiFi auto-connect, open the Android app (v3.17.0) or enter a local bridge link below.');
       return;
     }
     if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
@@ -321,7 +321,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
       };
       ws.onerror = () => {
         setConnState('failed');
-        setStatusNote('Could not reach inverter. Use Android app v3.16.0 for automatic WiFi discovery.');
+        setStatusNote('Could not reach inverter. Use Android app v3.17.0 for automatic WiFi discovery.');
       };
       ws.onclose = () => {
         if (pollTimerRef.current !== null) {
@@ -477,7 +477,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
   return (
     <div className="space-y-4">
       {/* Clean Header + Connection Control */}
-      <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-4">
+      <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span
@@ -492,8 +492,8 @@ export function EpeverView({ onToast }: EpeverViewProps) {
               }`}
             />
             <div>
-              <h2 className="text-sm font-bold text-[#e6ecf2]">EPEVER Inverter</h2>
-              <p className="text-xs text-[#8b99ab]">{statusNote}</p>
+              <h2 className="text-sm font-bold text-[#f8fafc]">EPEVER Inverter</h2>
+              <p className="text-xs text-[#94a3b8]">{statusNote}</p>
             </div>
           </div>
 
@@ -503,7 +503,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
                 type="button"
                 onClick={() => setShowBridgeOption((v) => !v)}
                 aria-label="Connection options"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#222d3d] bg-[#0b1018] text-[#8b99ab] hover:text-[#e6ecf2] cursor-pointer"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#24344d] bg-[#070c16] text-[#94a3b8] hover:text-[#f8fafc] cursor-pointer"
               >
                 <Settings2 className="h-3.5 w-3.5" />
               </button>
@@ -512,7 +512,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
               <button
                 type="button"
                 onClick={stopAll}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#ef4444]/50 bg-[#ef4444]/15 px-3.5 py-1.5 text-xs font-semibold text-[#f87171] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#f43f5e]/50 bg-[#f43f5e]/15 px-3.5 py-1.5 text-xs font-semibold text-[#f87171] cursor-pointer"
               >
                 <Unplug className="h-3.5 w-3.5" /> Disconnect
               </button>
@@ -520,7 +520,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
               <button
                 type="button"
                 onClick={connectWifi}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#f59e0b] px-4 py-1.5 text-xs font-bold text-[#090d12] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#f59e0b] px-4 py-1.5 text-xs font-bold text-[#060a12] cursor-pointer"
               >
                 <PlugZap className="h-3.5 w-3.5" /> Connect
               </button>
@@ -529,7 +529,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
                 type="button"
                 disabled={!btSupported}
                 onClick={connectBle}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#38bdf8] px-4 py-1.5 text-xs font-bold text-[#090d12] disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#38bdf8] px-4 py-1.5 text-xs font-bold text-[#060a12] disabled:opacity-50 cursor-pointer"
               >
                 <Bluetooth className="h-3.5 w-3.5" /> Scan & Connect
               </button>
@@ -547,7 +547,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
             className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer ${
               cfg.transport === 'wifi'
                 ? 'border-[#f59e0b] bg-[#f59e0b]/15 text-[#fbbf24]'
-                : 'border-[#222d3d] bg-[#0b1018] text-[#8b99ab]'
+                : 'border-[#24344d] bg-[#070c16] text-[#94a3b8]'
             }`}
           >
             <Wifi className="h-4 w-4" /> WiFi
@@ -561,7 +561,7 @@ export function EpeverView({ onToast }: EpeverViewProps) {
             className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer ${
               cfg.transport === 'ble'
                 ? 'border-[#38bdf8] bg-[#38bdf8]/15 text-[#38bdf8]'
-                : 'border-[#222d3d] bg-[#0b1018] text-[#8b99ab]'
+                : 'border-[#24344d] bg-[#070c16] text-[#94a3b8]'
             }`}
           >
             <Bluetooth className="h-4 w-4" /> Bluetooth
@@ -569,62 +569,62 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         </div>
 
         {cfg.transport === 'wifi' && showBridgeOption && (
-          <div className="mt-3 space-y-2 border-t border-[#222d3d] pt-3">
-            <p className="text-[11px] text-[#8b99ab]">
-              Browsers require a local bridge for WiFi. For 1-tap automatic WiFi connection with no setup, use the Android app v3.16.0.
+          <div className="mt-3 space-y-2 border-t border-[#24344d] pt-3">
+            <p className="text-[11px] text-[#94a3b8]">
+              Browsers require a local bridge for WiFi. For 1-tap automatic WiFi connection with no setup, use the Android app v3.17.0.
             </p>
             <input
               value={cfg.wsUrl}
               onChange={(e) => setCfg((c) => ({ ...c, wsUrl: e.target.value }))}
               placeholder="Optional local bridge link"
-              className="w-full rounded-lg border border-[#222d3d] bg-[#0b1018] px-3 py-2 text-xs text-[#e6ecf2]"
+              className="w-full rounded-lg border border-[#24344d] bg-[#070c16] px-3 py-2 text-xs text-[#f8fafc]"
             />
           </div>
         )}
       </div>
 
       {/* Spacious Power Flow Diagram */}
-      <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-4">
+      <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-4">
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#fbbf24]">Power Flow</h3>
-          <span className="text-[11px] font-medium text-[#8b99ab]">{reading?.chargingStage ?? 'Standby'}</span>
+          <span className="text-[11px] font-medium text-[#94a3b8]">{reading?.chargingStage ?? 'Standby'}</span>
         </div>
 
-        <div className="grid grid-cols-3 items-center gap-4 rounded-xl border border-[#222d3d] bg-[#0b1018] p-4 text-center">
-          <div className={`col-start-2 rounded-lg border bg-[#111722] p-2.5 ${pvActive ? 'border-[#f59e0b]' : 'border-[#f59e0b]/40'}`}>
+        <div className="grid grid-cols-3 items-center gap-4 rounded-xl border border-[#24344d] bg-[#070c16] p-4 text-center">
+          <div className={`col-start-2 rounded-lg border bg-[#0f172a] p-2.5 ${pvActive ? 'border-[#f59e0b]' : 'border-[#f59e0b]/40'}`}>
             <div className="text-[10px] font-bold uppercase text-[#fbbf24]">PV Solar</div>
-            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.pvPower, 0, ' W')}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">
+            <div className="font-mono text-sm font-bold text-[#f8fafc]">{fmtOpt(reading?.pvPower, 0, ' W')}</div>
+            <div className="font-mono text-[10px] text-[#94a3b8]">
               {fmtOpt(reading?.pvVoltage, 1, 'V')} · {fmtOpt(reading?.pvCurrent, 1, 'A')}
             </div>
           </div>
 
-          <div className={`col-start-1 row-start-2 rounded-lg border bg-[#111722] p-2.5 ${gridActive ? 'border-[#38bdf8]' : 'border-[#38bdf8]/40'}`}>
+          <div className={`col-start-1 row-start-2 rounded-lg border bg-[#0f172a] p-2.5 ${gridActive ? 'border-[#38bdf8]' : 'border-[#38bdf8]/40'}`}>
             <div className="text-[10px] font-bold uppercase text-[#38bdf8]">Utility / Grid</div>
-            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.gridPower, 0, ' W')}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">{fmtOpt(reading?.gridVoltage, 1, 'V')}</div>
+            <div className="font-mono text-sm font-bold text-[#f8fafc]">{fmtOpt(reading?.gridPower, 0, ' W')}</div>
+            <div className="font-mono text-[10px] text-[#94a3b8]">{fmtOpt(reading?.gridVoltage, 1, 'V')}</div>
           </div>
 
           <div className="col-start-2 row-start-2 rounded-xl border border-[#f59e0b] bg-[#161c28] p-3">
             <div className="text-[10px] font-bold uppercase text-[#fbbf24]">Inverter</div>
-            <div className="text-xs font-bold text-[#e6ecf2]">{reading?.profile ?? 'EPEVER'}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">{fmtOpt(reading?.inverterTempC, 0, '°C')}</div>
+            <div className="text-xs font-bold text-[#f8fafc]">{reading?.profile ?? 'EPEVER'}</div>
+            <div className="font-mono text-[10px] text-[#94a3b8]">{fmtOpt(reading?.inverterTempC, 0, '°C')}</div>
           </div>
 
-          <div className={`col-start-3 row-start-2 rounded-lg border bg-[#111722] p-2.5 ${loadActive ? 'border-[#fb923c]' : 'border-[#fb923c]/40'}`}>
+          <div className={`col-start-3 row-start-2 rounded-lg border bg-[#0f172a] p-2.5 ${loadActive ? 'border-[#fb923c]' : 'border-[#fb923c]/40'}`}>
             <div className="text-[10px] font-bold uppercase text-[#fb923c]">AC Load</div>
-            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.loadPower, 0, ' W')}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">
+            <div className="font-mono text-sm font-bold text-[#f8fafc]">{fmtOpt(reading?.loadPower, 0, ' W')}</div>
+            <div className="font-mono text-[10px] text-[#94a3b8]">
               {fmtOpt(reading?.loadVoltage, 0, 'V')} · {fmtOpt(reading?.loadCurrent, 1, 'A')}
             </div>
           </div>
 
-          <div className={`col-start-2 row-start-3 rounded-lg border bg-[#111722] p-2.5 ${batActive ? 'border-[#10b981]' : 'border-[#10b981]/40'}`}>
+          <div className={`col-start-2 row-start-3 rounded-lg border bg-[#0f172a] p-2.5 ${batActive ? 'border-[#10b981]' : 'border-[#10b981]/40'}`}>
             <div className="text-[10px] font-bold uppercase text-[#34d399]">
               Battery{soc !== null ? ` ${soc}%` : ''}
             </div>
-            <div className="font-mono text-sm font-bold text-[#e6ecf2]">{fmtOpt(reading?.batteryVoltage, 2, ' V')}</div>
-            <div className="font-mono text-[10px] text-[#8b99ab]">
+            <div className="font-mono text-sm font-bold text-[#f8fafc]">{fmtOpt(reading?.batteryVoltage, 2, ' V')}</div>
+            <div className="font-mono text-[10px] text-[#94a3b8]">
               {fmtOpt(reading?.batteryCurrent, 1, 'A')} · {fmtOpt(reading?.batteryTempC, 0, '°C')}
             </div>
           </div>
@@ -645,10 +645,10 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         <DetailCard title="PV Solar Details" badge={reading?.pvStatus ?? 'Standby'} badgeClass={statusClass(reading?.pvStatus)}>
           <div className="grid grid-cols-3 gap-2">
             <MiniStat label="Power" value={fmtOpt(reading?.pvPower, 0, ' W')} accent="text-[#fbbf24]" />
-            <MiniStat label="Voltage" value={fmtOpt(reading?.pvVoltage, 1, ' V')} accent="text-[#e6ecf2]" />
-            <MiniStat label="Current" value={fmtOpt(reading?.pvCurrent, 2, ' A')} accent="text-[#e6ecf2]" />
+            <MiniStat label="Voltage" value={fmtOpt(reading?.pvVoltage, 1, ' V')} accent="text-[#f8fafc]" />
+            <MiniStat label="Current" value={fmtOpt(reading?.pvCurrent, 2, ' A')} accent="text-[#f8fafc]" />
           </div>
-          <div className="mt-2.5 divide-y divide-[#222d3d]/60 text-xs">
+          <div className="mt-2.5 divide-y divide-[#24344d]/60 text-xs">
             <DetailRow label="Status" value={reading?.pvStatus ?? 'Standby'} valueClass={statusClass(reading?.pvStatus)} />
             <DetailRow label="Today Energy" value={fmtOpt(reading?.pvTodayKwh, 2, ' kWh')} valueClass="text-[#34d399]" />
             <DetailRow label="Total Energy" value={fmtOpt(reading?.pvTotalKwh, 1, ' kWh')} valueClass="text-[#34d399]" />
@@ -659,10 +659,10 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         <DetailCard title="Utility / Grid Details" badge={reading?.gridStatus ?? 'Standby'} badgeClass={statusClass(reading?.gridStatus)}>
           <div className="grid grid-cols-3 gap-2">
             <MiniStat label="Power" value={fmtOpt(reading?.gridPower, 0, ' W')} accent="text-[#38bdf8]" />
-            <MiniStat label="Voltage" value={fmtOpt(reading?.gridVoltage, 1, ' V')} accent="text-[#e6ecf2]" />
-            <MiniStat label="Current" value={fmtOpt(reading?.gridCurrent, 2, ' A')} accent="text-[#e6ecf2]" />
+            <MiniStat label="Voltage" value={fmtOpt(reading?.gridVoltage, 1, ' V')} accent="text-[#f8fafc]" />
+            <MiniStat label="Current" value={fmtOpt(reading?.gridCurrent, 2, ' A')} accent="text-[#f8fafc]" />
           </div>
-          <div className="mt-2.5 divide-y divide-[#222d3d]/60 text-xs">
+          <div className="mt-2.5 divide-y divide-[#24344d]/60 text-xs">
             <DetailRow label="Grid Status" value={reading?.gridStatus ?? 'Standby'} valueClass={statusClass(reading?.gridStatus)} />
             <DetailRow label="Total Energy" value={fmtOpt(reading?.gridTotalKwh, 1, ' kWh')} valueClass="text-[#38bdf8]" />
           </div>
@@ -672,10 +672,10 @@ export function EpeverView({ onToast }: EpeverViewProps) {
         <DetailCard title="AC Load Details" badge={reading?.loadStatus ?? 'Standby'} badgeClass={statusClass(reading?.loadStatus)}>
           <div className="grid grid-cols-3 gap-2">
             <MiniStat label="Power" value={fmtOpt(reading?.loadPower, 0, ' W')} accent="text-[#fb923c]" />
-            <MiniStat label="Voltage" value={fmtOpt(reading?.loadVoltage, 1, ' V')} accent="text-[#e6ecf2]" />
-            <MiniStat label="Current" value={fmtOpt(reading?.loadCurrent, 2, ' A')} accent="text-[#e6ecf2]" />
+            <MiniStat label="Voltage" value={fmtOpt(reading?.loadVoltage, 1, ' V')} accent="text-[#f8fafc]" />
+            <MiniStat label="Current" value={fmtOpt(reading?.loadCurrent, 2, ' A')} accent="text-[#f8fafc]" />
           </div>
-          <div className="mt-2.5 divide-y divide-[#222d3d]/60 text-xs">
+          <div className="mt-2.5 divide-y divide-[#24344d]/60 text-xs">
             <DetailRow label="Load Status" value={reading?.loadStatus ?? 'Standby'} valueClass={statusClass(reading?.loadStatus)} />
             <DetailRow label="Today Energy" value={fmtOpt(reading?.loadTodayKwh, 2, ' kWh')} valueClass="text-[#fb923c]" />
             <DetailRow label="Total Energy" value={fmtOpt(reading?.loadTotalKwh, 1, ' kWh')} valueClass="text-[#38bdf8]" />
@@ -687,31 +687,31 @@ export function EpeverView({ onToast }: EpeverViewProps) {
           <div className="grid grid-cols-3 gap-2">
             <MiniStat label="SOC" value={soc !== null ? `${soc}%` : '–'} accent={soc !== null && soc < 25 ? 'text-[#f87171]' : 'text-[#34d399]'} />
             <MiniStat label="Voltage" value={fmtOpt(reading?.batteryVoltage, 2, ' V')} accent="text-[#34d399]" />
-            <MiniStat label="Current" value={fmtOpt(reading?.batteryCurrent, 2, ' A')} accent="text-[#e6ecf2]" />
+            <MiniStat label="Current" value={fmtOpt(reading?.batteryCurrent, 2, ' A')} accent="text-[#f8fafc]" />
           </div>
           {soc !== null && (
             <div className="mt-2.5">
-              <div className="mb-1 flex justify-between text-[11px] text-[#8b99ab]">
+              <div className="mb-1 flex justify-between text-[11px] text-[#94a3b8]">
                 <span>Battery Charge Level</span>
-                <span className="font-mono font-semibold text-[#e6ecf2]">{soc}%</span>
+                <span className="font-mono font-semibold text-[#f8fafc]">{soc}%</span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-[#1d2635]">
                 <div
-                  className={`h-full transition-all ${soc < 20 ? 'bg-[#ef4444]' : soc < 45 ? 'bg-[#fb923c]' : 'bg-[#22c55e]'}`}
+                  className={`h-full transition-all ${soc < 20 ? 'bg-[#f43f5e]' : soc < 45 ? 'bg-[#fb923c]' : 'bg-[#10b981]'}`}
                   style={{ width: `${Math.max(2, Math.min(100, soc))}%` }}
                 />
               </div>
             </div>
           )}
-          <div className="mt-2.5 divide-y divide-[#222d3d]/60 text-xs">
+          <div className="mt-2.5 divide-y divide-[#24344d]/60 text-xs">
             <DetailRow
               label="Battery Power"
               value={fmtOpt(reading?.batteryPower, 1, ' W')}
-              valueClass={(reading?.batteryPower ?? 0) > 5 ? 'text-[#34d399]' : (reading?.batteryPower ?? 0) < -5 ? 'text-[#fb923c]' : 'text-[#e6ecf2]'}
+              valueClass={(reading?.batteryPower ?? 0) > 5 ? 'text-[#34d399]' : (reading?.batteryPower ?? 0) < -5 ? 'text-[#fb923c]' : 'text-[#f8fafc]'}
             />
             <DetailRow label="Today Min / Max V" value={`${fmtOpt(reading?.todayBatMinV, 2)} / ${fmtOpt(reading?.todayBatMaxV, 2, ' V')}`} />
-            <DetailRow label="Battery Temp" value={fmtOpt(reading?.batteryTempC, 1, '°C')} valueClass={(reading?.batteryTempC ?? 0) > 45 ? 'text-[#f87171]' : 'text-[#e6ecf2]'} />
-            <DetailRow label="Inverter Temp" value={fmtOpt(reading?.inverterTempC, 1, '°C')} valueClass={(reading?.inverterTempC ?? 0) > 65 ? 'text-[#f87171]' : 'text-[#e6ecf2]'} />
+            <DetailRow label="Battery Temp" value={fmtOpt(reading?.batteryTempC, 1, '°C')} valueClass={(reading?.batteryTempC ?? 0) > 45 ? 'text-[#f87171]' : 'text-[#f8fafc]'} />
+            <DetailRow label="Inverter Temp" value={fmtOpt(reading?.inverterTempC, 1, '°C')} valueClass={(reading?.inverterTempC ?? 0) > 65 ? 'text-[#f87171]' : 'text-[#f8fafc]'} />
             <DetailRow label="Model Family" value={reading?.profile ?? 'Waiting'} />
           </div>
         </DetailCard>
@@ -735,7 +735,7 @@ function DetailCard({
   children: React.ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-[#222d3d] bg-[#111722] p-4">
+    <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-4">
       <div className="mb-3 flex items-center justify-between">
         <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#fbbf24]">{title}</h3>
         <span className={`text-[11px] font-semibold ${badgeClass}`}>{badge}</span>
@@ -745,10 +745,10 @@ function DetailCard({
   );
 }
 
-function DetailRow({ label, value, valueClass = 'text-[#e6ecf2]' }: { label: string; value: string; valueClass?: string }) {
+function DetailRow({ label, value, valueClass = 'text-[#f8fafc]' }: { label: string; value: string; valueClass?: string }) {
   return (
     <div className="flex items-center justify-between py-1.5">
-      <span className="text-[#8b99ab]">{label}</span>
+      <span className="text-[#94a3b8]">{label}</span>
       <span className={`font-mono font-medium ${valueClass}`}>{value}</span>
     </div>
   );
@@ -756,8 +756,8 @@ function DetailRow({ label, value, valueClass = 'text-[#e6ecf2]' }: { label: str
 
 function MiniStat({ label, value, accent }: { label: string; value: string; accent: string }) {
   return (
-    <div className="rounded-lg border border-[#222d3d] bg-[#0b1018] p-2.5 text-center">
-      <div className="text-[10px] uppercase text-[#8b99ab]">{label}</div>
+    <div className="rounded-lg border border-[#24344d] bg-[#070c16] p-2.5 text-center">
+      <div className="text-[10px] uppercase text-[#94a3b8]">{label}</div>
       <div className={`font-mono text-xs font-bold ${accent}`}>{value}</div>
     </div>
   );

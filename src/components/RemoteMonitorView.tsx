@@ -290,6 +290,7 @@ export function RemoteMonitorView({
         capacityAh: remote.capacityAh,
         uvp: remote.uvp,
         ovp: remote.ovp,
+        cellIrMohm: parsedExtras?.ir?.d ?? null,
         actual: parsedExtras?.act
           ? {
               remAh: parsedExtras.act.rem ?? null,
@@ -415,7 +416,7 @@ export function RemoteMonitorView({
       {/* Compact Dual Control Header */}
       <div className="grid gap-3 md:grid-cols-2">
         {/* Host Panel */}
-        <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+        <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#f59e0b]">
               <Radio className="h-3.5 w-3.5" aria-hidden="true" />
@@ -426,7 +427,7 @@ export function RemoteMonitorView({
               onClick={() => onToggleHost(!hostEnabled)}
               className={`rounded-md px-3 py-1 text-xs font-bold cursor-pointer transition-colors ${
                 hostEnabled
-                  ? 'border border-[#22c55e]/60 bg-[#22c55e]/15 text-[#22c55e]'
+                  ? 'border border-[#10b981]/60 bg-[#10b981]/15 text-[#10b981]'
                   : 'bg-[#f59e0b] text-[#0a0b0e] hover:bg-[#fbbf24]'
               }`}
             >
@@ -451,8 +452,8 @@ export function RemoteMonitorView({
                   onClick={() => onChangeHostInterval(sec)}
                   className={`rounded border px-2 py-0.5 font-mono font-semibold cursor-pointer ${
                     hostIntervalSec === sec
-                      ? 'border-[#f5a623] bg-[#f5a623]/20 text-[#fbbf24]'
-                      : 'border-[#293548] bg-[#1a2332] text-[#cbd5e1] hover:border-[#f5a623]/50'
+                      ? 'border-[#f59e0b] bg-[#f59e0b]/20 text-[#fbbf24]'
+                      : 'border-[#24344d] bg-[#162033] text-[#cbd5e1] hover:border-[#f59e0b]/50'
                   }`}
                 >
                   {label}
@@ -461,7 +462,7 @@ export function RemoteMonitorView({
             })}
           </div>
           {hostEnabled && (
-            <div className="mt-2.5 space-y-2 rounded-lg border border-[#272d3b] bg-[#191d26] p-2.5">
+            <div className="mt-2.5 space-y-2 rounded-lg border border-[#24344d] bg-[#191d26] p-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[10px] uppercase text-[#8a94a6]">Pairing Code</div>
@@ -472,9 +473,9 @@ export function RemoteMonitorView({
                 <button
                   type="button"
                   onClick={() => handleCopy(hostStreamId, 'code')}
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[#272d3b] bg-[#13161c] px-2 py-1 text-[11px] text-[#cbd5e1] cursor-pointer hover:border-[#f59e0b]"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[#24344d] bg-[#0f172a] px-2 py-1 text-[11px] text-[#cbd5e1] cursor-pointer hover:border-[#f59e0b]"
                 >
-                  {copiedKey === 'code' ? <Check className="h-3 w-3 text-[#22c55e]" /> : <Copy className="h-3 w-3" />}
+                  {copiedKey === 'code' ? <Check className="h-3 w-3 text-[#10b981]" /> : <Copy className="h-3 w-3" />}
                   Code
                 </button>
               </div>
@@ -482,7 +483,7 @@ export function RemoteMonitorView({
                 <button
                   type="button"
                   onClick={() => handleCopy(buildWatchUrl(hostStreamId), 'link')}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[#272d3b] bg-[#13161c] px-2.5 py-1.5 text-[11px] font-semibold text-[#f3f4f6] cursor-pointer hover:border-[#f59e0b]"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[#24344d] bg-[#0f172a] px-2.5 py-1.5 text-[11px] font-semibold text-[#f3f4f6] cursor-pointer hover:border-[#f59e0b]"
                 >
                   <Link2 className="h-3.5 w-3.5 text-[#f59e0b]" />
                   Copy Watch Link
@@ -501,11 +502,11 @@ export function RemoteMonitorView({
         </section>
 
         {/* Viewer Input Panel */}
-        <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+        <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#38bdf8]">
               {remote && !isStale ? (
-                <Wifi className="h-3.5 w-3.5 text-[#22c55e]" />
+                <Wifi className="h-3.5 w-3.5 text-[#10b981]" />
               ) : (
                 <WifiOff className="h-3.5 w-3.5 text-[#8a94a6]" />
               )}
@@ -515,7 +516,7 @@ export function RemoteMonitorView({
               <button
                 type="button"
                 onClick={user ? () => signOut(auth) : handleSignIn}
-                className="inline-flex items-center gap-1 rounded border border-[#272d3b] bg-[#191d26] px-2 py-1 text-[10px] font-semibold text-[#cbd5e1] cursor-pointer hover:border-[#f59e0b]"
+                className="inline-flex items-center gap-1 rounded border border-[#24344d] bg-[#191d26] px-2 py-1 text-[10px] font-semibold text-[#cbd5e1] cursor-pointer hover:border-[#f59e0b]"
               >
                 {user ? <LogOut className="h-3 w-3" /> : <LogIn className="h-3 w-3" />}
                 {user ? 'Sign Out' : 'Sign In'}
@@ -531,7 +532,7 @@ export function RemoteMonitorView({
                 if (e.key === 'Enter') handleWatchSubmit();
               }}
               placeholder="Paste pairing code (jk-...)"
-              className="min-w-0 flex-1 rounded-md border border-[#272d3b] bg-[#0a0b0e] px-2.5 py-1.5 font-mono text-xs text-[#f3f4f6] placeholder:text-[#64748b] focus:border-[#f59e0b] focus:outline-none"
+              className="min-w-0 flex-1 rounded-md border border-[#24344d] bg-[#0a0b0e] px-2.5 py-1.5 font-mono text-xs text-[#f3f4f6] placeholder:text-[#64748b] focus:border-[#f59e0b] focus:outline-none"
             />
             <button
               type="button"
@@ -563,17 +564,17 @@ export function RemoteMonitorView({
               </button>
             )}
           </div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#272d3b]/70 pt-2 text-[10.5px] text-[#8a94a6]">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#24344d]/70 pt-2 text-[10.5px] text-[#8a94a6]">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleToggleHourlyNotif}
                 className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-semibold cursor-pointer ${
                   hourlyEnabled && notifPerm === 'granted'
-                    ? 'border-[#22c55e]/60 bg-[#22c55e]/15 text-[#22c55e]'
+                    ? 'border-[#10b981]/60 bg-[#10b981]/15 text-[#10b981]'
                     : hourlyEnabled
                       ? 'border-[#f59e0b]/60 bg-[#f59e0b]/15 text-[#fbbf24]'
-                      : 'border-[#272d3b] bg-[#191d26] text-[#8a94a6]'
+                      : 'border-[#24344d] bg-[#191d26] text-[#8a94a6]'
                 }`}
               >
                 {hourlyEnabled ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
@@ -583,7 +584,7 @@ export function RemoteMonitorView({
                 <button
                   type="button"
                   onClick={() => pushBrowserHourlyNotif(true)}
-                  className="rounded border border-[#272d3b] bg-[#191d26] px-2 py-0.5 font-semibold text-[#cbd5e1] cursor-pointer hover:border-[#38bdf8]"
+                  className="rounded border border-[#24344d] bg-[#191d26] px-2 py-0.5 font-semibold text-[#cbd5e1] cursor-pointer hover:border-[#38bdf8]"
                 >
                   Send Now
                 </button>
@@ -598,7 +599,7 @@ export function RemoteMonitorView({
               {savedMonitors.map((m) => (
                 <div
                   key={m.streamId}
-                  className="inline-flex items-center gap-1 rounded border border-[#272d3b] bg-[#191d26] px-2 py-0.5 text-[10.5px]"
+                  className="inline-flex items-center gap-1 rounded border border-[#24344d] bg-[#191d26] px-2 py-0.5 text-[10.5px]"
                 >
                   <button
                     type="button"
@@ -615,7 +616,7 @@ export function RemoteMonitorView({
                     type="button"
                     aria-label="Remove bookmark"
                     onClick={() => deleteUserMonitor(m.streamId)}
-                    className="text-[#64748b] cursor-pointer hover:text-[#ef4444]"
+                    className="text-[#64748b] cursor-pointer hover:text-[#f43f5e]"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -633,7 +634,7 @@ export function RemoteMonitorView({
             <div
               className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
                 remote.severity === 'CRITICAL'
-                  ? 'border-[#ef4444]/60 bg-[#231012] text-[#fca5a5]'
+                  ? 'border-[#f43f5e]/60 bg-[#231012] text-[#fca5a5]'
                   : 'border-[#fb923c]/60 bg-[#23180a] text-[#fdba74]'
               }`}
             >
@@ -643,7 +644,7 @@ export function RemoteMonitorView({
           )}
 
           {/* Hero */}
-          <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+          <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div>
@@ -656,14 +657,14 @@ export function RemoteMonitorView({
                   </div>
                 </div>
                 {remoteIndBackup && (
-                  <div className="rounded-lg border border-[#38bdf8]/50 bg-[#0b1017] px-2.5 py-1.5 font-mono">
+                  <div className="rounded-lg border border-[#38bdf8]/50 bg-[#070c16] px-2.5 py-1.5 font-mono">
                     <div className="text-[9px] font-bold uppercase tracking-wider text-[#38bdf8]">
                       Ind. Backup ({remoteIndBackup.energySource})
                     </div>
                     <div
                       className={`text-xl font-bold leading-tight ${
                         remoteIndBackup.backupHours !== null && remoteIndBackup.backupHours < 1
-                          ? 'text-[#ef4444]'
+                          ? 'text-[#f43f5e]'
                           : remoteIndBackup.backupHours !== null && remoteIndBackup.backupHours < 3
                             ? 'text-[#fbbf24]'
                             : 'text-[#38bdf8]'
@@ -671,8 +672,8 @@ export function RemoteMonitorView({
                     >
                       {remoteIndBackup.backupLabel}
                     </div>
-                    <div className="text-[9.5px] text-[#8a94a6]">
-                      {fmt(remoteIndBackup.socPct, 0)}% · {fmt(remoteIndBackup.usableKwh, 1)} kWh ·{' '}
+                    <div className="text-[9.5px] text-[#94a3b8]">
+                      {fmt(remoteIndBackup.socPct, 0)}% · {fmt(remoteIndBackup.usableAcKwh, 1)} kWh AC · {Math.round(remoteIndBackup.reservePctUsed)}% res ·{' '}
                       {remoteIndBackup.loadW > 1 ? `${fmt(remoteIndBackup.loadW, 0)}W ${remoteIndBackup.loadSource}` : 'No load'}
                     </div>
                   </div>
@@ -683,9 +684,9 @@ export function RemoteMonitorView({
                 <div
                   className={`text-sm font-bold ${
                     remote.powerW > 5
-                      ? 'text-[#22c55e]'
+                      ? 'text-[#10b981]'
                       : remote.powerW < -5
-                        ? 'text-[#ef4444]'
+                        ? 'text-[#f43f5e]'
                         : 'text-[#cbd5e1]'
                   }`}
                 >
@@ -693,7 +694,7 @@ export function RemoteMonitorView({
                 </div>
                 <div className="text-[10.5px] text-[#8a94a6]">
                   {remote.deviceName} ·{' '}
-                  <span className={isStale ? 'text-[#fb923c]' : 'text-[#22c55e]'}>
+                  <span className={isStale ? 'text-[#fb923c]' : 'text-[#10b981]'}>
                     {isStale ? `STALE ${ageSec}s` : `LIVE ${ageSec}s`}
                   </span>{' '}
                   · CHG {remote.chargeOn ? 'ON' : 'OFF'} / DSG {remote.dischargeOn ? 'ON' : 'OFF'}
@@ -716,7 +717,7 @@ export function RemoteMonitorView({
                 <div
                   className={`h-full rounded-full ${
                     vPctLow <= 15
-                      ? 'bg-[#ef4444]'
+                      ? 'bg-[#f43f5e]'
                       : vPctLow <= 25
                         ? 'bg-[#fb923c]'
                         : 'bg-[#38bdf8]'
@@ -730,16 +731,16 @@ export function RemoteMonitorView({
           {/* Compact KPIs */}
           <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
             {[
-              ['SPREAD', `${fmt(remote.spreadMv, 0)} mV`, remote.spreadMv >= 25 ? '#ef4444' : '#22c55e'],
+              ['SPREAD', `${fmt(remote.spreadMv, 0)} mV`, remote.spreadMv >= 25 ? '#f43f5e' : '#10b981'],
               ['AVG CELL', `${fmt(avgCell, 3)} V`, '#f3f4f6'],
               ['HI / LO', `C${remote.highIndex + 1}/C${remote.lowIndex + 1}`, '#38bdf8'],
               ['TEMPS', `${fmt(remote.temp1C, 0)}/${fmt(remote.temp2C, 0)}°`, '#cbd5e1'],
               ['MOS', `${fmt(remote.tempMosC, 1)} °C`, '#f59e0b'],
-              ['SOH / CYC', `${remoteSoh.value}% (${remoteSoh.source}) · ${remoteCycCount}`, remoteSoh.value < 80 ? '#ef4444' : remoteSoh.value < 90 ? '#fbbf24' : '#f3f4f6'],
+              ['SOH / CYC', `${remoteSoh.value}% (${remoteSoh.source}) · ${remoteCycCount}`, remoteSoh.value < 80 ? '#f43f5e' : remoteSoh.value < 90 ? '#fbbf24' : '#f3f4f6'],
             ].map(([label, val, col]) => (
               <div
                 key={label}
-                className="rounded-lg border border-[#272d3b] bg-[#13161c] px-2.5 py-2"
+                className="rounded-lg border border-[#24344d] bg-[#0f172a] px-2.5 py-2"
               >
                 <div className="text-[9.5px] uppercase text-[#8a94a6]">{label}</div>
                 <div className="truncate font-mono text-xs font-bold" style={{ color: col }}>
@@ -757,7 +758,7 @@ export function RemoteMonitorView({
             const half = Math.max(1, Math.ceil(remote.cells.length / 2));
             return (
               <>
-                <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+                <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3">
                   <div className="mb-2 flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">
                     <span>Cell Matrix ({remote.cells.length}S)</span>
                     <span className="font-mono font-normal text-[#8a94a6]">
@@ -782,7 +783,7 @@ export function RemoteMonitorView({
                               ? 'border-[#38bdf8]/70'
                               : isLo
                                 ? 'border-[#fb923c]/70'
-                                : 'border-[#272d3b]'
+                                : 'border-[#24344d]'
                           }`}
                         >
                           <div className="flex justify-between text-[9px] text-[#8a94a6]">
@@ -811,8 +812,8 @@ export function RemoteMonitorView({
                 </section>
 
                 {/* Combined Energy, Independent ∫I·dt, Consumption Projections & Device Identity */}
-                <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#272d3b] pb-2">
+                <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#24344d] pb-2">
                     <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">
                       Energy, Projections &amp; Device Identity
                     </span>
@@ -846,7 +847,7 @@ export function RemoteMonitorView({
                     const fmtH = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 60)}m`);
                     const fmtDH = (s: number) => `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
                     const row = (lbl: string, val: string, valCls = 'text-[#f3f4f6]') => (
-                      <div className="flex items-baseline justify-between gap-2 border-b border-[#272d3b]/60 py-1 text-[11px] last:border-b-0">
+                      <div className="flex items-baseline justify-between gap-2 border-b border-[#24344d]/60 py-1 text-[11px] last:border-b-0">
                         <span className="text-[#8a94a6]">{lbl}</span>
                         <span className={`font-mono text-right ${valCls}`}>{val}</span>
                       </div>
@@ -900,18 +901,18 @@ export function RemoteMonitorView({
         const epSoc = remoteEpever.batterySocPct >= 0 && remoteEpever.batterySocPct <= 100 ? remoteEpever.batterySocPct : null;
         return (
           <div className="space-y-2.5 pt-2">
-            <section className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3">
+            <section className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[#f59e0b]">
                   Remote EPEVER Inverter · {remoteEpever.profile}
                 </span>
-                <span className={`font-mono text-[10.5px] font-semibold ${epStale ? 'text-[#fb923c]' : 'text-[#22c55e]'}`}>
+                <span className={`font-mono text-[10.5px] font-semibold ${epStale ? 'text-[#fb923c]' : 'text-[#10b981]'}`}>
                   {epStale ? `PAUSED ${epAge}s` : `LIVE ${epAge}s`}
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 items-center gap-2 rounded-lg border border-[#272d3b] bg-[#0a0b0e] p-3 text-center">
-                <div className="col-start-2 rounded-lg border border-[#f59e0b]/50 bg-[#13161c] p-2">
+              <div className="grid grid-cols-3 items-center gap-2 rounded-lg border border-[#24344d] bg-[#0a0b0e] p-3 text-center">
+                <div className="col-start-2 rounded-lg border border-[#f59e0b]/50 bg-[#0f172a] p-2">
                   <div className="text-[9.5px] font-bold uppercase text-[#fbbf24]">PV Solar</div>
                   <div className="font-mono text-xs font-bold text-[#f3f4f6]">{fmtOpt(remoteEpever.pvPower, 0, ' W')}</div>
                   <div className="font-mono text-[9.5px] text-[#8a94a6]">
@@ -919,7 +920,7 @@ export function RemoteMonitorView({
                   </div>
                 </div>
 
-                <div className="col-start-1 row-start-2 rounded-lg border border-[#38bdf8]/50 bg-[#13161c] p-2">
+                <div className="col-start-1 row-start-2 rounded-lg border border-[#38bdf8]/50 bg-[#0f172a] p-2">
                   <div className="text-[9.5px] font-bold uppercase text-[#38bdf8]">Utility / Grid</div>
                   <div className="font-mono text-xs font-bold text-[#f3f4f6]">{fmtOpt(remoteEpever.gridPower, 0, ' W')}</div>
                   <div className="font-mono text-[9.5px] text-[#8a94a6]">{fmtOpt(remoteEpever.gridVoltage, 1, 'V')}</div>
@@ -931,7 +932,7 @@ export function RemoteMonitorView({
                   <div className="font-mono text-[9.5px] text-[#8a94a6]">{fmtOpt(remoteEpever.inverterTempC, 0, '°C', -60)}</div>
                 </div>
 
-                <div className="col-start-3 row-start-2 rounded-lg border border-[#fb923c]/50 bg-[#13161c] p-2">
+                <div className="col-start-3 row-start-2 rounded-lg border border-[#fb923c]/50 bg-[#0f172a] p-2">
                   <div className="text-[9.5px] font-bold uppercase text-[#fb923c]">AC Load</div>
                   <div className="font-mono text-xs font-bold text-[#f3f4f6]">{fmtOpt(remoteEpever.loadPower, 0, ' W')}</div>
                   <div className="font-mono text-[9.5px] text-[#8a94a6]">
@@ -939,7 +940,7 @@ export function RemoteMonitorView({
                   </div>
                 </div>
 
-                <div className="col-start-2 row-start-3 rounded-lg border border-[#22c55e]/50 bg-[#13161c] p-2">
+                <div className="col-start-2 row-start-3 rounded-lg border border-[#10b981]/50 bg-[#0f172a] p-2">
                   <div className="text-[9.5px] font-bold uppercase text-[#34d399]">
                     Battery{epSoc !== null ? ` ${epSoc}%` : ''}
                   </div>
@@ -952,7 +953,7 @@ export function RemoteMonitorView({
             </section>
 
             <div className="grid gap-2.5 md:grid-cols-2">
-              <div className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3 text-xs">
+              <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3 text-xs">
                 <div className="mb-2 flex justify-between">
                   <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">PV Solar Details</span>
                   <span className={`font-semibold ${epeverStatusClass(remoteEpever.pvStatus)}`}>{remoteEpever.pvStatus}</span>
@@ -963,7 +964,7 @@ export function RemoteMonitorView({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3 text-xs">
+              <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3 text-xs">
                 <div className="mb-2 flex justify-between">
                   <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">Utility / Grid Details</span>
                   <span className={`font-semibold ${epeverStatusClass(remoteEpever.gridStatus)}`}>{remoteEpever.gridStatus}</span>
@@ -974,7 +975,7 @@ export function RemoteMonitorView({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3 text-xs">
+              <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3 text-xs">
                 <div className="mb-2 flex justify-between">
                   <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">AC Load Details</span>
                   <span className={`font-semibold ${epeverStatusClass(remoteEpever.loadStatus)}`}>{remoteEpever.loadStatus}</span>
@@ -985,7 +986,7 @@ export function RemoteMonitorView({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-[#272d3b] bg-[#13161c] p-3 text-xs">
+              <div className="rounded-xl border border-[#24344d] bg-[#0f172a] p-3 text-xs">
                 <div className="mb-2 flex justify-between">
                   <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#f59e0b]">Battery & Inverter Details</span>
                   <span className="font-semibold text-[#fbbf24]">{remoteEpever.chargingStage}</span>
