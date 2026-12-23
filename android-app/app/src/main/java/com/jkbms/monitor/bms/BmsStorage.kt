@@ -30,10 +30,8 @@ class BmsStorage(context: Context) {
     )
 
     fun saveRemoteConfig(cfg: RemoteConfig) {
-        val safeInterval = when (cfg.intervalSec) {
-            2, 5, 10 -> cfg.intervalSec
-            else -> 2
-        }
+        val allowed = listOf(2, 5, 10, 15, 30, 60, 120, 300)
+        val safeInterval = if (cfg.intervalSec in allowed) cfg.intervalSec else 2
         prefs.edit()
             .putString("remote_mode", cfg.mode)
             .putString("remote_host_id", cfg.hostId)
@@ -46,8 +44,9 @@ class BmsStorage(context: Context) {
     }
 
     fun loadRemoteConfig(): RemoteConfig {
+        val allowed = listOf(2, 5, 10, 15, 30, 60, 120, 300)
         val rawIv = prefs.getInt("remote_interval_sec", 2)
-        val safeIv = if (rawIv in listOf(2, 5, 10)) rawIv else 2
+        val safeIv = if (rawIv in allowed) rawIv else 2
         return RemoteConfig(
             mode = prefs.getString("remote_mode", "off") ?: "off",
             hostId = prefs.getString("remote_host_id", "") ?: "",
@@ -489,19 +488,50 @@ class BmsStorage(context: Context) {
 
     fun exportCsv(samples: List<LogSample>, cellCount: Int): String {
         val df = SimpleDateFormat("yyyy-MM-dd,HH:mm:ss", Locale.US)
-        val header = "date,time,ts,pack_V,cur_A,soc,rem_Ah,temp_C," +
-            (1..cellCount).joinToString(",") { "c$it" }
-        val sb = StringBuilder(header).append('\n')
+        val isoDf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        val n = cellCount.coerceAtLeast(1)
+        val cellHeaders = (1..n).joinToString(",") { "Cell_${String.format(Locale.US, "%02d", it)}_V" }
+        val header = "Date,Time,ISO_Timestamp,Unix_s,Pack_V,Current_A,Power_W,Mode,BMS_SOC_Pct,BMS_Rem_Ah,Temp_C,Cell_Min_V,Cell_Max_V,Cell_Avg_V,Spread_mV,High_Cell,Low_Cell,$cellHeaders"
+        // UTF-8 BOM so Microsoft Excel detects UTF-8 and splits columns cleanly
+        val sb = StringBuilder("\uFEFF").append(header).append("\r\n")
         samples.forEach { s ->
-            sb.append(df.format(Date(s.epochSec * 1000L)))
+            val d = Date(s.epochSec * 1000L)
+            val pwr = s.packV * s.currentA
+            val mode = when {
+                s.currentA > 0.3 -> "Charge"
+                s.currentA < -0.3 -> "Discharge"
+                else -> "Idle"
+            }
+            val valid = s.cells.filter { it > 0.0 }
+            val minV = valid.minOrNull() ?: 0.0
+            val maxV = valid.maxOrNull() ?: 0.0
+            val avgV = if (valid.isNotEmpty()) valid.average() else 0.0
+            val spreadMv = (maxV - minV) * 1000.0
+            val hiIdx = if (valid.isNotEmpty()) s.cells.indexOf(maxV) + 1 else 0
+            val loIdx = if (valid.isNotEmpty()) s.cells.indexOf(minV) + 1 else 0
+            sb.append(df.format(d))
+                .append(',').append(isoDf.format(d))
                 .append(',').append(s.epochSec)
                 .append(',').append(JkProtocol.fmt(s.packV, 2))
                 .append(',').append(JkProtocol.fmt(s.currentA, 2))
+                .append(',').append(JkProtocol.fmt(pwr, 1))
+                .append(',').append(mode)
                 .append(',').append(s.socPct)
                 .append(',').append(JkProtocol.fmt(s.remAh, 1))
                 .append(',').append(JkProtocol.fmt(s.temp1C, 1))
-            s.cells.forEach { c -> sb.append(',').append(JkProtocol.fmt(c, 3)) }
-            sb.append('\n')
+                .append(',').append(JkProtocol.fmt(minV, 3))
+                .append(',').append(JkProtocol.fmt(maxV, 3))
+                .append(',').append(JkProtocol.fmt(avgV, 3))
+                .append(',').append(JkProtocol.fmt(spreadMv, 1))
+                .append(',').append(if (hiIdx > 0) "C$hiIdx" else "")
+                .append(',').append(if (loIdx > 0) "C$loIdx" else "")
+            for (idx in 0 until n) {
+                val cv = s.cells.getOrNull(idx)
+                sb.append(',').append(if (cv != null) JkProtocol.fmt(cv, 3) else "")
+            }
+            sb.append("\r\n")
         }
         return sb.toString()
     }

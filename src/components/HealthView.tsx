@@ -161,7 +161,7 @@ export function HealthView({
           <span className="text-xs text-[#8b99ab]">
             {latestIr
               ? `Avg ${latestIr.mean.toFixed(3)} mΩ · ${latestIr.steps} load steps · balancer off`
-              : `Auto-captures load steps ≥ ${Math.max(5, Math.min(settings.ir_step || 8, 8))} A (skips balancing)`}
+              : `Auto-captures load steps ≥ ${Math.max(20, settings.ir_step || 20)} A (skips balancing)`}
           </span>
         </div>
 
@@ -203,7 +203,7 @@ export function HealthView({
           })()
         ) : (
           <p className="rounded-lg border border-[#222d3d] bg-[#0b1017] p-5 text-sm text-[#8b99ab]">
-            Switch a load of at least {Math.max(5, Math.min(settings.ir_step || 8, 8))} A on or off while balancing is idle. Uses <span className="font-mono text-[#c6d0dc]">R = (V1 − V2) ÷ (I2 − I1)</span> in mΩ.
+            Switch a load of at least {Math.max(20, settings.ir_step || 20)} A on or off while balancing is idle. Uses <span className="font-mono text-[#c6d0dc]">R = (V1 − V2) ÷ (I2 − I1)</span> in mΩ.
           </p>
         )}
       </section>

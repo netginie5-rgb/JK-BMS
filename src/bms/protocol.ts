@@ -498,18 +498,23 @@ export interface IndependentBackup {
 
 export function computeIndependentBackup(params: {
   lowCellV: number;
+  avgCellV?: number;
+  tempC?: number;
   packV: number;
   currentA: number;
   cellCount: number;
   capacityAh: number;
   uvp: number;
   ovp: number;
-  actual?: { remAh: number | null; capEstAh: number | null; lastCalLabel?: string } | null;
+  actual?: { remAh: number | null; capEstAh: number | null; lastCalLabel?: string; peukert?: number } | null;
   lifetime?: { dis: number; ahOut: number; whOut: number } | null;
   reservePct?: number;
+  invEff?: number;
 }): IndependentBackup {
   const {
     lowCellV,
+    avgCellV,
+    tempC,
     packV,
     currentA,
     cellCount,
@@ -519,6 +524,7 @@ export function computeIndependentBackup(params: {
     actual,
     lifetime,
     reservePct = 5,
+    invEff = 0.92,
   } = params;
   const capAh = Math.max(1, actual?.capEstAh && actual.capEstAh > 1 ? actual.capEstAh : capacityAh);
   const calLbl = actual?.lastCalLabel || '';
@@ -536,15 +542,24 @@ export function computeIndependentBackup(params: {
     socPct = Math.max(0, Math.min(100, (indRemAh / capAh) * 100));
     energySource = '∫I·dt';
   } else {
+    // Weighted cell voltage (70% lowest limiting cell + 30% pack average) with mild sag compensation
+    const effCellV = avgCellV && avgCellV > 1 ? lowCellV * 0.7 + avgCellV * 0.3 : lowCellV;
     const sagCompV = currentA < -2 ? Math.min(0.08, Math.abs(currentA) * 0.0012) : 0;
-    socPct = Math.max(0, Math.min(100, estimateSocPctFromCellV(lowCellV + sagCompV, uvp, ovp)));
+    socPct = Math.max(0, Math.min(100, estimateSocPctFromCellV(effCellV + sagCompV, uvp, ovp)));
     indRemAh = (socPct / 100) * capAh;
     energySource = 'Cell V';
   }
 
-  const usableAh = Math.max(0, indRemAh - capAh * (Math.max(0, Math.min(20, reservePct)) / 100));
+  // Temperature derating below 20°C (LiFePO4 usable capacity dips slightly in cold)
+  const tempDerate =
+    typeof tempC === 'number' && Number.isFinite(tempC) && tempC < 20
+      ? Math.max(0.75, Math.min(1.0, 1 - 0.005 * (20 - tempC)))
+      : 1.0;
+
+  const usableAh = Math.max(0, (indRemAh - capAh * (Math.max(0, Math.min(20, reservePct)) / 100)) * tempDerate);
   const nomV = nominalPackVoltage(cellCount, ovp);
-  const usableKwh = (usableAh * nomV) / 1000;
+  const safeInvEff = Math.max(0.75, Math.min(1.0, invEff));
+  const usableKwh = (usableAh * nomV * safeInvEff) / 1000;
 
   let loadA = 0;
   let loadW = 0;
@@ -567,7 +582,12 @@ export function computeIndependentBackup(params: {
       backupHours = 0;
       backupLabel = 'Low';
     } else {
-      backupHours = usableAh / loadA;
+      // Peukert rate correction relative to C/20 reference rate (k = 1.04 typical for LiFePO4)
+      const k = actual?.peukert && actual.peukert >= 1.0 && actual.peukert <= 1.25 ? actual.peukert : 1.04;
+      const refA = Math.max(1, capAh / 20);
+      const peukertFactor = Math.pow(Math.max(0.5, loadA / refA), k - 1);
+      const effectiveA = loadA * peukertFactor;
+      backupHours = (usableAh * safeInvEff) / effectiveA;
       backupLabel = formatEtaDuration(backupHours);
     }
   }

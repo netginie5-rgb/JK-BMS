@@ -336,9 +336,18 @@ export function useBmsEngine() {
 
   const keepAwake = useCallback(async (on: boolean) => {
     setKeepAwakeOn(on);
+    keepAwakeRef.current = on;
     try {
       if (on && 'wakeLock' in navigator) {
-        wakeLockRef.current = await navigator.wakeLock.request('screen');
+        const sentinel = await navigator.wakeLock.request('screen');
+        sentinel.addEventListener('release', () => {
+          if (keepAwakeRef.current && document.visibilityState === 'visible') {
+            navigator.wakeLock.request('screen').then((s2) => {
+              wakeLockRef.current = s2;
+            }).catch(() => {});
+          }
+        });
+        wakeLockRef.current = sentinel;
       } else if (!on && wakeLockRef.current) {
         await wakeLockRef.current.release();
         wakeLockRef.current = null;
@@ -441,7 +450,7 @@ export function useBmsEngine() {
         }
 
         if (prev2) {
-          const stepThresh = Math.max(5, Math.min(S.ir_step || 8, 8));
+          const stepThresh = Math.max(20, S.ir_step || 20);
           const A = prev2;
           const B = prev;
           const dtAB = B.t - A.t;
@@ -611,8 +620,8 @@ export function useBmsEngine() {
         }
       }
 
-      // Periodic sample log (every 30s)
-      if (r.t - lastLogRef.current > 30000) {
+      // Periodic sample log (every 60s for clean Excel-friendly history)
+      if (r.t - lastLogRef.current > 60000) {
         lastLogRef.current = r.t;
         const row = [
           Math.round(r.t / 1000),
@@ -1075,7 +1084,7 @@ export function useBmsEngine() {
           deviceName: deviceNameRef.current,
         } satisfies SavedSnapshot);
       }
-      if (r && Date.now() - lastLogRef.current > 10000) {
+      if (r && Date.now() - lastLogRef.current > 60000) {
         lastLogRef.current = r.t;
         const row = [
           Math.round(r.t / 1000),
@@ -1187,16 +1196,60 @@ export function useBmsEngine() {
       showToast('No log samples saved yet', 'wn');
       return;
     }
+    const n = Math.max(1, settingsRef.current.n);
+    const cellHeaders = Array.from({ length: n }, (_, i) => `Cell_${String(i + 1).padStart(2, '0')}_V`).join(',');
     const header =
-      'date,time,ts,pack_V,cur_A,soc,rem_Ah,temp_C,' +
-      Array.from({ length: settingsRef.current.n }, (_, i) => `c${i + 1}`).join(',');
-    const rows = logRef.current.map((row) => `${formatDateTimeCsv(row[0])},${row.join(',')}`);
-    const blob = new Blob([`${header}\n${rows.join('\n')}`], { type: 'text/csv' });
+      `Date,Time,ISO_Timestamp,Unix_s,Pack_V,Current_A,Power_W,Mode,BMS_SOC_Pct,BMS_Rem_Ah,Temp_C,Cell_Min_V,Cell_Max_V,Cell_Avg_V,Spread_mV,High_Cell,Low_Cell,${cellHeaders}`;
+    const rows = logRef.current.map((row) => {
+      const ts = Number(row[0] || 0);
+      const pv = Number(row[1] || 0);
+      const cur = Number(row[2] || 0);
+      const soc = Number(row[3] || 0);
+      const rem = Number(row[4] || 0);
+      const tC = Number(row[5] || 0);
+      const pwr = pv * cur;
+      const mode = cur > 0.3 ? 'Charge' : cur < -0.3 ? 'Discharge' : 'Idle';
+      const cells = row.slice(6, 6 + n).map((x) => Number(x || 0));
+      const valid = cells.filter((v) => v > 0);
+      const minV = valid.length ? Math.min(...valid) : 0;
+      const maxV = valid.length ? Math.max(...valid) : 0;
+      const avgV = valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : 0;
+      const spreadMv = (maxV - minV) * 1000;
+      const hiCell = valid.length ? cells.indexOf(maxV) + 1 : 0;
+      const loCell = valid.length ? cells.indexOf(minV) + 1 : 0;
+      const iso = ts > 0 ? new Date(ts * 1000).toISOString() : '';
+      const paddedCells = Array.from({ length: n }, (_, idx) =>
+        cells[idx] !== undefined ? cells[idx].toFixed(3) : '',
+      ).join(',');
+      return [
+        formatDateTimeCsv(ts),
+        iso,
+        ts,
+        pv.toFixed(2),
+        cur.toFixed(2),
+        pwr.toFixed(1),
+        mode,
+        soc,
+        rem.toFixed(1),
+        tC.toFixed(1),
+        minV.toFixed(3),
+        maxV.toFixed(3),
+        avgV.toFixed(3),
+        spreadMv.toFixed(1),
+        hiCell ? `C${hiCell}` : '',
+        loCell ? `C${loCell}` : '',
+        paddedCells,
+      ].join(',');
+    });
+    // Include UTF-8 BOM so Microsoft Excel detects UTF-8 and splits columns cleanly
+    const blob = new Blob([`\uFEFF${header}\r\n${rows.join('\r\n')}`], {
+      type: 'text/csv;charset=utf-8;',
+    });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `jk-bms-${todayKey()}.csv`;
+    a.download = `jk-bms-detailed-${todayKey()}.csv`;
     a.click();
-    showToast('Exported CSV log', 'ok');
+    showToast('Exported Excel CSV log', 'ok');
   }, [saveAll, showToast]);
 
   const exportJsonBackup = useCallback(() => {

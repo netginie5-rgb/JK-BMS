@@ -38,16 +38,16 @@ import com.jkbms.monitor.bms.Severity
 import kotlin.math.abs
 import kotlin.math.max
 
-// Graphite Carbon & Electric Amber high-contrast instrument palette
-val BgCanvas = Color(0xFF0A0B0E)
-val PanelBg = Color(0xFF13161C)
-val SubPanelBg = Color(0xFF191D26)
-val TrackBg = Color(0xFF252B37)
-val BorderCol = Color(0xFF272D3B)
-val InkMain = Color(0xFFF3F4F6)
+// Modern Deep Obsidian Slate & Electric Amber high-contrast instrument palette
+val BgCanvas = Color(0xFF0B0F17)
+val PanelBg = Color(0xFF131A26)
+val SubPanelBg = Color(0xFF1A2332)
+val TrackBg = Color(0xFF283347)
+val BorderCol = Color(0xFF293548)
+val InkMain = Color(0xFFF1F5F9)
 val InkSoft = Color(0xFFCBD5E1)
-val InkMuted = Color(0xFF94A3B8)
-val AccentAmber = Color(0xFFF59E0B)
+val InkMuted = Color(0xFFA0AEC0)
+val AccentAmber = Color(0xFFF5A623)
 val AccentTeal = AccentAmber // Alias kept for shared screen compatibility
 val GoodGreen = Color(0xFF22C55E)
 val WarnAmber = Color(0xFFFB923C)

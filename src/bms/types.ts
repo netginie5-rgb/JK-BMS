@@ -307,7 +307,7 @@ export const DEFAULT_BMS_SETTINGS: BmsSettings = {
   can_proto: '002 - PYLON-low-voltage-V1.5',
   prof: 'auto',
   flip: '0',
-  ir_step: 8,
+  ir_step: 20,
   drift_warn: 9,
   drift_crit: 25,
   low_soc: 15,

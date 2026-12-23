@@ -289,7 +289,7 @@ export function SettingsView({
             <span>IR step threshold (A)</span>
             <input
               type="number"
-              min={5}
+              min={20}
               max={200}
               value={settings.ir_step}
               onChange={(e) => onUpdateSettings({ ir_step: Number(e.target.value) })}

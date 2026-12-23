@@ -114,7 +114,7 @@ export function HistoryView({
               {log.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center font-sans text-sm text-[#8b99ab]">
-                    No samples captured yet. Live readings are saved automatically every 30 seconds.
+                    No samples captured yet. Live readings are saved automatically every 60 seconds.
                   </td>
                 </tr>
               ) : (

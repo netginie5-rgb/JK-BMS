@@ -252,6 +252,8 @@ export function LiveView(props: LiveViewProps) {
   const { remAh: ringRemAh, capAh: ringCapAh } = resolveRingAh(r, S.cap);
   const indBackup = computeIndependentBackup({
     lowCellV: r.lo,
+    avgCellV: r.cells.length ? r.sum / r.cells.length : r.lo,
+    tempC: r.t1,
     packV: r.pv,
     currentA: r.i,
     cellCount: S.n,

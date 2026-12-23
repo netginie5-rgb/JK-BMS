@@ -38,6 +38,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -133,6 +134,13 @@ class MainActivity : ComponentActivity() {
                             keepAwakeState.value = next
                             if (next) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        },
+                        onAodActiveChange = { active ->
+                            if (active || keepAwakeState.value) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            }
                         },
                         onAnchorActual = { svc.anchorActual(it) },
                         onResetActual = { svc.resetActual() },
@@ -289,6 +297,7 @@ private fun BmsRootScreen(
     onConnect: (String, String) -> Unit,
     onDisconnect: () -> Unit,
     onToggleAwake: () -> Unit,
+    onAodActiveChange: (Boolean) -> Unit = {},
     onAnchorActual: (Int) -> Unit,
     onResetActual: () -> Unit,
     onResetDriftTimers: () -> Unit,
@@ -359,6 +368,13 @@ private fun BmsRootScreen(
     val ensureNotifPermission = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    DisposableEffect(showAod) {
+        onAodActiveChange(showAod)
+        onDispose {
+            if (showAod) onAodActiveChange(false)
         }
     }
 

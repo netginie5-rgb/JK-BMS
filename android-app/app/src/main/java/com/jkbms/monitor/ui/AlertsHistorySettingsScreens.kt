@@ -238,9 +238,9 @@ fun HistoryTab(
 
         item {
             PanelCard {
-                SectionHeader("Recent log samples (30s interval)", "${state.logSamples.size} pts")
+                SectionHeader("Recent log samples (60s interval)", "${state.logSamples.size} pts")
                 if (state.logSamples.isEmpty()) {
-                    Text("No samples saved yet. Readings are recorded automatically every 30 seconds.", color = InkMuted, fontSize = 12.sp)
+                    Text("No samples saved yet. Readings are recorded automatically every 60 seconds (Excel CSV ready).", color = InkMuted, fontSize = 12.sp)
                 } else {
                     state.logSamples.takeLast(40).reversed().forEach { s ->
                         KvRow(

@@ -1293,7 +1293,7 @@ class BmsBleService : Service() {
             if (abs(r.socPct - prev.socPct) >= 5) jump++
 
             if (prev2 != null) {
-                val stepThresh = min(cfg.irStepA, 8.0).coerceAtLeast(5.0)
+                val stepThresh = max(20.0, cfg.irStepA)
                 val dtAB = prev.timestampMs - prev2.timestampMs
                 val dtBR = r.timestampMs - prev.timestampMs
                 val dtAR = r.timestampMs - prev2.timestampMs
@@ -1424,12 +1424,12 @@ class BmsBleService : Service() {
             }
         }
 
-        // Periodic 30s sample log
+        // Periodic 60s sample log (clean Excel-friendly history)
         var logs = s.logSamples
-        if (r.timestampMs - lastLogMs > 30_000L) {
+        if (r.timestampMs - lastLogMs > 60_000L) {
             lastLogMs = r.timestampMs
             val row = LogSample(r.timestampMs / 1000L, r.packV, r.currentA, r.socPct, r.remAh, r.temp1C, r.cells)
-            logs = (logs + row).takeLast(1500)
+            logs = (logs + row).takeLast(4000)
         }
 
         // Independent Trapezoidal Charge/Discharge Engine

@@ -504,6 +504,9 @@ object JkProtocol {
         actual: ActualEngineState?,
         lifetime: LifetimeStats?,
         reservePct: Int = 5,
+        avgCellV: Double? = null,
+        tempC: Double? = null,
+        invEff: Double = 0.92,
     ): IndependentBackup {
         val cap = max(1.0, actual?.capEstAh?.takeIf { it > 1.0 } ?: capacityAh)
         val calLbl = actual?.lastCalLabel.orEmpty()
@@ -517,14 +520,21 @@ object JkProtocol {
             indSoc = ((indRemAh / cap) * 100.0).coerceIn(0.0, 100.0)
             energySource = "∫I·dt"
         } else {
+            // Weighted cell voltage (70% limiting lowest cell + 30% pack average) with mild sag compensation
+            val effCellV = if (avgCellV != null && avgCellV > 1.0) lowCellV * 0.7 + avgCellV * 0.3 else lowCellV
             val sagCompV = if (currentA < -2.0) min(0.08, abs(currentA) * 0.0012) else 0.0
-            indSoc = estimateSocPctFromCellV(lowCellV + sagCompV, uvp, ovp).coerceIn(0.0, 100.0)
+            indSoc = estimateSocPctFromCellV(effCellV + sagCompV, uvp, ovp).coerceIn(0.0, 100.0)
             indRemAh = (indSoc / 100.0) * cap
             energySource = "Cell V"
         }
-        val usableAh = max(0.0, indRemAh - cap * (reservePct.coerceIn(0, 20) / 100.0))
+        // Cold temperature derating below 20°C
+        val tempDerate = if (tempC != null && tempC.isFinite() && tempC < 20.0) {
+            (1.0 - 0.005 * (20.0 - tempC)).coerceIn(0.75, 1.0)
+        } else 1.0
+        val usableAh = max(0.0, (indRemAh - cap * (reservePct.coerceIn(0, 20) / 100.0)) * tempDerate)
         val nomV = nominalPackVoltage(cellCount, ovp)
-        val usableKwh = (usableAh * nomV) / 1000.0
+        val safeInvEff = invEff.coerceIn(0.75, 1.0)
+        val usableKwh = (usableAh * nomV * safeInvEff) / 1000.0
 
         val loadA: Double
         val loadW: Double
@@ -551,7 +561,12 @@ object JkProtocol {
                 backupHours = 0.0
                 backupLabel = "Low"
             } else {
-                val hrs = usableAh / loadA
+                // Peukert rate correction relative to C/20 reference rate (k = 1.04 typical for LiFePO4)
+                val k = actual?.peukert?.takeIf { it in 1.0..1.25 } ?: 1.04
+                val refA = max(1.0, cap / 20.0)
+                val peukertFactor = Math.pow(max(0.5, loadA / refA), k - 1.0)
+                val effectiveA = loadA * peukertFactor
+                val hrs = (usableAh * safeInvEff) / effectiveA
                 backupHours = hrs
                 backupLabel = formatEtaDuration(hrs)
             }

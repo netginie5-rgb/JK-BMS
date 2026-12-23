@@ -282,6 +282,8 @@ export function RemoteMonitorView({
   const remoteIndBackup = remote
     ? computeIndependentBackup({
         lowCellV: remote.lowV,
+        avgCellV: remote.cells?.length ? remote.cells.reduce((a, b) => a + b, 0) / remote.cells.length : remote.lowV,
+        tempC: remote.temp1C,
         packV: remote.packV,
         currentA: remote.currentA,
         cellCount: remote.cellCount,
@@ -438,22 +440,25 @@ export function RemoteMonitorView({
                 : 'Ready to stream live Bluetooth readings to any phone.'
               : 'Connect a JK BMS here (or in the Android APK Host mode) to broadcast live data.'}
           </p>
-          <div className="mt-2 flex items-center gap-1.5 text-[10.5px]">
-            <span className="text-[#8a94a6]">Refresh:</span>
-            {[2, 5, 10].map((sec) => (
-              <button
-                key={sec}
-                type="button"
-                onClick={() => onChangeHostInterval(sec)}
-                className={`rounded border px-2 py-0.5 font-mono font-semibold cursor-pointer ${
-                  hostIntervalSec === sec
-                    ? 'border-[#f59e0b] bg-[#f59e0b]/20 text-[#fbbf24]'
-                    : 'border-[#272d3b] bg-[#191d26] text-[#8a94a6] hover:border-[#f59e0b]/50'
-                }`}
-              >
-                {sec}s
-              </button>
-            ))}
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+            <span className="text-[#94a3b8]">Refresh:</span>
+            {[2, 5, 10, 15, 30, 60, 120, 300].map((sec) => {
+              const label = sec >= 60 ? `${sec / 60}m` : `${sec}s`;
+              return (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => onChangeHostInterval(sec)}
+                  className={`rounded border px-2 py-0.5 font-mono font-semibold cursor-pointer ${
+                    hostIntervalSec === sec
+                      ? 'border-[#f5a623] bg-[#f5a623]/20 text-[#fbbf24]'
+                      : 'border-[#293548] bg-[#1a2332] text-[#cbd5e1] hover:border-[#f5a623]/50'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
           {hostEnabled && (
             <div className="mt-2.5 space-y-2 rounded-lg border border-[#272d3b] bg-[#191d26] p-2.5">

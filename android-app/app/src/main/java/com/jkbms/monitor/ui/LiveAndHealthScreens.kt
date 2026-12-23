@@ -175,6 +175,8 @@ fun LiveTab(
             ovp = s.ovp,
             actual = state.actual,
             lifetime = state.lifetime,
+            avgCellV = r.avgCellV,
+            tempC = r.temp1C,
         )
         val indCol = when {
             indBackup.backupHours != null && indBackup.backupHours < 1.0 -> BadRed
@@ -682,7 +684,7 @@ fun HealthTab(state: BmsUiState) {
             Triple("Remote", state.remoteCellIr, state.remoteIrSamples)
         else -> irDays.lastOrNull()
     }
-    val effStepA = min(state.settings.irStepA, 8.0).coerceAtLeast(5.0).toInt()
+    val effStepA = max(20.0, state.settings.irStepA).toInt()
     val flagged = state.cells.count { it.severity != Severity.OK }
 
     LazyColumn(
@@ -963,17 +965,28 @@ fun RemoteTab(
                     DensePairRow("Cloud check", state.remoteDiag, "Seq", if (state.remoteSeq > 0L) "#${state.remoteSeq}" else "–", InfoBlue, InkSoft)
                 }
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Refresh:", color = InkMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    listOf(2, 5, 10).forEach { sec ->
-                        SmallChipButton("${sec}s", active = state.remoteIntervalSec == sec) { onSetRemoteInterval(sec) }
-                    }
-                    Spacer(Modifier.weight(1f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Refresh interval:", color = InkMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     SmallChipButton("Test Cloud", active = false, onClick = onTestRemote)
                 }
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(4.dp))
+                listOf(listOf(2, 5, 10, 15), listOf(30, 60, 120, 300)).forEach { rowSecs ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        rowSecs.forEach { sec ->
+                            val lbl = if (sec >= 60) "${sec / 60}m" else "${sec}s"
+                            Box(Modifier.weight(1f)) {
+                                SmallChipButton(lbl, active = state.remoteIntervalSec == sec) { onSetRemoteInterval(sec) }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
                 Text(
-                    "2s gives the fastest live updates. Use 5s or 10s if running continuously all day to conserve daily cloud quota.",
+                    "Fastest is 2s for live tracking. Use 15s–5m to save battery, data, and daily cloud quota.",
                     color = InkMuted,
                     fontSize = 10.5.sp,
                 )

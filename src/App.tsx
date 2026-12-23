@@ -77,7 +77,7 @@ export default function App() {
   const [hostIntervalSec, setHostIntervalSec] = useState<number>(() => {
     try {
       const n = Number(localStorage.getItem(REMOTE_STORAGE_KEYS.intervalSec) || '2');
-      return n === 2 || n === 5 || n === 10 ? n : 2;
+      return [2, 5, 10, 15, 30, 60, 120, 300].includes(n) ? n : 2;
     } catch {
       return 2;
     }
@@ -95,7 +95,7 @@ export default function App() {
   const lastPushedSigRef = useRef<string>('');
 
   const changeHostInterval = (sec: number) => {
-    const safe = sec === 2 || sec === 5 || sec === 10 ? sec : 2;
+    const safe = [2, 5, 10, 15, 30, 60, 120, 300].includes(sec) ? sec : 2;
     setHostIntervalSec(safe);
     lastPushRef.current = 0;
     try {
@@ -103,7 +103,8 @@ export default function App() {
     } catch {
       // Ignore
     }
-    bms.showToast(`Remote refresh set to ${safe}s`, 'ok');
+    const label = safe >= 60 ? `${safe / 60}m` : `${safe}s`;
+    bms.showToast(`Remote refresh set to ${label}`, 'ok');
   };
 
   const toggleHost = (enable: boolean) => {
