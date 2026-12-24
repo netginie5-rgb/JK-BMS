@@ -601,6 +601,8 @@ class BmsBleService : Service() {
     fun setUsage10NotifEnabled(enabled: Boolean) = setUsageStepNotifEnabled(10, enabled)
 
     private fun buildFreshWindow(r: BmsReading?): Active10Window = if (r != null) {
+        val onBatteryLoad = r.currentA < -0.15
+        val drawW = if (onBatteryLoad) -r.powerW else 0.0
         Active10Window(
             active = true,
             startTimeMs = r.timestampMs,
@@ -609,8 +611,10 @@ class BmsBleService : Service() {
             minPackV = r.packV,
             tempSumC = r.temp1C,
             loadSamples = 1,
-            loadSumW = max(0.0, -r.powerW),
-            peakLoadW = max(0.0, -r.powerW),
+            loadSumW = drawW,
+            peakLoadW = drawW,
+            loadOnBatterySec = 0.0,
+            isLoadActive = onBatteryLoad,
             lastSampleMs = r.timestampMs,
             source = if (_state.value.remoteMode == "viewer") "Remote" else "Live",
         )
@@ -684,6 +688,7 @@ class BmsBleService : Service() {
             avgLoadW = max(120.0, r?.let { kotlin.math.abs(it.powerW) } ?: 650.0),
             peakLoadW = max(250.0, r?.let { kotlin.math.abs(it.powerW) * 1.25 } ?: 1100.0),
             durationSec = dur,
+            loadOnBatterySec = dur,
             minPackV = v,
             avgTempC = r?.temp1C ?: 25.0,
             source = "Test",
@@ -699,12 +704,13 @@ class BmsBleService : Service() {
     private fun updateUsageTrackers(r: BmsReading, source: String) {
         val curState = _state.value
         val maxDtHr = if (source == "Remote") 0.25 else 0.05
-        val drawW = if (r.currentA < -0.15) -r.powerW else 0.0
+        val onBatteryLoad = r.currentA < -0.15
+        val drawW = if (onBatteryLoad) -r.powerW else 0.0
 
         val nextWins = curState.activeStepWindows.toMutableMap()
         val nextBlocksMap = curState.usageStepBlocks.toMutableMap()
         val completed = mutableListOf<Pair<Int, ConsumptionBlock10>>()
-        var anySocChanged = false
+        var anyStateChanged = false
 
         for (stepPct in USAGE_STEPS) {
             val win = nextWins[stepPct] ?: Active10Window()
@@ -719,22 +725,29 @@ class BmsBleService : Service() {
                     peakLoadW = drawW,
                     loadSumW = drawW,
                     loadSamples = 1,
+                    loadOnBatterySec = 0.0,
+                    isLoadActive = onBatteryLoad,
                     minPackV = r.packV,
                     tempSumC = r.temp1C,
                     lastSampleMs = r.timestampMs,
                     source = source,
                 )
-                anySocChanged = true
+                anyStateChanged = true
                 continue
             }
 
-            if (r.socPct != win.currentSocPct) anySocChanged = true
+            if (r.socPct != win.currentSocPct || onBatteryLoad != win.isLoadActive) {
+                anyStateChanged = true
+            }
 
             val dtHr = if (win.lastSampleMs > 0L && r.timestampMs > win.lastSampleMs) {
                 ((r.timestampMs - win.lastSampleMs) / 3_600_000.0).coerceIn(0.0, maxDtHr)
             } else 0.0
-            val addAh = if (r.currentA < -0.15 && dtHr > 0.0) (-r.currentA * dtHr) else 0.0
-            val addWh = if (r.currentA < -0.15 && dtHr > 0.0) (drawW * dtHr) else 0.0
+            val dtSec = dtHr * 3_600.0
+            // Battery-load timer strictly runs only while load is drawing from the battery; stops at 0 load.
+            val addLoadSec = if (win.isLoadActive && onBatteryLoad && dtSec > 0.0) dtSec else 0.0
+            val addAh = if (onBatteryLoad && dtHr > 0.0) (-r.currentA * dtHr) else 0.0
+            val addWh = if (onBatteryLoad && dtHr > 0.0) (drawW * dtHr) else 0.0
             val nextSamples = win.loadSamples + 1
             val nextMinV = if (win.minPackV <= 0.0) r.packV else kotlin.math.min(win.minPackV, r.packV)
 
@@ -742,6 +755,7 @@ class BmsBleService : Service() {
             var startMs = win.startTimeMs
             var consumedAh = win.consumedAh + addAh
             var consumedWh = win.consumedWh + addWh
+            var loadOnBatterySec = win.loadOnBatterySec + addLoadSec
             var peakW = max(win.peakLoadW, drawW)
             var loadSumW = win.loadSumW + drawW
             var tempSumC = win.tempSumC + r.temp1C
@@ -754,6 +768,7 @@ class BmsBleService : Service() {
                     startMs = r.timestampMs
                     consumedAh = 0.0
                     consumedWh = 0.0
+                    loadOnBatterySec = 0.0
                     peakW = drawW
                     loadSumW = drawW
                     tempSumC = r.temp1C
@@ -765,12 +780,15 @@ class BmsBleService : Service() {
             val socDrop = startSoc - r.socPct
             if (socDrop >= stepPct) {
                 val durSec = max(1L, (r.timestampMs - startMs) / 1_000L)
+                val onBatSec = loadOnBatterySec.toLong().coerceAtLeast(0L)
                 val fallbackAh = (curState.settings.capacityAh * (socDrop / 100.0)).coerceAtLeast(0.0)
                 val totalAh = if (consumedAh >= 0.5) consumedAh else fallbackAh
                 val avgV = if (r.packV > 1.0) r.packV else curState.settings.cellCount * 3.2
                 val totalWh = if (consumedWh >= 1.0) consumedWh else totalAh * avgV
-                val avgW = if (durSec > 0L) (totalWh / (durSec / 3600.0)).coerceAtLeast(0.0) else {
-                    if (samples > 0) loadSumW / samples else 0.0
+                val avgW = when {
+                    onBatSec > 0L -> (totalWh / (onBatSec / 3600.0)).coerceAtLeast(0.0)
+                    durSec > 0L && consumedWh >= 1.0 -> (totalWh / (durSec / 3600.0)).coerceAtLeast(0.0)
+                    else -> 0.0
                 }
                 val block = ConsumptionBlock10(
                     id = "u${stepPct}_${r.timestampMs}_${(100..999).random()}",
@@ -785,6 +803,7 @@ class BmsBleService : Service() {
                     avgLoadW = avgW,
                     peakLoadW = max(peakW, avgW),
                     durationSec = durSec,
+                    loadOnBatterySec = onBatSec,
                     minPackV = minPackV,
                     avgTempC = if (samples > 0) tempSumC / samples else r.temp1C,
                     source = source,
@@ -801,6 +820,8 @@ class BmsBleService : Service() {
                     peakLoadW = drawW,
                     loadSumW = drawW,
                     loadSamples = 1,
+                    loadOnBatterySec = 0.0,
+                    isLoadActive = onBatteryLoad,
                     minPackV = r.packV,
                     tempSumC = r.temp1C,
                     lastSampleMs = r.timestampMs,
@@ -818,6 +839,8 @@ class BmsBleService : Service() {
                     peakLoadW = peakW,
                     loadSumW = loadSumW,
                     loadSamples = samples,
+                    loadOnBatterySec = loadOnBatterySec,
+                    isLoadActive = onBatteryLoad,
                     minPackV = minPackV,
                     tempSumC = tempSumC,
                     lastSampleMs = r.timestampMs,
@@ -848,20 +871,25 @@ class BmsBleService : Service() {
                 }
                 if (curState.notify.mode != "none" && stepPct in setOf(10, 25, 50, 100)) {
                     val tf = SimpleDateFormat("MMM d HH:mm", Locale.US)
+                    val batMin = block.loadOnBatterySec / 60L
+                    val batStr = if (batMin >= 60L) "${batMin / 60L}h ${batMin % 60L}m" else "${batMin}m"
                     val msg = "$stepPct% BATTERY CONSUMED (${block.startSocPct}% -> ${block.endSocPct}%)\n" +
                         "Start: ${tf.format(Date(block.startTimeMs))}\n" +
                         "End: ${tf.format(Date(block.endTimeMs))}\n" +
+                        "On Battery: $batStr\n" +
                         "Total Load: ${JkProtocol.fmt(block.totalKwh, 3)} kWh (${JkProtocol.fmt(block.totalAh, 1)} Ah)\n" +
                         "Avg: ${JkProtocol.fmt(block.avgLoadW, 0)} W · Peak: ${JkProtocol.fmt(block.peakLoadW, 0)} W"
                     AlertRouter.sendExternalAsync(curState.notify, msg, ::appendDiag)
                 }
+                val batMinAlert = block.loadOnBatterySec / 60L
+                val batStrAlert = if (batMinAlert >= 60L) "${batMinAlert / 60L}h ${batMinAlert % 60L}m" else "${batMinAlert}m"
                 recordAlert(
                     Severity.OK,
                     "${block.socDropPct}% battery consumed (${block.startSocPct}%→${block.endSocPct}%)",
-                    "${JkProtocol.fmt(block.totalKwh, 2)} kWh · ${JkProtocol.fmt(block.totalAh, 1)} Ah · Avg ${JkProtocol.fmt(block.avgLoadW, 0)} W",
+                    "${JkProtocol.fmt(block.totalKwh, 2)} kWh · ${JkProtocol.fmt(block.totalAh, 1)} Ah · On battery $batStrAlert · Avg ${JkProtocol.fmt(block.avgLoadW, 0)} W",
                 )
             }
-        } else if (anySocChanged || r.timestampMs - lastUsageWinsSaveMs > 10_000L) {
+        } else if (anyStateChanged || r.timestampMs - lastUsageWinsSaveMs > 10_000L) {
             lastUsageWinsSaveMs = r.timestampMs
             storage.saveActiveStepWindows(nextWins)
         }
@@ -2120,11 +2148,13 @@ class BmsBleService : Service() {
 
     fun pushUsageStepNotification(b: ConsumptionBlock10, stepPct: Int) {
         val tf = SimpleDateFormat("MMM d, HH:mm", Locale.US)
-        val durMin = b.durationSec / 60L
-        val durStr = if (durMin >= 60L) "${durMin / 60L}h ${durMin % 60L}m" else "${durMin}m"
+        val batMin = b.loadOnBatterySec / 60L
+        val batStr = if (batMin >= 60L) "${batMin / 60L}h ${batMin % 60L}m" else "${batMin}m"
+        val spanMin = b.durationSec / 60L
+        val spanStr = if (spanMin >= 60L) "${spanMin / 60L}h ${spanMin % 60L}m" else "${spanMin}m"
         val title = "${b.socDropPct}% Battery Consumed (${b.startSocPct}% → ${b.endSocPct}%)"
-        val summary = "${JkProtocol.fmt(b.totalKwh, 2)} kWh · ${JkProtocol.fmt(b.totalAh, 1)} Ah in $durStr"
-        val big = "$summary\nStart: ${tf.format(Date(b.startTimeMs))}\nEnd: ${tf.format(Date(b.endTimeMs))}\nAvg Load: ${JkProtocol.fmt(b.avgLoadW, 0)} W · Peak: ${JkProtocol.fmt(b.peakLoadW, 0)} W"
+        val summary = "${JkProtocol.fmt(b.totalKwh, 2)} kWh · ${JkProtocol.fmt(b.totalAh, 1)} Ah · On battery $batStr"
+        val big = "$summary\nStart: ${tf.format(Date(b.startTimeMs))}\nEnd: ${tf.format(Date(b.endTimeMs))}\nOn Battery: $batStr (Span: $spanStr)\nAvg Load: ${JkProtocol.fmt(b.avgLoadW, 0)} W · Peak: ${JkProtocol.fmt(b.peakLoadW, 0)} W"
         val ch = when (stepPct) {
             5 -> CH_USAGE5
             10 -> CH_USAGE10

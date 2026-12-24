@@ -104,7 +104,10 @@ data class EpeverUiState(
     val uuidInfo: String = "",
     val lastHex: String = "",
     val detectedStickIp: String = "",
-    val stickModeHint: String = "", // "" | "cloud" | "server" | "dual"
+    val detectedStickInfo: String = "",
+    val phoneWifiIp: String = "",
+    val stickModeHint: String = "", // "" | "cloud" | "server" | "dual" | "locked"
+    val isConfiguringStick: Boolean = false,
     val isListening: Boolean = false,
     val statusNote: String = "Tap Connect to find your EPEVER inverter automatically.",
 )
@@ -151,9 +154,9 @@ object EpeverProtocol {
     const val HF_DISCOVERY_PORT = 48899
     const val HF_DISCOVERY_MAGIC = "HF-A11ASSISTHREAD"
 
-    /** Common local ports used by EPEVER WiFi sticks and RS485 bridges. */
-    val COMMON_WIFI_PORTS = listOf(8899, 502, 9999, 8088, 10000, 15000, 8000, 20108, 4001, 5000, 8234)
-    val CORE_WIFI_PORTS = listOf(8899, 502, 9999, 8088, 10000, 15000)
+    /** Common local ports used by EPEVER WiFi sticks and RS485 bridges (9999 & 8899 first). */
+    val COMMON_WIFI_PORTS = listOf(9999, 8899, 502, 8088, 10000, 15000, 8000, 20108, 4001, 5000, 8234)
+    val CORE_WIFI_PORTS = listOf(9999, 8899, 502, 8088, 10000, 15000)
 
     // Strictly <= 8 registers per request for full BLE & WiFi compatibility.
     val UPOWER_BATCHES = listOf(

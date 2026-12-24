@@ -156,12 +156,17 @@ fun Usage10Tab(
             val notifOn = state.usageStepNotifEnabled[selectedStep] ?: false
             val usedPct = if (win.active) (win.startSocPct - win.currentSocPct).coerceIn(0, selectedStep) else 0
             val targetSoc = if (win.active) (win.startSocPct - selectedStep).coerceAtLeast(0) else 0
-            val elapsedSec = if (win.active && win.startTimeMs > 0L) {
+            val onBatSec = win.loadOnBatterySec.toLong()
+            val wallElapsedSec = if (win.active && win.startTimeMs > 0L) {
                 max(0L, ((win.lastSampleMs.takeIf { it > 0L } ?: System.currentTimeMillis()) - win.startTimeMs) / 1_000L)
             } else 0L
-            val activeAvgW = if (win.active && win.loadSamples > 0) win.loadSumW / win.loadSamples else 0.0
+            val activeAvgW = when {
+                win.loadOnBatterySec >= 1.0 -> win.consumedWh / (win.loadOnBatterySec / 3600.0)
+                win.isLoadActive -> win.peakLoadW
+                else -> 0.0
+            }
             val avgKwh = if (blocks.isNotEmpty()) blocks.map { it.totalKwh }.average() else 0.0
-            val avgDurSec = if (blocks.isNotEmpty()) blocks.map { it.durationSec }.average() else 0.0
+            val avgDurSec = if (blocks.isNotEmpty()) blocks.map { it.loadOnBatterySec }.average() else 0.0
             val peakLoadAll = blocks.maxOfOrNull { it.peakLoadW } ?: win.peakLoadW
 
             item {
@@ -231,7 +236,9 @@ fun Usage10Tab(
                 PanelCard(borderColor = InfoBlue.copy(alpha = 0.45f)) {
                     SectionHeader(
                         "Active $selectedStep% Window",
-                        if (win.active) "${win.startSocPct}% → $targetSoc%" else "Waiting",
+                        if (win.active) {
+                            "${win.startSocPct}% → $targetSoc% · ${if (win.isLoadActive) "ON BAT" else "PAUSED"}"
+                        } else "Waiting",
                     )
                     Spacer(Modifier.height(4.dp))
                     Row(
@@ -291,10 +298,14 @@ fun Usage10Tab(
                             modifier = Modifier.weight(1f),
                         )
                         MicroTile(
-                            label = "ELAPSED",
-                            value = formatDurShort(elapsedSec),
-                            sub = if (win.active) win.source else "—",
-                            valueColor = InfoBlue,
+                            label = "ON BATTERY",
+                            value = formatDurShort(onBatSec),
+                            sub = when {
+                                !win.active -> "—"
+                                win.isLoadActive -> "Running"
+                                else -> "Paused (0 load)"
+                            },
+                            valueColor = if (win.active && !win.isLoadActive) WarnAmber else InfoBlue,
                             modifier = Modifier.weight(1f),
                         )
                         MicroTile(
@@ -313,10 +324,10 @@ fun Usage10Tab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "Started: ${df.format(Date(win.startTimeMs))}",
+                                "Started: ${df.format(Date(win.startTimeMs))} · Span ${formatDurShort(wallElapsedSec)}",
                                 color = InkMuted,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -334,7 +345,7 @@ fun Usage10Tab(
                 ) {
                     MicroTile("BLOCKS", "${blocks.size}", "$selectedStep% drops", InkMain, Modifier.weight(1f))
                     MicroTile("AVG kWh", if (blocks.isNotEmpty()) JkProtocol.fmt(avgKwh, 2) else "—", "per $selectedStep%", GoodGreen, Modifier.weight(1f))
-                    MicroTile("AVG TIME", if (blocks.isNotEmpty()) formatDurShort(avgDurSec.toLong()) else "—", "per $selectedStep%", InfoBlue, Modifier.weight(1f))
+                    MicroTile("AVG TIME", if (blocks.isNotEmpty()) formatDurShort(avgDurSec.toLong()) else "—", "on battery", InfoBlue, Modifier.weight(1f))
                     MicroTile("PEAK W", if (peakLoadAll > 0.0) JkProtocol.fmt(peakLoadAll, 0) else "—", "max load", BadRed, Modifier.weight(1f))
                 }
             }
@@ -425,12 +436,10 @@ private fun OverviewStepCard(
 ) {
     val usedPct = if (win.active) (win.startSocPct - win.currentSocPct).coerceIn(0, stepPct) else 0
     val frac = (usedPct.toFloat() / stepPct.toFloat()).coerceIn(0f, 1f)
-    val elapsedSec = if (win.active && win.startTimeMs > 0L) {
-        max(0L, ((win.lastSampleMs.takeIf { it > 0L } ?: System.currentTimeMillis()) - win.startTimeMs) / 1_000L)
-    } else 0L
+    val onBatSec = win.loadOnBatterySec.toLong()
     val lastBlock = blocks.firstOrNull()
     val avgKwh = if (blocks.isNotEmpty()) blocks.map { it.totalKwh }.average() else 0.0
-    val avgDurSec = if (blocks.isNotEmpty()) blocks.map { it.durationSec }.average().toLong() else 0L
+    val avgDurSec = if (blocks.isNotEmpty()) blocks.map { it.loadOnBatterySec }.average().toLong() else 0L
 
     Column(
         modifier = Modifier
@@ -466,8 +475,12 @@ private fun OverviewStepCard(
             }
             Text(
                 if (blocks.isNotEmpty()) "${blocks.size} logged · ${JkProtocol.fmt(avgKwh, 2)} kWh avg"
-                else "${usedPct}/${stepPct}% · ${formatDurShort(elapsedSec)}",
-                color = if (blocks.isNotEmpty()) GoodGreen else InkSoft,
+                else "${usedPct}/${stepPct}% · ${formatDurShort(onBatSec)}${if (win.active && !win.isLoadActive) " paused" else ""}",
+                color = when {
+                    blocks.isNotEmpty() -> GoodGreen
+                    win.active && !win.isLoadActive -> WarnAmber
+                    else -> InkSoft
+                },
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -499,7 +512,7 @@ private fun OverviewStepCard(
         }
         if (lastBlock != null) {
             Text(
-                "Last: ${lastBlock.startSocPct}%→${lastBlock.endSocPct}% · ${JkProtocol.fmt(lastBlock.totalKwh, 2)}kWh (${JkProtocol.fmt(lastBlock.totalAh, 1)}Ah) · Avg time ${formatDurShort(avgDurSec)} · Pk ${JkProtocol.fmt(lastBlock.peakLoadW, 0)}W",
+                "Last: ${lastBlock.startSocPct}%→${lastBlock.endSocPct}% · ${JkProtocol.fmt(lastBlock.totalKwh, 2)}kWh (${JkProtocol.fmt(lastBlock.totalAh, 1)}Ah) · On bat ${formatDurShort(avgDurSec)} avg · Pk ${JkProtocol.fmt(lastBlock.peakLoadW, 0)}W",
                 color = InkMuted,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 9.5.sp,
@@ -508,7 +521,7 @@ private fun OverviewStepCard(
             )
         } else if (win.active) {
             Text(
-                "Active: ${JkProtocol.fmt(win.consumedWh / 1000.0, 3)}kWh (${JkProtocol.fmt(win.consumedAh, 1)}Ah) · ${win.startSocPct}%→${(win.startSocPct - stepPct).coerceAtLeast(0)}% · Pk ${JkProtocol.fmt(win.peakLoadW, 0)}W",
+                "Active: ${JkProtocol.fmt(win.consumedWh / 1000.0, 3)}kWh (${JkProtocol.fmt(win.consumedAh, 1)}Ah) · On bat ${formatDurShort(onBatSec)}${if (win.isLoadActive) "" else " (0 load)"} · Pk ${JkProtocol.fmt(win.peakLoadW, 0)}W",
                 color = InkMuted,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 9.5.sp,
@@ -555,7 +568,7 @@ private fun UsageBlockCard(block: ConsumptionBlock10, df: SimpleDateFormat) {
                 )
             }
             Text(
-                "${formatDurShort(block.durationSec)} · ${block.source}",
+                "${formatDurShort(block.loadOnBatterySec)} on bat · ${block.source}",
                 color = srcCol,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
@@ -564,6 +577,7 @@ private fun UsageBlockCard(block: ConsumptionBlock10, df: SimpleDateFormat) {
         }
         Spacer(Modifier.height(5.dp))
         DensePairRow("Start", df.format(Date(block.startTimeMs)), "End", df.format(Date(block.endTimeMs)), InkSoft, InkMain)
+        DensePairRow("On Battery", formatDurShort(block.loadOnBatterySec), "Total Span", formatDurShort(block.durationSec), InfoBlue, InkMuted)
         DensePairRow("Load kWh", "${JkProtocol.fmt(block.totalKwh, 3)} kWh", "Ah Used", "${JkProtocol.fmt(block.totalAh, 1)} Ah", AccentAmber, AccentAmber)
         DensePairRow("Avg Load", "${JkProtocol.fmt(block.avgLoadW, 0)} W", "Peak Load", "${JkProtocol.fmt(block.peakLoadW, 0)} W", InfoBlue, BadRed)
         DensePairRow("Min Pack", "${JkProtocol.fmt(block.minPackV, 2)} V", "Avg Temp", "${JkProtocol.fmt(block.avgTempC, 1)} °C", InkSoft, InkSoft)

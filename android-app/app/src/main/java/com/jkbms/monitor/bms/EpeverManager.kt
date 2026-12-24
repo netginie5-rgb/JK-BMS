@@ -307,6 +307,7 @@ class EpeverManager(private val context: Context) {
                 isListening = false,
                 reconnectAttempt = 0,
                 stickModeHint = "",
+                detectedStickInfo = "",
                 statusNote = "Searching WiFi for inverter…",
             )
         }
@@ -340,11 +341,15 @@ class EpeverManager(private val context: Context) {
             val udpHosts = discoverViaHighFlyingUdp(gatewayIp)
             var stickIp = udpHosts.firstOrNull().orEmpty()
             var stickModeHint = ""
+            var stickInfoSummary = ""
             val discoveredAtPorts = LinkedHashSet<Int>()
 
             for (h in udpHosts) {
                 if (!wifiRunning.get()) break
                 val info = inspectStickViaHfAt(h)
+                if (info.summary.isNotEmpty() && stickInfoSummary.isEmpty()) {
+                    stickInfoSummary = info.summary
+                }
                 if (info.serverPorts.isNotEmpty()) {
                     info.serverPorts.forEach { discoveredAtPorts.add(it) }
                     stickModeHint = if (info.hasClientMode) "dual" else "server"
@@ -393,6 +398,8 @@ class EpeverManager(private val context: Context) {
                     isScanningWifi = false,
                     foundWifiEndpoints = discovered,
                     detectedStickIp = stickIp,
+                    detectedStickInfo = stickInfoSummary,
+                    phoneWifiIp = localIp,
                     stickModeHint = stickModeHint,
                 )
             }
@@ -473,6 +480,7 @@ class EpeverManager(private val context: Context) {
             }
             return
         }
+        val localIp = getWifiLocalIp()
         wifiRunning.set(true)
         wifiListening.set(true)
         _state.update {
@@ -481,7 +489,12 @@ class EpeverManager(private val context: Context) {
                 connState = "Listening",
                 isListening = true,
                 isScanningWifi = false,
-                statusNote = "Waiting for your inverter WiFi stick to connect… Point the stick to this phone or tap Connect.",
+                phoneWifiIp = localIp,
+                statusNote = if (localIp.isNotEmpty()) {
+                    "Listening for your WiFi stick… Point stick to $localIp : 8899 (or 9999)."
+                } else {
+                    "Waiting for your inverter WiFi stick to connect… Point the stick to this phone or tap Connect."
+                },
             )
         }
         val listenPorts = listOf(8899, 9999, 15000)
@@ -571,9 +584,179 @@ class EpeverManager(private val context: Context) {
         }
     }
 
+    /**
+     * Explicit user-triggered helper to enable local TCP-Server port 9999 on a High-Flying
+     * (HF-LPT270 / EPEVER WiFi-2.4G-RJ45-D) stick via documented UDP 48899 AT commands.
+     * - Default (localOnlyFallback = false): configures Socket B (keeps Solar Guardian cloud on Socket A).
+     * - Fallback (localOnlyFallback = true): switches Socket A (AT+NETP) to TCP,SERVER,9999,0.0.0.0.
+     * Note: strictly configures the WiFi stick socket ONLY — zero writes to inverter registers.
+     */
+    fun enableStickLocalMode(localOnlyFallback: Boolean = false) {
+        val targetIp = _state.value.detectedStickIp.trim()
+        if (targetIp.isEmpty() || !EpeverProtocol.isValidHost(targetIp)) {
+            _state.update {
+                it.copy(statusNote = "Tap Connect first so we can find your WiFi stick address.")
+            }
+            return
+        }
+        if (_state.value.isConfiguringStick) return
+        wifiRunning.set(false)
+        wifiListening.set(false)
+        closeServerSockets()
+        _state.update {
+            it.copy(
+                isConfiguringStick = true,
+                connState = "Connecting",
+                statusNote = if (localOnlyFallback) {
+                    "Switching stick $targetIp to local-only mode (port 9999)…"
+                } else {
+                    "Enabling dual-socket local access (port 9999) on stick $targetIp…"
+                },
+            )
+        }
+        scanExecutor.execute {
+            var udp: DatagramSocket? = null
+            var applied = false
+            var rejectedByFirmware = false
+            var verifyReply = ""
+            var updatedSummary = _state.value.detectedStickInfo
+            try {
+                val wifiNet = findWifiNetwork()
+                val sock = DatagramSocket()
+                udp = sock
+                sock.soTimeout = 600
+                try { wifiNet?.bindSocket(sock) } catch (_: Throwable) {}
+                val target = InetAddress.getByName(targetIp)
+
+                fun sendOnly(cmd: String) {
+                    val data = cmd.toByteArray(Charsets.US_ASCII)
+                    sock.send(DatagramPacket(data, data.size, target, EpeverProtocol.HF_DISCOVERY_PORT))
+                }
+
+                fun sendRecv(cmd: String, timeoutMs: Int = 600): String {
+                    sock.soTimeout = timeoutMs
+                    sendOnly(cmd)
+                    val buf = ByteArray(256)
+                    val resp = DatagramPacket(buf, buf.size)
+                    sock.receive(resp)
+                    return String(resp.data, 0, resp.length, Charsets.US_ASCII).trim()
+                }
+
+                val hello = try { sendRecv(EpeverProtocol.HF_DISCOVERY_MAGIC, 800) } catch (_: Throwable) { "" }
+                if (hello.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isConfiguringStick = false,
+                            connState = "Failed",
+                            statusNote = "Stick $targetIp did not respond to setup. Keep phone on the same WiFi, tap Open Stick Setup, or use Bluetooth.",
+                        )
+                    }
+                    return@execute
+                }
+                // Fire-and-forget "+ok" — many HF-LPT270 firmwares send NO reply
+                sendOnly("+ok")
+                try {
+                    sock.soTimeout = 160
+                    val drain = DatagramPacket(ByteArray(256), 256)
+                    sock.receive(drain)
+                } catch (_: Throwable) {
+                }
+
+                if (!localOnlyFallback) {
+                    val setResp = try {
+                        sendRecv("AT+SOCKB=TCP,SERVER,9999,0.0.0.0\r", 700)
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    if (setResp.uppercase().contains("+ERR")) {
+                        rejectedByFirmware = true
+                    } else {
+                        // Also set Socket B port explicitly on firmwares that use AT+TCPPTB
+                        try { sendRecv("AT+TCPPTB=9999\r", 400) } catch (_: Throwable) {}
+                        verifyReply = try { sendRecv("AT+SOCKB\r", 600) } catch (_: Throwable) { "" }
+                        val vu = verifyReply.uppercase()
+                        applied = (vu.contains("SERVER") || vu.contains("TCPS")) && vu.contains("9999")
+                        if (!applied && !setResp.uppercase().contains("+OK")) {
+                            rejectedByFirmware = true
+                        }
+                    }
+                } else {
+                    val setResp = try {
+                        sendRecv("AT+NETP=TCP,SERVER,9999,0.0.0.0\r", 700)
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    if (setResp.uppercase().contains("+ERR")) {
+                        rejectedByFirmware = true
+                    } else {
+                        verifyReply = try { sendRecv("AT+NETP\r", 600) } catch (_: Throwable) { "" }
+                        val vu = verifyReply.uppercase()
+                        applied = (vu.contains("SERVER") || vu.contains("TCPS")) && vu.contains("9999")
+                        if (!applied && (vu.contains("CLIENT") || vu.contains("TCPC"))) {
+                            rejectedByFirmware = true
+                        }
+                    }
+                }
+
+                if (applied) {
+                    try { sendOnly("AT+Z\r") } catch (_: Throwable) {}
+                    updatedSummary = if (localOnlyFallback) {
+                        "Socket A: TCP Server :9999"
+                    } else {
+                        "Socket A: Cloud · Socket B: TCP Server :9999"
+                    }
+                } else {
+                    try { sendOnly("AT+Q\r") } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {
+                rejectedByFirmware = true
+            } finally {
+                try { udp?.close() } catch (_: Throwable) {}
+            }
+
+            if (applied) {
+                _state.update {
+                    it.copy(
+                        isConfiguringStick = false,
+                        stickModeHint = if (localOnlyFallback) "server" else "dual",
+                        detectedStickInfo = updatedSummary,
+                        statusNote = "Local access enabled on port 9999! Restarting stick and reconnecting…",
+                    )
+                }
+                mainHandler.postDelayed({ autoConnectWifi() }, 3500L)
+            } else if (!localOnlyFallback) {
+                _state.update {
+                    it.copy(
+                        isConfiguringStick = false,
+                        connState = "Failed",
+                        statusNote = "Dual-socket mode isn't supported on this stick firmware. Tap 'Local-Only (Port 9999)' or use Open Stick Setup.",
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        isConfiguringStick = false,
+                        connState = "Failed",
+                        stickModeHint = "locked",
+                        statusNote = if (rejectedByFirmware) {
+                            "This stick firmware blocks remote mode changes. Open Stick Setup (http://$targetIp), set TCP-Server port 9999, save & replug the stick — or use Bluetooth / an Elfin EW11 bridge."
+                        } else {
+                            "Could not confirm local mode on $targetIp. Open Stick Setup (http://$targetIp) to set TCP-Server port 9999, or use Bluetooth."
+                        },
+                    )
+                }
+            }
+        }
+    }
+
     private data class StickAtInfo(
         val serverPorts: List<Int> = emptyList(),
         val hasClientMode: Boolean = false,
+        val netpRaw: String = "",
+        val sockbRaw: String = "",
+        val verRaw: String = "",
+        val uartRaw: String = "",
+        val summary: String = "",
     )
 
     private fun getWifiLocalIp(): String {
@@ -600,55 +783,127 @@ class EpeverManager(private val context: Context) {
         }
     }
 
-    /** Strictly READ-ONLY documented Hi-Flying AT query (AT+NETP / AT+SOCKB) over UDP 48899. */
+    /** Strictly READ-ONLY documented Hi-Flying AT query (AT+NETP / AT+SOCKB / AT+TCPPTB / AT+VER / AT+UART) over UDP 48899. */
     private fun inspectStickViaHfAt(host: String): StickAtInfo {
         var udp: DatagramSocket? = null
         val serverPorts = LinkedHashSet<Int>()
         var hasClient = false
+        var netpRaw = ""
+        var sockbRaw = ""
+        var verRaw = ""
+        var uartRaw = ""
+        var tcpptbPort: Int? = null
+        var sockbServerNoPort = false
+
+        fun parseSocketReply(raw: String, fallbackPort: Int? = null): String {
+            val cleaned = raw.substringAfter("=", "").trim()
+            if (cleaned.isEmpty() || cleaned.equals("NONE", ignoreCase = true) || cleaned.equals("OFF", ignoreCase = true)) {
+                return "Off"
+            }
+            val upper = cleaned.uppercase()
+            val parts = cleaned.split(',').map { it.trim() }
+            val isServer = upper.contains("SERVER") || upper.startsWith("TCPS")
+            val isClient = upper.contains("CLIENT") || upper.startsWith("TCPC")
+            val port = when {
+                parts.size >= 3 -> parts[2].toIntOrNull()
+                parts.size == 2 -> parts[1].toIntOrNull()
+                else -> null
+            } ?: fallbackPort
+            val remote = if (parts.size >= 4) parts[3] else ""
+            return when {
+                isServer -> {
+                    if (port != null && port in 1..65535) serverPorts.add(port)
+                    else sockbServerNoPort = true
+                    if (port != null) "TCP Server :$port" else "TCP Server"
+                }
+                isClient -> {
+                    hasClient = true
+                    val dest = listOfNotNull(remote.takeIf { it.isNotEmpty() && it != "0.0.0.0" }, port?.toString()).joinToString(":")
+                    if (dest.isNotEmpty()) "TCP Client → $dest" else "TCP Client"
+                }
+                else -> cleaned
+            }
+        }
+
         try {
             val wifiNet = findWifiNetwork()
             val sock = DatagramSocket()
             udp = sock
-            sock.soTimeout = 450
+            sock.soTimeout = 500
             try { wifiNet?.bindSocket(sock) } catch (_: Throwable) {}
             val target = InetAddress.getByName(host)
 
-            fun sendRecv(cmd: String): String {
+            fun sendOnly(cmd: String) {
                 val data = cmd.toByteArray(Charsets.US_ASCII)
                 sock.send(DatagramPacket(data, data.size, target, EpeverProtocol.HF_DISCOVERY_PORT))
+            }
+
+            fun sendRecv(cmd: String, timeoutMs: Int = 500): String {
+                sock.soTimeout = timeoutMs
+                sendOnly(cmd)
                 val buf = ByteArray(256)
                 val resp = DatagramPacket(buf, buf.size)
                 sock.receive(resp)
                 return String(resp.data, 0, resp.length, Charsets.US_ASCII).trim()
             }
 
-            val hello = sendRecv(EpeverProtocol.HF_DISCOVERY_MAGIC)
+            val hello = sendRecv(EpeverProtocol.HF_DISCOVERY_MAGIC, 550)
             if (hello.isEmpty()) return StickAtInfo()
-            sendRecv("+ok")
-            for (cmd in listOf("AT+NETP\r", "AT+SOCKB\r")) {
-                try {
-                    val reply = sendRecv(cmd)
-                    val upper = reply.uppercase()
-                    if (upper.contains("TCP") && upper.contains("SERVER")) {
-                        val parts = reply.substringAfter("=").split(',')
-                        val port = parts.getOrNull(2)?.trim()?.toIntOrNull()
-                        if (port != null && port in 1..65535) serverPorts.add(port)
-                    } else if (upper.contains("TCP") && upper.contains("CLIENT")) {
-                        hasClient = true
-                    }
-                } catch (_: Throwable) {
-                }
-            }
+
+            // Fire-and-forget "+ok": many HF-LPT270 firmwares send NO reply here
+            sendOnly("+ok")
             try {
-                val quit = "AT+Q\r".toByteArray(Charsets.US_ASCII)
-                sock.send(DatagramPacket(quit, quit.size, target, EpeverProtocol.HF_DISCOVERY_PORT))
+                sock.soTimeout = 140
+                val drain = DatagramPacket(ByteArray(256), 256)
+                sock.receive(drain)
             } catch (_: Throwable) {
             }
+
+            fun safeQuery(cmd: String): String = try {
+                val r = sendRecv(cmd, 450)
+                if (r.uppercase().contains("+ERR")) "" else r
+            } catch (_: Throwable) {
+                ""
+            }
+
+            netpRaw = safeQuery("AT+NETP\r")
+            sockbRaw = safeQuery("AT+SOCKB\r")
+            val ptbRaw = safeQuery("AT+TCPPTB\r")
+            tcpptbPort = ptbRaw.substringAfter("=", "").trim().toIntOrNull()?.takeIf { it in 1..65535 }
+            verRaw = safeQuery("AT+VER\r").substringAfter("=", "").trim()
+            uartRaw = safeQuery("AT+UART\r").substringAfter("=", "").trim()
+
+            try { sendOnly("AT+Q\r") } catch (_: Throwable) {}
         } catch (_: Throwable) {
         } finally {
             try { udp?.close() } catch (_: Throwable) {}
         }
-        return StickAtInfo(serverPorts.toList(), hasClient)
+
+        val summaryParts = ArrayList<String>(4)
+        if (netpRaw.isNotEmpty()) {
+            summaryParts.add("Socket A: ${parseSocketReply(netpRaw)}")
+        }
+        if (sockbRaw.isNotEmpty()) {
+            summaryParts.add("Socket B: ${parseSocketReply(sockbRaw, tcpptbPort)}")
+        } else if (tcpptbPort != null) {
+            summaryParts.add("Port B: $tcpptbPort")
+        }
+        if (sockbServerNoPort && tcpptbPort != null) {
+            serverPorts.add(tcpptbPort)
+        }
+        if (verRaw.isNotEmpty()) {
+            summaryParts.add("FW $verRaw")
+        }
+
+        return StickAtInfo(
+            serverPorts = serverPorts.toList(),
+            hasClientMode = hasClient,
+            netpRaw = netpRaw,
+            sockbRaw = sockbRaw,
+            verRaw = verRaw,
+            uartRaw = uartRaw,
+            summary = summaryParts.joinToString(" · "),
+        )
     }
 
     /** Documented High-Flying UDP 48899 discovery on WiFi with MulticastLock for Android 12–15. */
@@ -776,9 +1031,9 @@ class EpeverManager(private val context: Context) {
     private fun sortEndpoints(found: List<DiscoveredWifiEndpoint>): List<DiscoveredWifiEndpoint> =
         found.distinctBy { it.host to it.port }.sortedWith(compareBy<DiscoveredWifiEndpoint> {
             when (it.port) {
-                8899 -> 0
-                502 -> 1
-                9999 -> 2
+                9999 -> 0
+                8899 -> 1
+                502 -> 2
                 8088 -> 3
                 10000 -> 4
                 15000 -> 5

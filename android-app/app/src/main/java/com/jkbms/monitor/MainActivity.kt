@@ -336,6 +336,10 @@ class MainActivity : ComponentActivity() {
                                 Toast.makeText(this, "Tap Connect first to find the WiFi stick", Toast.LENGTH_SHORT).show()
                             }
                         },
+                        onEpeverEnableStickLocalMode = { localOnly ->
+                            svc.promoteToForeground()
+                            svc.epever.enableStickLocalMode(localOnly)
+                        },
                     )
                 } else {
                     Box(
@@ -421,6 +425,7 @@ private fun BmsRootScreen(
     onEpeverSelectSlave: (Int) -> Unit,
     onEpeverStartWifiListener: () -> Unit,
     onEpeverOpenStickSetup: () -> Unit,
+    onEpeverEnableStickLocalMode: (Boolean) -> Unit,
 ) {
     var activeSource by remember { mutableIntStateOf(0) } // 0 = JK BMS | 1 = EPEVER
     var tab by remember { mutableIntStateOf(0) }
@@ -656,6 +661,7 @@ private fun BmsRootScreen(
                     onSelectSlave = onEpeverSelectSlave,
                     onStartWifiListener = onEpeverStartWifiListener,
                     onOpenStickSetup = onEpeverOpenStickSetup,
+                    onEnableStickLocalMode = onEpeverEnableStickLocalMode,
                 )
             } else {
                 when (tab) {

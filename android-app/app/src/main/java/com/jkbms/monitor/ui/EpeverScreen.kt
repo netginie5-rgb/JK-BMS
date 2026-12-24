@@ -71,17 +71,20 @@ fun EpeverTab(
     onSelectSlave: (Int) -> Unit,
     onStartWifiListener: () -> Unit = {},
     onOpenStickSetup: () -> Unit = {},
+    onEnableStickLocalMode: (Boolean) -> Unit = {},
 ) {
     val isConnected = state.connState == "Connected"
     val isListening = state.connState == "Listening" || state.isListening
     val isRemote = state.connState == "Remote" || state.connState == "Remote (Stale)"
     val isBusy = state.connState in listOf("Connecting", "Retrying", "Scanning", "Listening") ||
         state.isScanningWifi ||
-        state.isScanning
+        state.isScanning ||
+        state.isConfiguringStick
 
     val statusLabel = when {
         state.connState == "Remote" -> "REMOTE LIVE"
         state.connState == "Remote (Stale)" -> "REMOTE PAUSED"
+        state.isConfiguringStick -> "CONFIGURING…"
         isConnected && state.lastRxAgeSec > 12L -> "WAITING"
         isConnected -> "CONNECTED"
         isListening -> "LISTENING…"
@@ -284,13 +287,111 @@ fun EpeverTab(
                         }
                     }
 
+                    if (state.detectedStickIp.isNotBlank() || state.detectedStickInfo.isNotBlank()) {
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            buildString {
+                                if (state.detectedStickIp.isNotBlank()) append("Stick: ${state.detectedStickIp}")
+                                if (state.detectedStickInfo.isNotBlank()) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append(state.detectedStickInfo)
+                                }
+                            },
+                            color = InkMuted,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 13.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(SubPanelBg, RoundedCornerShape(6.dp))
+                                .border(0.7.dp, BorderCol, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
+
+                    if (isListening && state.phoneWifiIp.isNotBlank()) {
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            "Phone IP: ${state.phoneWifiIp} · Ports 8899 / 9999",
+                            color = WarnAmber,
+                            fontSize = 9.8.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(WarnAmber.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
+                                .border(0.7.dp, WarnAmber.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
+
+                    if (state.detectedStickIp.isNotBlank() && state.stickModeHint in listOf("cloud", "locked")) {
+                        Spacer(Modifier.height(5.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1.25f)
+                                    .background(
+                                        if (state.isConfiguringStick) SubPanelBg else GoodGreen.copy(alpha = 0.16f),
+                                        RoundedCornerShape(7.dp),
+                                    )
+                                    .border(
+                                        0.9.dp,
+                                        if (state.isConfiguringStick) BorderCol else GoodGreen.copy(alpha = 0.65f),
+                                        RoundedCornerShape(7.dp),
+                                    )
+                                    .clickable(enabled = !state.isConfiguringStick) {
+                                        onEnableStickLocalMode(false)
+                                    }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (state.isConfiguringStick) "Configuring…" else "Enable Local Mode (Port 9999)",
+                                    color = if (state.isConfiguringStick) InkMuted else GoodGreen,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.95f)
+                                    .background(SubPanelBg, RoundedCornerShape(7.dp))
+                                    .border(0.9.dp, BorderCol, RoundedCornerShape(7.dp))
+                                    .clickable(enabled = !state.isConfiguringStick) {
+                                        onEnableStickLocalMode(true)
+                                    }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "Local-Only (Port 9999)",
+                                    color = if (state.isConfiguringStick) InkMuted else InkSoft,
+                                    fontSize = 9.8.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
                     // Collapsed-by-default manual address & port fallback for strict WiFi networks
                     var showManual by remember { mutableStateOf(false) }
-                    var hostInput by remember(state.wifiHost) {
-                        mutableStateOf(state.wifiHost.ifBlank { "10.10.100.254" })
+                    var hostInput by remember(state.detectedStickIp, state.wifiHost) {
+                        mutableStateOf(
+                            state.detectedStickIp.ifBlank {
+                                state.wifiHost.ifBlank { "10.10.100.254" }
+                            },
+                        )
                     }
                     var portInput by remember(state.wifiPort) {
-                        mutableStateOf((if (state.wifiPort > 0) state.wifiPort else 8899).toString())
+                        mutableStateOf((if (state.wifiPort > 0) state.wifiPort else 9999).toString())
                     }
                     Spacer(Modifier.height(5.dp))
                     Box(
@@ -357,7 +458,7 @@ fun EpeverTab(
                         Button(
                             onClick = {
                                 val h = hostInput.trim()
-                                val p = portInput.toIntOrNull()?.coerceIn(1, 65535) ?: 8899
+                                val p = portInput.toIntOrNull()?.coerceIn(1, 65535) ?: 9999
                                 if (h.isNotBlank()) onConnectWifi(h, p, "auto")
                             },
                             enabled = hostInput.trim().isNotBlank() && !isBusy,

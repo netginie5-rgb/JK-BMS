@@ -599,28 +599,33 @@ class BmsStorage(context: Context) {
         put("avgLoadW", b.avgLoadW)
         put("peakLoadW", b.peakLoadW)
         put("durationSec", b.durationSec)
+        put("loadOnBatterySec", b.loadOnBatterySec)
         put("minPackV", b.minPackV)
         put("avgTempC", b.avgTempC)
         put("source", b.source)
     }
 
-    private fun jsonToBlock(o: JSONObject, fallbackId: String): ConsumptionBlock10 = ConsumptionBlock10(
-        id = o.optString("id", fallbackId),
-        startTimeMs = o.optLong("startTimeMs", 0L),
-        endTimeMs = o.optLong("endTimeMs", 0L),
-        startSocPct = o.optInt("startSocPct", 0),
-        endSocPct = o.optInt("endSocPct", 0),
-        socDropPct = o.optInt("socDropPct", 0),
-        totalAh = o.optDouble("totalAh", 0.0),
-        totalWh = o.optDouble("totalWh", 0.0),
-        totalKwh = o.optDouble("totalKwh", 0.0),
-        avgLoadW = o.optDouble("avgLoadW", 0.0),
-        peakLoadW = o.optDouble("peakLoadW", 0.0),
-        durationSec = o.optLong("durationSec", 0L),
-        minPackV = o.optDouble("minPackV", 0.0),
-        avgTempC = o.optDouble("avgTempC", 0.0),
-        source = o.optString("source", "Live"),
-    )
+    private fun jsonToBlock(o: JSONObject, fallbackId: String): ConsumptionBlock10 {
+        val dur = o.optLong("durationSec", 0L)
+        return ConsumptionBlock10(
+            id = o.optString("id", fallbackId),
+            startTimeMs = o.optLong("startTimeMs", 0L),
+            endTimeMs = o.optLong("endTimeMs", 0L),
+            startSocPct = o.optInt("startSocPct", 0),
+            endSocPct = o.optInt("endSocPct", 0),
+            socDropPct = o.optInt("socDropPct", 0),
+            totalAh = o.optDouble("totalAh", 0.0),
+            totalWh = o.optDouble("totalWh", 0.0),
+            totalKwh = o.optDouble("totalKwh", 0.0),
+            avgLoadW = o.optDouble("avgLoadW", 0.0),
+            peakLoadW = o.optDouble("peakLoadW", 0.0),
+            durationSec = dur,
+            loadOnBatterySec = if (o.has("loadOnBatterySec")) o.optLong("loadOnBatterySec", 0L) else dur,
+            minPackV = o.optDouble("minPackV", 0.0),
+            avgTempC = o.optDouble("avgTempC", 0.0),
+            source = o.optString("source", "Live"),
+        )
+    }
 
     private fun windowToJson(w: Active10Window): JSONObject = JSONObject().apply {
         put("active", w.active)
@@ -632,6 +637,8 @@ class BmsStorage(context: Context) {
         put("peakLoadW", w.peakLoadW)
         put("loadSumW", w.loadSumW)
         put("loadSamples", w.loadSamples)
+        put("loadOnBatterySec", w.loadOnBatterySec)
+        put("isLoadActive", w.isLoadActive)
         put("minPackV", w.minPackV)
         put("tempSumC", w.tempSumC)
         put("lastSampleMs", w.lastSampleMs)
@@ -648,6 +655,8 @@ class BmsStorage(context: Context) {
         peakLoadW = o.optDouble("peakLoadW", 0.0),
         loadSumW = o.optDouble("loadSumW", 0.0),
         loadSamples = o.optInt("loadSamples", 0),
+        loadOnBatterySec = o.optDouble("loadOnBatterySec", 0.0),
+        isLoadActive = o.optBoolean("isLoadActive", false),
         minPackV = o.optDouble("minPackV", 0.0),
         tempSumC = o.optDouble("tempSumC", 0.0),
         lastSampleMs = o.optLong("lastSampleMs", 0L),
@@ -753,9 +762,10 @@ class BmsStorage(context: Context) {
 
     fun exportUsageBlocksCsv(blocks: List<ConsumptionBlock10>, stepPct: Int): String {
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val header = "Step_Pct,Start_Time,End_Time,Start_SOC_Pct,End_SOC_Pct,SOC_Drop_Pct,Duration_Min,Total_kWh,Total_Wh,Total_Ah,Avg_Load_W,Peak_Load_W,Min_Pack_V,Avg_Temp_C,Source"
+        val header = "Step_Pct,Start_Time,End_Time,Start_SOC_Pct,End_SOC_Pct,SOC_Drop_Pct,On_Battery_Min,Total_Span_Min,Total_kWh,Total_Wh,Total_Ah,Avg_Load_W,Peak_Load_W,Min_Pack_V,Avg_Temp_C,Source"
         val sb = StringBuilder("\uFEFF").append(header).append("\r\n")
         blocks.forEach { b ->
+            val onBatMin = b.loadOnBatterySec / 60.0
             val durMin = b.durationSec / 60.0
             sb.append(stepPct)
                 .append(',').append(df.format(Date(b.startTimeMs)))
@@ -763,6 +773,7 @@ class BmsStorage(context: Context) {
                 .append(',').append(b.startSocPct)
                 .append(',').append(b.endSocPct)
                 .append(',').append(b.socDropPct)
+                .append(',').append(JkProtocol.fmt(onBatMin, 1))
                 .append(',').append(JkProtocol.fmt(durMin, 1))
                 .append(',').append(JkProtocol.fmt(b.totalKwh, 3))
                 .append(',').append(JkProtocol.fmt(b.totalWh, 1))
@@ -779,11 +790,12 @@ class BmsStorage(context: Context) {
 
     fun exportAllUsageStepsCsv(map: Map<Int, List<ConsumptionBlock10>>): String {
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val header = "Step_Pct,Start_Time,End_Time,Start_SOC_Pct,End_SOC_Pct,SOC_Drop_Pct,Duration_Min,Total_kWh,Total_Wh,Total_Ah,Avg_Load_W,Peak_Load_W,Min_Pack_V,Avg_Temp_C,Source"
+        val header = "Step_Pct,Start_Time,End_Time,Start_SOC_Pct,End_SOC_Pct,SOC_Drop_Pct,On_Battery_Min,Total_Span_Min,Total_kWh,Total_Wh,Total_Ah,Avg_Load_W,Peak_Load_W,Min_Pack_V,Avg_Temp_C,Source"
         val sb = StringBuilder("\uFEFF").append(header).append("\r\n")
         USAGE_STEPS.forEach { step ->
             val list = map[step].orEmpty()
             list.forEach { b ->
+                val onBatMin = b.loadOnBatterySec / 60.0
                 val durMin = b.durationSec / 60.0
                 sb.append(step)
                     .append(',').append(df.format(Date(b.startTimeMs)))
@@ -791,6 +803,7 @@ class BmsStorage(context: Context) {
                     .append(',').append(b.startSocPct)
                     .append(',').append(b.endSocPct)
                     .append(',').append(b.socDropPct)
+                    .append(',').append(JkProtocol.fmt(onBatMin, 1))
                     .append(',').append(JkProtocol.fmt(durMin, 1))
                     .append(',').append(JkProtocol.fmt(b.totalKwh, 3))
                     .append(',').append(JkProtocol.fmt(b.totalWh, 1))
