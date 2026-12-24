@@ -182,6 +182,17 @@ fun LiveTab(
         val irSamples = if (state.remoteMode == "viewer") state.remoteIrSamples
         else state.irDays.keys.sorted().takeLast(3).sumOf { state.irDays[it]?.samples?.size ?: 0 }
 
+        val eqCycles = state.lifetime.ahOut / max(1.0, s.capacityAh)
+        val cycCount = max(r.cycles.toInt(), floor(eqCycles).toInt())
+        val ratedCycles = state.identity.ratedCycles.coerceAtLeast(500)
+        val (sohPctVal, sohSource) = JkProtocol.resolveSohPct(r, state.capTests, s.capacityAh, cycCount, ratedCycles)
+        val maker = listOf(state.identity.brand, state.identity.model).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "–" }
+
+        val recent5AvgW = state.usage5Blocks.take(3).takeIf { it.isNotEmpty() }?.map { it.avgLoadW }?.average()
+        val recent10AvgW = state.usage10Blocks.take(3).takeIf { it.isNotEmpty() }?.map { it.avgLoadW }?.average()
+        val recentLoadW = recent5AvgW ?: recent10AvgW
+        val coldCellTempC = min(r.temp1C, r.temp2C)
+
         val indBackup = JkProtocol.computeIndependentBackup(
             lowCellV = r.lowV,
             packV = r.packV,
@@ -193,8 +204,13 @@ fun LiveTab(
             actual = state.actual,
             lifetime = state.lifetime,
             avgCellV = r.avgCellV,
-            tempC = r.temp1C,
+            tempC = coldCellTempC,
             cellIrMohm = irNow,
+            sohPct = sohPctVal,
+            lowCellIndex = r.lowIndex,
+            wireResMohm = r.wireResMohm,
+            spreadMv = r.spreadMv,
+            recentLoadW = recentLoadW,
         )
         val indCol = when {
             indBackup.backupHours != null && indBackup.backupHours < 1.0 -> BadRed
@@ -203,8 +219,13 @@ fun LiveTab(
         }
         val dk = state.days[JkProtocol.todayKey()] ?: DayRecord()
         val nomPackV = JkProtocol.nominalPackVoltage(s.cellCount, s.ovp)
-        val storedKwh = (ringRemAh * nomPackV) / 1000.0
-        val etaDisplay = JkProtocol.computeEtaText(r, s.capacityAh)
+        val storedKwh = (ringRemAh * nomPackV * (sohPctVal / 100.0)) / 1000.0
+        val etaDisplay = JkProtocol.computeEtaText(
+            r = r,
+            capAh = s.capacityAh,
+            sohPct = sohPctVal,
+            cellIrMohm = irNow,
+        )
         val badCells = state.cells.count { it.severity == Severity.CRITICAL }
         val weakCells = state.cells.count { it.severity == Severity.WARN }
 
@@ -218,11 +239,6 @@ fun LiveTab(
         val kInDay = if (hrs > 0.05) (state.lifetime.whIn / 1000.0 / hrs) * 24.0 else 0.0
         val aInDay = if (hrs > 0.05) (state.lifetime.ahIn / hrs) * 24.0 else 0.0
         val backupHrs = if (kDay > 0.05) storedKwh / (kDay / 24.0) else null
-        val eqCycles = state.lifetime.ahOut / max(1.0, s.capacityAh)
-        val cycCount = max(r.cycles.toInt(), floor(eqCycles).toInt())
-        val ratedCycles = state.identity.ratedCycles.coerceAtLeast(500)
-        val (sohPctVal, sohSource) = JkProtocol.resolveSohPct(r, state.capTests, s.capacityAh, cycCount, ratedCycles)
-        val maker = listOf(state.identity.brand, state.identity.model).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "–" }
 
         // Stale / Saved Snapshot Slim Banner
         if (state.isSavedSnapshot) {
@@ -271,7 +287,13 @@ fun LiveTab(
                             loadLabel = if (indBackup.loadW > 1.0) "${indBackup.loadW.toInt()}W ${indBackup.loadSource}" else "No load",
                             ringColor = indCol,
                         )
-                        Text("IND. ${JkProtocol.fmt(indBackup.usableAcKwh, 1)}kWh AC · ${indBackup.reservePctUsed.toInt()}% res", color = InfoBlue, style = tightStyle(9f, 1.0f, 0.05f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        Text(
+                            "IND. ${JkProtocol.fmt(indBackup.usableAcKwh, 1)}kWh AC · ${indBackup.limiter}",
+                            color = InfoBlue,
+                            style = tightStyle(9f, 1.0f, 0.05f),
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -588,14 +610,22 @@ fun LiveTab(
                 Spacer(Modifier.height(5.dp))
 
                 Text(
-                    "PROJECTIONS",
+                    "PROJECTIONS & PHYSICS",
                     color = InfoBlue,
                     style = tightStyle(10f, 1.05f, 0.25f),
                     fontWeight = FontWeight.Bold,
                 )
                 DensePairRow("Per day", formatEnergyPair(kDay, aDay), "Per wk", "${JkProtocol.fmt(kDay * 7, 1)} kWh")
-                DensePairRow("Per mo", "${JkProtocol.fmt(kDay * 30, 1)} kWh", "Backup", indBackup.backupLabel)
-                DensePairRow("Avg load", if (state.lifetime.disSec > 60) "${JkProtocol.fmt(state.lifetime.whOut / (state.lifetime.disSec / 3600.0), 0)}W" else "–", "Ind. src", indBackup.energySource)
+                DensePairRow("Per mo", "${JkProtocol.fmt(kDay * 30, 1)} kWh", "Backup", "${indBackup.backupLabel} (${indBackup.loadSource})")
+                DensePairRow("Avg load", if (state.lifetime.disSec > 60) "${JkProtocol.fmt(state.lifetime.whOut / (state.lifetime.disSec / 3600.0), 0)}W" else "–", "Limiter", indBackup.limiter, InkMain, if (indBackup.limiter.startsWith("Weak")) WarnAmber else InfoBlue)
+                DensePairRow("DCIR eff", "${JkProtocol.fmt(indBackup.dcirEffMohm, 2)} mΩ", "Temp cap", "${(indBackup.tempFactor * 100).toInt()}%", InkSoft, if (indBackup.tempFactor < 0.92) WarnAmber else GoodGreen)
+                DensePairRow("Inv eff", "${(indBackup.invEffUsed * 100).toInt()}%", "I²R loss", "${JkProtocol.fmt(indBackup.busLossW, 1)} W", InfoBlue, if (indBackup.busLossW > 25) WarnAmber else InkSoft)
+                DensePairRow("SOH derate", "${indBackup.sohPctUsed}%", "Spread loss", "${JkProtocol.fmt(indBackup.spreadLossPct, 1)}%", AccentAmber, if (indBackup.spreadLossPct > 2.0) WarnAmber else InkSoft)
+                if (state.usage5Blocks.isNotEmpty() || state.usage10Blocks.isNotEmpty()) {
+                    val u5Txt = state.usage5Blocks.firstOrNull()?.let { "${JkProtocol.fmt(it.totalKwh, 2)}kWh/${it.durationSec / 60}m" } ?: "–"
+                    val u10Txt = state.usage10Blocks.firstOrNull()?.let { "${JkProtocol.fmt(it.totalKwh, 2)}kWh/${it.durationSec / 60}m" } ?: "–"
+                    DensePairRow("Last 5%", u5Txt, "Last 10%", u10Txt, AccentAmber, AccentAmber)
+                }
 
                 Spacer(Modifier.height(6.dp))
                 Box(Modifier.fillMaxWidth().height(1.dp).background(BorderCol))

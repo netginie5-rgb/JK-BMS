@@ -171,27 +171,28 @@ class MainActivity : ComponentActivity() {
                         },
                         onExportCsv = { shareText("jk-bms-log.csv", svc.exportCsvString()) },
                         onExportJson = { shareText("jk-bms-backup.json", svc.exportBackupJsonString()) },
-                        onSetUsage10Notif = { enabled ->
-                            svc.setUsage10NotifEnabled(enabled)
+                        onToggleNotifStep = { step, enabled ->
+                            svc.setUsageStepNotifEnabled(step, enabled)
                             Toast.makeText(
                                 this,
-                                if (enabled) "10% consumption alerts ON" else "10% consumption alerts OFF",
+                                if (enabled) "$step% consumption alerts ON" else "$step% consumption alerts OFF",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         },
-                        onResetUsage10Window = {
-                            svc.resetActive10Window()
-                            Toast.makeText(this, "Active 10% window reset", Toast.LENGTH_SHORT).show()
+                        onResetActiveStep = { step ->
+                            svc.resetActiveStepWindow(step)
+                            Toast.makeText(this, "Active $step% window reset", Toast.LENGTH_SHORT).show()
                         },
-                        onClearUsage10History = {
-                            svc.clearUsage10History()
-                            Toast.makeText(this, "10% usage history cleared", Toast.LENGTH_SHORT).show()
+                        onClearHistoryStep = { step ->
+                            svc.clearUsageStepHistory(step)
+                            Toast.makeText(this, "$step% usage history cleared", Toast.LENGTH_SHORT).show()
                         },
-                        onTestUsage10Notif = {
-                            svc.sendTestUsage10Notification()
-                            Toast.makeText(this, "10% test alert sent", Toast.LENGTH_SHORT).show()
+                        onTestNotifStep = { step ->
+                            svc.sendTestUsageStepNotification(step)
+                            Toast.makeText(this, "$step% test alert sent", Toast.LENGTH_SHORT).show()
                         },
-                        onExportUsage10Csv = { shareText("jk-bms-10pct-usage.csv", svc.exportUsage10CsvString()) },
+                        onExportCsvStep = { step -> shareText("jk-bms-${step}pct-usage.csv", svc.exportUsageStepCsvString(step)) },
+                        onExportAllUsageCsv = { shareText("jk-bms-all-steps-usage.csv", svc.exportAllUsageStepsCsvString()) },
                         onStartRemoteHost = {
                             svc.startRemoteHost()
                             Toast.makeText(this, "Remote hosting enabled", Toast.LENGTH_SHORT).show()
@@ -335,11 +336,12 @@ private fun BmsRootScreen(
     onCopyCfWorker: () -> Unit,
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
-    onSetUsage10Notif: (Boolean) -> Unit,
-    onResetUsage10Window: () -> Unit,
-    onClearUsage10History: () -> Unit,
-    onTestUsage10Notif: () -> Unit,
-    onExportUsage10Csv: () -> Unit,
+    onToggleNotifStep: (Int, Boolean) -> Unit,
+    onResetActiveStep: (Int) -> Unit,
+    onClearHistoryStep: (Int) -> Unit,
+    onTestNotifStep: (Int) -> Unit,
+    onExportCsvStep: (Int) -> Unit,
+    onExportAllUsageCsv: () -> Unit,
     onStartRemoteHost: () -> Unit,
     onStartRemoteWatch: (String) -> Unit,
     onStopRemote: () -> Unit,
@@ -418,15 +420,16 @@ private fun BmsRootScreen(
                 val tabs = listOf(
                     "Live" to "L",
                     "Hlth" to "H",
-                    "10%" to "%",
+                    "Usage" to "%",
                     "Alrt" to "A",
                     "Hist" to "D",
                     "Sync" to "R",
                     "About" to "S",
                 )
                 tabs.forEachIndexed { idx, (label, badge) ->
+                    val uCount = state.usageStepBlocks.values.sumOf { it.size }
                     val dot = when {
-                        idx == 2 && state.usage10Blocks.isNotEmpty() -> "${state.usage10Blocks.size}"
+                        idx == 2 && uCount > 0 -> "$uCount"
                         idx == 3 && state.warnings.isNotEmpty() -> "${state.warnings.size}"
                         else -> badge
                     }
@@ -612,17 +615,18 @@ private fun BmsRootScreen(
                     1 -> HealthTab(state = state)
                     2 -> Usage10Tab(
                         state = state,
-                        onToggleNotif = { enabled ->
+                        onToggleNotifStep = { step, enabled ->
                             if (enabled) ensureNotifPermission()
-                            onSetUsage10Notif(enabled)
+                            onToggleNotifStep(step, enabled)
                         },
-                        onTestNotif = {
+                        onTestNotifStep = { step ->
                             ensureNotifPermission()
-                            onTestUsage10Notif()
+                            onTestNotifStep(step)
                         },
-                        onResetActive = onResetUsage10Window,
-                        onClearHistory = onClearUsage10History,
-                        onExportCsv = onExportUsage10Csv,
+                        onResetActiveStep = onResetActiveStep,
+                        onClearHistoryStep = onClearHistoryStep,
+                        onExportCsvStep = onExportCsvStep,
+                        onExportAllCsv = onExportAllUsageCsv,
                     )
                     3 -> AlertsTab(
                         state = state,

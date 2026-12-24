@@ -454,27 +454,112 @@ object JkProtocol {
         }
     }
 
+    /**
+     * Piecewise EVE LF280K / LF304 LiFePO4 discharge capacity derating factor vs coldest cell temp (°C).
+     * Reference 25°C = 1.00, 0°C ≈ 0.87, -10°C ≈ 0.72, 45°C ≈ 1.02.
+     */
+    fun lfpTempCapacityFactor(tempC: Double?): Double {
+        if (tempC == null || !tempC.isFinite()) return 1.0
+        val pts = listOf(
+            -20.0 to 0.60,
+            -10.0 to 0.72,
+            0.0 to 0.87,
+            10.0 to 0.94,
+            20.0 to 0.985,
+            25.0 to 1.00,
+            35.0 to 1.015,
+            45.0 to 1.02,
+        )
+        if (tempC <= pts.first().first) return pts.first().second
+        if (tempC >= pts.last().first) return pts.last().second
+        for (i in 1 until pts.size) {
+            val (t0, f0) = pts[i - 1]
+            val (t1, f1) = pts[i]
+            if (tempC <= t1) return f0 + ((tempC - t0) / (t1 - t0)) * (f1 - f0)
+        }
+        return 1.0
+    }
+
+    /**
+     * Dynamic Arrhenius-inspired DCIR multiplier vs temperature and SOC%.
+     * Cold packs and <20% SOC experience sharp resistance rise increasing I*R voltage sag.
+     */
+    fun lfpDynamicDcirFactor(tempC: Double?, socPct: Double): Double {
+        val tempMult = if (tempC == null || !tempC.isFinite()) {
+            1.0
+        } else {
+            when {
+                tempC <= -10.0 -> 2.80
+                tempC <= 0.0 -> 2.80 - ((tempC + 10.0) / 10.0) * 0.70 // 2.80 -> 2.10
+                tempC <= 10.0 -> 2.10 - (tempC / 10.0) * 0.65         // 2.10 -> 1.45
+                tempC <= 25.0 -> 1.45 - ((tempC - 10.0) / 15.0) * 0.45 // 1.45 -> 1.00
+                tempC <= 45.0 -> 1.00 - ((tempC - 25.0) / 20.0) * 0.18 // 1.00 -> 0.82
+                else -> 0.80
+            }
+        }
+        val socMult = when {
+            socPct >= 25.0 -> 1.00
+            socPct >= 10.0 -> 1.00 + ((25.0 - socPct) / 15.0) * 0.45 // up to +45%
+            else -> 1.45 + ((10.0 - max(0.0, socPct)) / 10.0) * 0.35 // up to +80%
+        }
+        return (tempMult * socMult).coerceIn(0.75, 4.0)
+    }
+
+    /**
+     * Typical pure-sine 48V inverter efficiency curve vs AC/DC load ratio.
+     * Drops at light loads (idle tare overhead), peaks ~94% at 25–60% load, dips slightly above 80%.
+     */
+    fun inverterEfficiencyForLoad(loadW: Double, ratedW: Double = 5000.0): Double {
+        val ratio = (max(0.0, loadW) / max(500.0, ratedW)).coerceIn(0.0, 1.2)
+        return when {
+            ratio <= 0.01 -> 0.76
+            ratio <= 0.05 -> 0.76 + ((ratio - 0.01) / 0.04) * 0.09 // 0.76 -> 0.85
+            ratio <= 0.15 -> 0.85 + ((ratio - 0.05) / 0.10) * 0.06 // 0.85 -> 0.91
+            ratio <= 0.35 -> 0.91 + ((ratio - 0.15) / 0.20) * 0.032 // 0.91 -> 0.942
+            ratio <= 0.65 -> 0.942 - ((ratio - 0.35) / 0.30) * 0.012 // 0.942 -> 0.930
+            ratio <= 1.0 -> 0.930 - ((ratio - 0.65) / 0.35) * 0.042 // 0.930 -> 0.888
+            else -> 0.875
+        }
+    }
+
     fun computeEtaText(
         r: BmsReading,
         capAh: Double,
         reservePct: Int = 5,
         currentOverrideA: Double? = null,
+        sohPct: Int? = null,
+        cellIrMohm: Double? = null,
     ): String {
-        val (remAh, cap) = resolveRingAh(r, capAh)
+        val (remAhRaw, capRaw) = resolveRingAh(r, capAh)
         val effI = currentOverrideA?.takeIf { it.isFinite() } ?: r.currentA
-        val safeReservePct = reservePct.coerceIn(0, 20)
+        val safeReservePct = reservePct.coerceIn(0, 20).toDouble()
+        val coldTempC = min(r.temp1C, r.temp2C)
+        val tempFactor = lfpTempCapacityFactor(coldTempC)
+        val sohFactor = if (sohPct != null && sohPct in 50..100) sohPct / 100.0 else 1.0
+        val effCap = capRaw * sohFactor
+        val effRem = remAhRaw * sohFactor
         return when {
             effI < -0.5 -> {
-                val targetAh = cap * (safeReservePct / 100.0)
-                val usableAh = remAh - targetAh
-                if (usableAh <= 0.1) "Low (≤${safeReservePct}%)"
-                else "${formatEtaDuration(usableAh / -effI)} to ${safeReservePct}%"
+                val baseCellR = if (cellIrMohm != null && cellIrMohm.isFinite() && cellIrMohm >= 0.15) min(4.0, cellIrMohm) else 0.55
+                val dcirFactor = lfpDynamicDcirFactor(coldTempC, r.socPct.toDouble())
+                val sagOhm = (baseCellR * dcirFactor) / 1000.0
+                val floorPct = if (r.highV < 3.8) {
+                    lfpCellOcvToSoc(3.15 + min(0.08, (-effI) * sagOhm)).coerceIn(0.0, 22.0)
+                } else 0.0
+                val usedReserve = max(safeReservePct, floorPct)
+                val usableAh = max(0.0, (effRem - effCap * (usedReserve / 100.0)) * tempFactor)
+                val peukertK = if (coldTempC < 10.0) 1.03 else 1.02
+                val refA = max(1.0, effCap / 20.0)
+                val pFactor = Math.pow(max(0.5, -effI / refA), peukertK - 1.0)
+                if (usableAh <= 0.1) "Low (≤${usedReserve.toInt()}%)"
+                else "${formatEtaDuration(usableAh / (-effI * pFactor))} to ${usedReserve.toInt()}%"
             }
             effI > 0.5 -> {
-                val needAh = cap - remAh
+                val needAh = max(0.0, effCap - effRem)
+                // Taper slightly above 92% SOC to reflect constant-voltage absorption tail
+                val cvTailFactor = if (r.socPct >= 92) 1.15 else 1.0
                 if (needAh <= 0.1 || r.socPct >= 100) "Full"
-                // Account for 99% LiFePO4 Coulombic charging efficiency
-                else "${formatEtaDuration(needAh / (effI * 0.99))} to 100%"
+                else "${formatEtaDuration((needAh / (effI * 0.99)) * cvTailFactor)} to 100%"
             }
             else -> "Standby"
         }
@@ -488,20 +573,29 @@ object JkProtocol {
         val usableAcKwh: Double,
         val reservePctUsed: Double,
         val sagCompV: Double,
+        val dcirEffMohm: Double,
+        val tempFactor: Double,
+        val sohPctUsed: Int,
+        val invEffUsed: Double,
+        val busLossW: Double,
+        val spreadLossPct: Double,
+        val limiter: String,      // Weak C# | Pack V | Reserve
         val peukertFactor: Double,
         val capAh: Double,
         val loadA: Double,
         val loadW: Double,
-        val loadSource: String,   // Live | Avg | Idle
+        val loadSource: String,   // Live | Recent | Avg | Idle
         val energySource: String, // ∫I·dt | Cell V
         val backupHours: Double?,
         val backupLabel: String,
     )
 
     /**
-     * Independent backup meter calculated purely from measured cell voltage (with IR-based load-sag
-     * compensation) or an independently anchored ∫I·dt engine, divided by actual DC load.
-     * Never reads BMS SOC% or BMS remaining Ah, and never double-counts inverter efficiency.
+     * Advanced independent backup meter calculated purely from measured cell voltages
+     * (with temperature/SOC-scaled DCIR + sense wire sag compensation) or an anchored ∫I·dt engine,
+     * applying EVE LiFePO4 temp capacity curve, SoH derating, Peukert rate exponent,
+     * weakest-cell cutoff floor, pack I²R resistive loss, and dynamic inverter efficiency curve.
+     * Never reads BMS SOC% or BMS remaining Ah.
      */
     fun computeIndependentBackup(
         lowCellV: Double,
@@ -516,20 +610,34 @@ object JkProtocol {
         reservePct: Int = 5,
         avgCellV: Double? = null,
         tempC: Double? = null,
-        invEff: Double = 0.92,
+        invEff: Double? = null,
         cellIrMohm: Double? = null,
+        sohPct: Int? = null,
+        lowCellIndex: Int = 0,
+        wireResMohm: List<Int> = emptyList(),
+        spreadMv: Double = 0.0,
+        recentLoadW: Double? = null,
+        ratedInvW: Double = 5000.0,
     ): IndependentBackup {
-        val cap = max(1.0, actual?.capEstAh?.takeIf { it > 1.0 } ?: capacityAh)
+        val ratedCap = max(1.0, actual?.capEstAh?.takeIf { it > 1.0 } ?: capacityAh)
+        val safeSohPct = if (sohPct != null && sohPct in 50..100) sohPct else 100
+        val cap = max(1.0, ratedCap * (safeSohPct / 100.0))
         val calLbl = actual?.lastCalLabel.orEmpty()
         val isAnchoredInd = actual != null && actual.remAh != null &&
             (calLbl.startsWith("Manual") || calLbl.startsWith("Anchored"))
 
-        // Measured cell DCIR (clamped 0.15–4.0 mΩ), fallback 0.55 mΩ (300Ah prismatic LFP + busbar)
-        val rCellMohm = if (cellIrMohm != null && cellIrMohm.isFinite() && cellIrMohm >= 0.15) {
+        // Base measured cell DCIR (clamped 0.15–4.0 mΩ), fallback 0.55 mΩ (300Ah prismatic LFP + busbar)
+        val baseCellMohm = if (cellIrMohm != null && cellIrMohm.isFinite() && cellIrMohm >= 0.15) {
             min(4.0, cellIrMohm)
         } else 0.55
-        val rCellOhm = rCellMohm / 1000.0
-        val sagCompV = if (currentA < -1.0) min(0.06, abs(currentA) * rCellOhm) else 0.0
+        // Add measured BMS sense/busbar wire resistance for the limiting cell when valid (>0)
+        val wireMohmRaw = wireResMohm.getOrNull(lowCellIndex)?.takeIf { it in 1..12 }?.toDouble() ?: 0.0
+        val baseEffCellV = if (avgCellV != null && avgCellV > 1.0) lowCellV * 0.72 + avgCellV * 0.28 else lowCellV
+        val prelimSoc = estimateSocPctFromCellV(baseEffCellV, uvp, ovp).coerceIn(0.0, 100.0)
+        val dcirScale = lfpDynamicDcirFactor(tempC, prelimSoc)
+        val dcirEffMohm = (baseCellMohm * dcirScale) + (wireMohmRaw * 0.25)
+        val rCellOhm = dcirEffMohm / 1000.0
+        val sagCompV = if (currentA < -1.0) min(0.09, abs(currentA) * rCellOhm) else 0.0
 
         val indRemAh: Double
         val indSoc: Double
@@ -539,29 +647,40 @@ object JkProtocol {
             indSoc = ((indRemAh / cap) * 100.0).coerceIn(0.0, 100.0)
             energySource = "∫I·dt"
         } else {
-            // Weighted cell voltage (70% limiting lowest cell + 30% pack average) + IR-based sag comp
-            val effCellV = if (avgCellV != null && avgCellV > 1.0) lowCellV * 0.7 + avgCellV * 0.3 else lowCellV
-            indSoc = estimateSocPctFromCellV(effCellV + sagCompV, uvp, ovp).coerceIn(0.0, 100.0)
+            val effCellV = baseEffCellV + sagCompV
+            indSoc = estimateSocPctFromCellV(effCellV, uvp, ovp).coerceIn(0.0, 100.0)
             indRemAh = (indSoc / 100.0) * cap
             energySource = "Cell V"
         }
-        // Temperature derating referenced to 25°C (IEC / EVE datasheet: 0.5%/°C, clamped 0.75–1.02)
-        val tempDerate = if (tempC != null && tempC.isFinite()) {
-            (1.0 - 0.005 * (25.0 - tempC)).coerceIn(0.75, 1.02)
-        } else 1.0
+
+        // EVE LF280K/LF304 temperature capacity derating curve
+        val tempFactor = lfpTempCapacityFactor(tempC)
+
+        // Imbalance spread penalty (large spread means high cell stops charge & low cell stops discharge earlier)
+        val spreadLossPct = if (spreadMv > 15.0) {
+            ((spreadMv - 15.0) / 10.0 * 0.6).coerceIn(0.0, 8.0)
+        } else 0.0
 
         val baseReserve = reservePct.coerceIn(0, 20).toDouble()
         val disLoadForFloor = if (currentA < -0.5) -currentA else 0.0
+        val weakSagV = min(0.09, disLoadForFloor * rCellOhm)
         val uvpFloorPct = if (ovp < 3.8) {
-            lfpCellOcvToSoc(uvp + min(0.06, disLoadForFloor * rCellOhm)).coerceIn(0.0, 25.0)
+            lfpCellOcvToSoc(uvp + weakSagV).coerceIn(0.0, 28.0)
         } else 0.0
-        val reservePctUsed = max(baseReserve, uvpFloorPct)
+        val weakCellMarginPct = if (avgCellV != null && avgCellV > lowCellV + 0.008 && ovp < 3.8) {
+            val lowSoc = lfpCellOcvToSoc(lowCellV + weakSagV)
+            val avgSoc = lfpCellOcvToSoc(avgCellV + sagCompV * 0.85)
+            max(0.0, avgSoc - lowSoc).coerceAtMost(12.0)
+        } else 0.0
+        val reservePctUsed = max(baseReserve, uvpFloorPct + spreadLossPct * 0.5 + weakCellMarginPct * 0.35).coerceIn(0.0, 35.0)
+        val limiter = when {
+            uvpFloorPct >= baseReserve && weakCellMarginPct >= 2.0 -> "Weak C${lowCellIndex + 1}"
+            uvpFloorPct >= baseReserve -> "UVP ${fmt(uvp, 2)}V"
+            else -> "Res ${baseReserve.toInt()}%"
+        }
 
-        val usableAh = max(0.0, (indRemAh - cap * (reservePctUsed / 100.0)) * tempDerate)
+        val usableAh = max(0.0, (indRemAh - cap * (reservePctUsed / 100.0)) * tempFactor * (1.0 - spreadLossPct / 100.0))
         val nomV = nominalPackVoltage(cellCount, ovp)
-        val safeInvEff = invEff.coerceIn(0.75, 1.0)
-        val usableDcKwh = (usableAh * nomV) / 1000.0
-        val usableAcKwh = usableDcKwh * safeInvEff
 
         val loadA: Double
         val loadW: Double
@@ -571,6 +690,10 @@ object JkProtocol {
             loadA = -currentA
             loadW = abs(packV * currentA)
             loadSource = "Live"
+        } else if (recentLoadW != null && recentLoadW > 20.0) {
+            loadW = recentLoadW
+            loadA = recentLoadW / max(1.0, if (packV > 1.0) packV else nomV)
+            loadSource = "Recent"
         } else if (lifetime != null && lifetime.disSec > 60.0 && lifetime.ahOut > 0.01 && disHrs > 0.0) {
             loadA = lifetime.ahOut / disHrs
             loadW = lifetime.whOut / disHrs
@@ -581,6 +704,12 @@ object JkProtocol {
             loadSource = "Idle"
         }
 
+        val invEffUsed = invEff?.coerceIn(0.72, 1.0) ?: inverterEfficiencyForLoad(loadW, ratedInvW)
+        val packResOhm = ((baseCellMohm * dcirScale * cellCount) + wireMohmRaw * cellCount * 0.15) / 1000.0
+        val busLossW = if (loadA > 0.2) (loadA * loadA * packResOhm) else 0.0
+        val usableDcKwh = (usableAh * nomV) / 1000.0
+        val usableAcKwh = usableDcKwh * invEffUsed
+
         val backupHours: Double?
         val backupLabel: String
         var peukertFactor = 1.0
@@ -589,12 +718,14 @@ object JkProtocol {
                 backupHours = 0.0
                 backupLabel = "Low"
             } else {
-                // Peukert rate correction relative to C/20 reference rate (k = 1.02 typical for prismatic LFP)
-                val k = actual?.peukert?.takeIf { it in 1.0..1.25 } ?: 1.02
+                // Peukert rate correction relative to C/20 reference rate (k = 1.02 LFP, 1.03 when cold)
+                val baseK = actual?.peukert?.takeIf { it in 1.0..1.25 } ?: 1.02
+                val k = if (tempC != null && tempC < 10.0) max(baseK, 1.03) else baseK
                 val refA = max(1.0, cap / 20.0)
                 peukertFactor = Math.pow(max(0.5, loadA / refA), k - 1.0)
-                val effectiveA = loadA * peukertFactor
-                // currentA is DC battery current measured by JK BMS (inverter losses already included in loadA)
+                // Add small self-heating I²R equivalent current on heavy discharge loads
+                val i2rExtraA = if (packV > 1.0) busLossW / packV else 0.0
+                val effectiveA = (loadA + i2rExtraA * 0.5) * peukertFactor
                 val hrs = usableAh / effectiveA
                 backupHours = hrs
                 backupLabel = formatEtaDuration(hrs)
@@ -611,6 +742,13 @@ object JkProtocol {
             usableAcKwh = usableAcKwh,
             reservePctUsed = reservePctUsed,
             sagCompV = sagCompV,
+            dcirEffMohm = dcirEffMohm,
+            tempFactor = tempFactor,
+            sohPctUsed = safeSohPct,
+            invEffUsed = invEffUsed,
+            busLossW = busLossW,
+            spreadLossPct = spreadLossPct,
+            limiter = limiter,
             peukertFactor = peukertFactor,
             capAh = cap,
             loadA = loadA,

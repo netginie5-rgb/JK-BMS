@@ -12,7 +12,7 @@ export default function App() {
             </h1>
           </div>
           <span className="font-mono text-xs font-semibold text-[#38BDF8] bg-[#162033] border border-[#24344D] px-2.5 py-1 rounded-md">
-            v3.18.0
+            v3.20.0
           </span>
         </div>
 
@@ -33,11 +33,11 @@ export default function App() {
           </div>
           <div className="flex items-center justify-between px-3.5 py-2.5">
             <span className="text-[#94A3B8]">New Feature</span>
-            <span className="font-mono text-[#10B981]">10% Usage Tab &amp; Alerts</span>
+            <span className="font-mono text-[#10B981]">5%–100% Usage · Alerts</span>
           </div>
           <div className="flex items-center justify-between px-3.5 py-2.5">
-            <span className="text-[#94A3B8]">EPEVER WiFi</span>
-            <span className="font-mono text-[#38BDF8]">Updated · Manual Fallback</span>
+            <span className="text-[#94A3B8]">Backup Model</span>
+            <span className="font-mono text-[#38BDF8]">Temp · DCIR · SOH · Inv Eff</span>
           </div>
         </div>
 

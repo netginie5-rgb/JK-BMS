@@ -255,6 +255,11 @@ data class ScannedBms(
     val rssi: Int,
 )
 
+val USAGE_STEPS = listOf(
+    5, 10, 15, 20, 25, 30, 35, 40, 45, 50,
+    55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
+)
+
 data class ConsumptionBlock10(
     val id: String,
     val startTimeMs: Long,
@@ -310,9 +315,15 @@ data class BmsUiState(
     val lifetime: LifetimeStats = LifetimeStats(),
     val actual: ActualEngineState = ActualEngineState(),
     val usage24h: Usage24h = Usage24h(),
+    val usage5Blocks: List<ConsumptionBlock10> = emptyList(),
+    val active5Window: Active10Window = Active10Window(),
+    val usage5NotifEnabled: Boolean = true,
     val usage10Blocks: List<ConsumptionBlock10> = emptyList(),
     val active10Window: Active10Window = Active10Window(),
     val usage10NotifEnabled: Boolean = true,
+    val usageStepBlocks: Map<Int, List<ConsumptionBlock10>> = emptyMap(),
+    val activeStepWindows: Map<Int, Active10Window> = emptyMap(),
+    val usageStepNotifEnabled: Map<Int, Boolean> = mapOf(5 to true, 10 to true, 20 to true, 25 to true, 50 to true, 100 to true),
     val etaText: String = "Standby",
     val dcirMohm: Double? = null,
     val irEvents: Int = 0,
