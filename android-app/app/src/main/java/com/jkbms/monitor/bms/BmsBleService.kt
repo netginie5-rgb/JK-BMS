@@ -55,9 +55,11 @@ class BmsBleService : Service() {
         const val CH_STATUS = "jk_bms_status"
         const val CH_ALERTS = "jk_bms_alerts"
         const val CH_HOURLY = "jk_bms_hourly"
+        const val CH_USAGE10 = "jk_bms_usage10"
         const val NOTIF_STATUS_ID = 1001
         const val NOTIF_ALERT_ID = 2001
         const val NOTIF_REMOTE_HOURLY_ID = 2002
+        const val NOTIF_USAGE10_ID = 2003
         const val REMOTE_HOURLY_INTERVAL_MS = 3_600_000L
 
         private val SERVICE_UUID = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
@@ -288,6 +290,9 @@ class BmsBleService : Service() {
         val capTests = storage.loadCapTests()
         val alerts = storage.loadAlerts()
         val logSamples = storage.loadLogSamples()
+        val usage10Blocks = storage.loadUsage10Blocks()
+        val active10Window = storage.loadActive10Window()
+        val usage10NotifEnabled = storage.loadUsage10NotifEnabled()
         tcapHist = storage.loadTcapHist().toMutableList()
         val lastDev = storage.loadLastDevice()
         val snap = storage.loadSnapshot()
@@ -333,6 +338,9 @@ class BmsBleService : Service() {
             lifetime = lifetime,
             actual = actual,
             usage24h = initialUsage,
+            usage10Blocks = usage10Blocks,
+            active10Window = active10Window,
+            usage10NotifEnabled = usage10NotifEnabled,
             etaText = initialEta,
             remoteMode = remoteCfg.mode,
             remoteHostId = hostId,
@@ -440,6 +448,9 @@ class BmsBleService : Service() {
         storage.saveLogSamples(s.logSamples)
         storage.saveTcapHist(tcapHist)
         storage.saveAlerts(s.alertHistory)
+        storage.saveUsage10Blocks(s.usage10Blocks)
+        storage.saveActive10Window(s.active10Window)
+        storage.saveUsage10NotifEnabled(s.usage10NotifEnabled)
         s.reading?.let { storage.saveSnapshot(it, s.powerHistory, s.rawHex) }
     }
 
@@ -548,6 +559,219 @@ class BmsBleService : Service() {
     fun clearLog() {
         storage.saveLogSamples(emptyList())
         _state.update { it.copy(logSamples = emptyList()) }
+    }
+
+    fun setUsage10NotifEnabled(enabled: Boolean) {
+        storage.saveUsage10NotifEnabled(enabled)
+        _state.update { it.copy(usage10NotifEnabled = enabled) }
+    }
+
+    fun resetActive10Window() {
+        val r = _state.value.reading
+        val next = if (r != null) {
+            Active10Window(
+                active = true,
+                startTimeMs = r.timestampMs,
+                startSocPct = r.socPct,
+                currentSocPct = r.socPct,
+                minPackV = r.packV,
+                tempSumC = r.temp1C,
+                loadSamples = 1,
+                loadSumW = max(0.0, -r.powerW),
+                peakLoadW = max(0.0, -r.powerW),
+                lastSampleMs = r.timestampMs,
+                source = if (_state.value.remoteMode == "viewer") "Remote" else "Live",
+            )
+        } else {
+            Active10Window()
+        }
+        storage.saveActive10Window(next)
+        _state.update { it.copy(active10Window = next) }
+    }
+
+    fun clearUsage10History() {
+        storage.saveUsage10Blocks(emptyList())
+        _state.update { it.copy(usage10Blocks = emptyList()) }
+    }
+
+    fun exportUsage10CsvString(): String = storage.exportUsage10Csv(_state.value.usage10Blocks)
+
+    fun sendTestUsage10Notification() {
+        val b = _state.value.usage10Blocks.firstOrNull()
+        if (b != null) {
+            pushUsage10Notification(b)
+            return
+        }
+        val r = _state.value.reading
+        val now = System.currentTimeMillis()
+        val sample = ConsumptionBlock10(
+            id = "test_$now",
+            startTimeMs = now - 3_600_000L,
+            endTimeMs = now,
+            startSocPct = (r?.socPct ?: 80).coerceAtLeast(10),
+            endSocPct = ((r?.socPct ?: 80) - 10).coerceAtLeast(0),
+            socDropPct = 10,
+            totalAh = (_state.value.settings.capacityAh * 0.10),
+            totalWh = (_state.value.settings.capacityAh * 0.10 * (r?.packV ?: 51.2)),
+            totalKwh = (_state.value.settings.capacityAh * 0.10 * (r?.packV ?: 51.2)) / 1000.0,
+            avgLoadW = max(120.0, r?.let { kotlin.math.abs(it.powerW) } ?: 650.0),
+            peakLoadW = max(250.0, r?.let { kotlin.math.abs(it.powerW) * 1.25 } ?: 1100.0),
+            durationSec = 3600L,
+            minPackV = r?.packV ?: 51.2,
+            avgTempC = r?.temp1C ?: 25.0,
+            source = "Test",
+        )
+        pushUsage10Notification(sample)
+    }
+
+    private fun updateUsage10Tracker(r: BmsReading, source: String) {
+        val curState = _state.value
+        val maxDtHr = if (source == "Remote") 0.25 else 0.05
+        var win = curState.active10Window
+        val drawW = if (r.currentA < -0.15) -r.powerW else 0.0
+
+        if (!win.active || win.startTimeMs <= 0L) {
+            val fresh = Active10Window(
+                active = true,
+                startTimeMs = r.timestampMs,
+                startSocPct = r.socPct,
+                currentSocPct = r.socPct,
+                consumedAh = 0.0,
+                consumedWh = 0.0,
+                peakLoadW = drawW,
+                loadSumW = drawW,
+                loadSamples = 1,
+                minPackV = r.packV,
+                tempSumC = r.temp1C,
+                lastSampleMs = r.timestampMs,
+                source = source,
+            )
+            storage.saveActive10Window(fresh)
+            _state.update { it.copy(active10Window = fresh) }
+            return
+        }
+
+        val dtHr = if (win.lastSampleMs > 0L && r.timestampMs > win.lastSampleMs) {
+            ((r.timestampMs - win.lastSampleMs) / 3_600_000.0).coerceIn(0.0, maxDtHr)
+        } else {
+            0.0
+        }
+
+        // Accumulate discharge energy when load is drawing from the battery
+        val addAh = if (r.currentA < -0.15 && dtHr > 0.0) (-r.currentA * dtHr) else 0.0
+        val addWh = if (r.currentA < -0.15 && dtHr > 0.0) (drawW * dtHr) else 0.0
+        val nextSamples = win.loadSamples + 1
+        val nextMinV = if (win.minPackV <= 0.0) r.packV else kotlin.math.min(win.minPackV, r.packV)
+
+        var startSoc = win.startSocPct
+        var startMs = win.startTimeMs
+        var consumedAh = win.consumedAh + addAh
+        var consumedWh = win.consumedWh + addWh
+        var peakW = max(win.peakLoadW, drawW)
+        var loadSumW = win.loadSumW + drawW
+        var tempSumC = win.tempSumC + r.temp1C
+        var samples = nextSamples
+        var minPackV = nextMinV
+
+        // If battery charged above the window start SOC, shift the anchor upward cleanly
+        if (r.socPct > startSoc + 1) {
+            startSoc = r.socPct
+            if (consumedAh < 0.5) {
+                startMs = r.timestampMs
+                consumedAh = 0.0
+                consumedWh = 0.0
+                peakW = drawW
+                loadSumW = drawW
+                tempSumC = r.temp1C
+                samples = 1
+                minPackV = r.packV
+            }
+        }
+
+        val socDrop = startSoc - r.socPct
+        if (socDrop >= 10) {
+            val durSec = max(1L, (r.timestampMs - startMs) / 1_000L)
+            val fallbackAh = (curState.settings.capacityAh * (socDrop / 100.0)).coerceAtLeast(0.0)
+            val totalAh = if (consumedAh >= 0.5) consumedAh else fallbackAh
+            val avgV = if (r.packV > 1.0) r.packV else curState.settings.cellCount * 3.2
+            val totalWh = if (consumedWh >= 1.0) consumedWh else totalAh * avgV
+            val avgW = if (durSec > 0L) (totalWh / (durSec / 3600.0)).coerceAtLeast(0.0) else {
+                if (samples > 0) loadSumW / samples else 0.0
+            }
+            val block = ConsumptionBlock10(
+                id = "u10_${r.timestampMs}_${(100..999).random()}",
+                startTimeMs = startMs,
+                endTimeMs = r.timestampMs,
+                startSocPct = startSoc,
+                endSocPct = r.socPct,
+                socDropPct = socDrop,
+                totalAh = totalAh,
+                totalWh = totalWh,
+                totalKwh = totalWh / 1000.0,
+                avgLoadW = avgW,
+                peakLoadW = max(peakW, avgW),
+                durationSec = durSec,
+                minPackV = minPackV,
+                avgTempC = if (samples > 0) tempSumC / samples else r.temp1C,
+                source = source,
+            )
+            val updatedBlocks = (listOf(block) + curState.usage10Blocks).take(200)
+            val nextWin = Active10Window(
+                active = true,
+                startTimeMs = r.timestampMs,
+                startSocPct = r.socPct,
+                currentSocPct = r.socPct,
+                consumedAh = 0.0,
+                consumedWh = 0.0,
+                peakLoadW = drawW,
+                loadSumW = drawW,
+                loadSamples = 1,
+                minPackV = r.packV,
+                tempSumC = r.temp1C,
+                lastSampleMs = r.timestampMs,
+                source = source,
+            )
+            storage.saveUsage10Blocks(updatedBlocks)
+            storage.saveActive10Window(nextWin)
+            _state.update { it.copy(usage10Blocks = updatedBlocks, active10Window = nextWin) }
+            if (curState.usage10NotifEnabled) {
+                pushUsage10Notification(block)
+            }
+            if (curState.notify.mode != "none") {
+                val tf = SimpleDateFormat("MMM d HH:mm", Locale.US)
+                val msg = "10% BATTERY CONSUMED (${block.startSocPct}% -> ${block.endSocPct}%)\n" +
+                    "Start: ${tf.format(Date(block.startTimeMs))}\n" +
+                    "End: ${tf.format(Date(block.endTimeMs))}\n" +
+                    "Total Load: ${JkProtocol.fmt(block.totalKwh, 3)} kWh (${JkProtocol.fmt(block.totalAh, 1)} Ah)\n" +
+                    "Avg: ${JkProtocol.fmt(block.avgLoadW, 0)} W · Peak: ${JkProtocol.fmt(block.peakLoadW, 0)} W"
+                AlertRouter.sendExternalAsync(curState.notify, msg, ::appendDiag)
+            }
+            recordAlert(
+                Severity.OK,
+                "${block.socDropPct}% battery consumed (${block.startSocPct}%→${block.endSocPct}%)",
+                "${JkProtocol.fmt(block.totalKwh, 2)} kWh · ${JkProtocol.fmt(block.totalAh, 1)} Ah · Avg ${JkProtocol.fmt(block.avgLoadW, 0)} W",
+            )
+        } else {
+            val nextWin = win.copy(
+                active = true,
+                startTimeMs = startMs,
+                startSocPct = startSoc,
+                currentSocPct = r.socPct,
+                consumedAh = consumedAh,
+                consumedWh = consumedWh,
+                peakLoadW = peakW,
+                loadSumW = loadSumW,
+                loadSamples = samples,
+                minPackV = minPackV,
+                tempSumC = tempSumC,
+                lastSampleMs = r.timestampMs,
+                source = source,
+            )
+            _state.update { it.copy(active10Window = nextWin) }
+            if (r.timestampMs - lastSnapSaveMs > 5_000L || r.socPct != win.currentSocPct) {
+                storage.saveActive10Window(nextWin)
+            }
+        }
     }
 
     private fun buildPushSig(r: BmsReading, sev: Severity, connState: String): String =
@@ -732,6 +956,9 @@ class BmsBleService : Service() {
                         irEvents = if (snap.irEvents > 0) snap.irEvents else cur.irEvents,
                         statusNote = "Watching ${snap.deviceName} remotely (${snap.hostPlatform}).",
                     )
+                }
+                if (advanced && !isStale) {
+                    updateUsage10Tracker(snap.reading, "Remote")
                 }
             } else {
                 _state.update { cur ->
@@ -1540,6 +1767,7 @@ class BmsBleService : Service() {
                 lastRxMs = r.timestampMs,
             )
         }
+        updateUsage10Tracker(r, "Live")
 
         // Persist snapshot every 5s, full history every 60s
         if (r.timestampMs - lastSnapSaveMs > 5_000L) {
@@ -1645,6 +1873,11 @@ class BmsBleService : Service() {
             nm.createNotificationChannel(
                 NotificationChannel(CH_HOURLY, "Hourly Remote Summary", NotificationManager.IMPORTANCE_DEFAULT),
             )
+            nm.createNotificationChannel(
+                NotificationChannel(CH_USAGE10, "10% Battery Consumption Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
+                    enableVibration(true)
+                },
+            )
         }
     }
 
@@ -1691,5 +1924,24 @@ class BmsBleService : Service() {
             .setContentIntent(contentPendingIntent())
             .build()
         getSystemService(NotificationManager::class.java).notify(NOTIF_REMOTE_HOURLY_ID, n)
+    }
+
+    fun pushUsage10Notification(b: ConsumptionBlock10) {
+        val tf = SimpleDateFormat("MMM d, HH:mm", Locale.US)
+        val durMin = b.durationSec / 60L
+        val durStr = if (durMin >= 60L) "${durMin / 60L}h ${durMin % 60L}m" else "${durMin}m"
+        val title = "${b.socDropPct}% Battery Consumed (${b.startSocPct}% → ${b.endSocPct}%)"
+        val summary = "${JkProtocol.fmt(b.totalKwh, 2)} kWh · ${JkProtocol.fmt(b.totalAh, 1)} Ah in $durStr"
+        val big = "$summary\nStart: ${tf.format(Date(b.startTimeMs))}\nEnd: ${tf.format(Date(b.endTimeMs))}\nAvg Load: ${JkProtocol.fmt(b.avgLoadW, 0)} W · Peak: ${JkProtocol.fmt(b.peakLoadW, 0)} W"
+        val n = NotificationCompat.Builder(this, CH_USAGE10)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+            .setContentTitle(title)
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(big))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent())
+            .build()
+        getSystemService(NotificationManager::class.java).notify(NOTIF_USAGE10_ID, n)
     }
 }

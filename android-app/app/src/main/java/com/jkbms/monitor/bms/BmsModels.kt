@@ -255,6 +255,40 @@ data class ScannedBms(
     val rssi: Int,
 )
 
+data class ConsumptionBlock10(
+    val id: String,
+    val startTimeMs: Long,
+    val endTimeMs: Long,
+    val startSocPct: Int,
+    val endSocPct: Int,
+    val socDropPct: Int,
+    val totalAh: Double,
+    val totalWh: Double,
+    val totalKwh: Double,
+    val avgLoadW: Double,
+    val peakLoadW: Double,
+    val durationSec: Long,
+    val minPackV: Double,
+    val avgTempC: Double,
+    val source: String = "Live",
+)
+
+data class Active10Window(
+    val active: Boolean = false,
+    val startTimeMs: Long = 0L,
+    val startSocPct: Int = 0,
+    val currentSocPct: Int = 0,
+    val consumedAh: Double = 0.0,
+    val consumedWh: Double = 0.0,
+    val peakLoadW: Double = 0.0,
+    val loadSumW: Double = 0.0,
+    val loadSamples: Int = 0,
+    val minPackV: Double = 0.0,
+    val tempSumC: Double = 0.0,
+    val lastSampleMs: Long = 0L,
+    val source: String = "Live",
+)
+
 data class BmsUiState(
     val connState: String = "Disconnected",
     val deviceName: String = "",
@@ -276,6 +310,9 @@ data class BmsUiState(
     val lifetime: LifetimeStats = LifetimeStats(),
     val actual: ActualEngineState = ActualEngineState(),
     val usage24h: Usage24h = Usage24h(),
+    val usage10Blocks: List<ConsumptionBlock10> = emptyList(),
+    val active10Window: Active10Window = Active10Window(),
+    val usage10NotifEnabled: Boolean = true,
     val etaText: String = "Standby",
     val dcirMohm: Double? = null,
     val irEvents: Int = 0,

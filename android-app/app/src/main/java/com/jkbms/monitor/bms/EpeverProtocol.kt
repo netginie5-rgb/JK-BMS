@@ -152,7 +152,8 @@ object EpeverProtocol {
     const val HF_DISCOVERY_MAGIC = "HF-A11ASSISTHREAD"
 
     /** Common local ports used by EPEVER WiFi sticks and RS485 bridges. */
-    val COMMON_WIFI_PORTS = listOf(8899, 9999, 8088, 502, 10000, 15000)
+    val COMMON_WIFI_PORTS = listOf(8899, 502, 9999, 8088, 10000, 15000, 8000, 20108, 4001, 5000, 8234)
+    val CORE_WIFI_PORTS = listOf(8899, 502, 9999, 8088, 10000, 15000)
 
     // Strictly <= 8 registers per request for full BLE & WiFi compatibility.
     val UPOWER_BATCHES = listOf(

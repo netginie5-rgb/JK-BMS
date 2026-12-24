@@ -16,6 +16,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -327,6 +328,7 @@ class EpeverManager(private val context: Context) {
             val savedHost = _state.value.wifiHost.trim()
             val savedPort = _state.value.wifiPort
             val gatewayIp = getWifiGatewayIp()
+            val localIp = getWifiLocalIp()
             val candidates = LinkedHashSet<Pair<String, Int>>()
 
             // Try last working endpoint first
@@ -334,7 +336,7 @@ class EpeverManager(private val context: Context) {
                 candidates.add(savedHost to savedPort)
             }
 
-            // 1) Fast High-Flying UDP 48899 discovery + read-only AT+NETP/AT+SOCKB check
+            // 1) Fast High-Flying UDP 48899 discovery (with MulticastLock so Android delivers broadcast replies)
             val udpHosts = discoverViaHighFlyingUdp(gatewayIp)
             var stickIp = udpHosts.firstOrNull().orEmpty()
             var stickModeHint = ""
@@ -352,20 +354,32 @@ class EpeverManager(private val context: Context) {
                 }
             }
 
-            // 2) Prioritize UDP-discovered sticks & WiFi AP DHCP gateway (handles direct hotspot!)
+            // 2) Stage 1: Probe priority hosts (saved, UDP-found, AP gateway, 10.10.100.254) directly first
             val priorityHosts = LinkedHashSet<String>()
+            if (EpeverProtocol.isValidHost(savedHost)) priorityHosts.add(savedHost)
             udpHosts.forEach { priorityHosts.add(it) }
             if (gatewayIp.isNotEmpty()) priorityHosts.add(gatewayIp)
             priorityHosts.add("10.10.100.254")
 
             for (h in udpHosts) {
-                for (p in discoveredAtPorts + EpeverProtocol.COMMON_WIFI_PORTS) {
+                for (p in discoveredAtPorts + EpeverProtocol.CORE_WIFI_PORTS) {
                     candidates.add(h to p)
                 }
             }
+            val fastFound = probeOpenPorts(priorityHosts.toList(), discoveredAtPorts + EpeverProtocol.COMMON_WIFI_PORTS, timeoutMs = 450)
+            fastFound.forEach { candidates.add(it.host to it.port) }
 
-            // 3) Fast local subnet scan for open inverter ports
-            val discovered = discoverWifiEndpoints(priorityHosts.toList())
+            // 3) Stage 2: Fast full-subnet parallel scan if Stage 1 did not already yield an open port
+            val discovered = if (fastFound.isNotEmpty()) {
+                fastFound
+            } else {
+                _state.update {
+                    it.copy(statusNote = "Scanning local WiFi (${if (localIp.isNotEmpty()) localIp.substringBeforeLast('.') + ".x" else "subnet"})…")
+                }
+                val coreScan = discoverWifiEndpoints(priorityHosts.toList(), EpeverProtocol.CORE_WIFI_PORTS, timeoutMs = 300)
+                if (coreScan.isNotEmpty()) coreScan
+                else discoverWifiEndpoints(priorityHosts.toList(), listOf(8000, 20108, 4001, 5000, 8234), timeoutMs = 300)
+            }
             discovered.forEach { candidates.add(it.host to it.port) }
             if (stickIp.isEmpty()) {
                 stickIp = discovered.firstOrNull { it.host != gatewayIp }?.host
@@ -386,10 +400,11 @@ class EpeverManager(private val context: Context) {
             if (!wifiRunning.get()) return@execute
 
             if (candidates.isEmpty()) {
+                val netHint = if (localIp.isNotEmpty()) " (${localIp.substringBeforeLast('.')}.x)" else ""
                 _state.update {
                     it.copy(
                         connState = "Failed",
-                        statusNote = "No inverter found on this WiFi. Try Listen mode, connect to the inverter WiFi, or use Bluetooth.",
+                        statusNote = "No inverter WiFi device found on your network$netHint. Try Listen Mode, connect directly to the inverter hotspot, or enter its address under Manual Connect.",
                     )
                 }
                 wifiRunning.set(false)
@@ -407,9 +422,9 @@ class EpeverManager(private val context: Context) {
                     it.copy(
                         connState = "Connecting",
                         statusNote = if (list.size > 1) {
-                            "Checking inverter (${idx + 1}/${list.size})…"
+                            "Checking inverter $host:$port (${idx + 1}/${list.size})…"
                         } else {
-                            "Checking inverter…"
+                            "Checking inverter $host:$port…"
                         },
                     )
                 }
@@ -418,10 +433,10 @@ class EpeverManager(private val context: Context) {
                 if (probeOutcome.sawNonModbus) sawNonModbus = true
                 val matched = probeOutcome.match
                 if (matched != null) {
-                    val (wire, profile, slave, fc) = matched
+                    val (wire, profile, slave, fc, usedWake) = matched
                     updateWifiConfig(host, port, "auto")
                     executor.execute {
-                        runWifiPollLoop(host, port, wire, profile, slave, fc)
+                        runWifiPollLoop(host, port, wire, profile, slave, fc, usedWake)
                     }
                     return@execute
                 }
@@ -434,10 +449,10 @@ class EpeverManager(private val context: Context) {
                     connState = "Failed",
                     detectedStickIp = stickIp.ifEmpty { if (foundStick) discovered.firstOrNull()?.host.orEmpty() else "" },
                     statusNote = when {
-                        stickModeHint == "cloud" -> "Your WiFi stick is locked in cloud-only mode. Tap Open Stick Setup to enable local server mode, try Listen mode, or use Bluetooth."
-                        sawNonModbus -> "WiFi stick is sending cloud-only packets. Tap Open Stick Setup to switch to local server mode, try Listen mode, or use Bluetooth."
-                        foundStick && !sawAnyBytes -> "WiFi stick found, but it didn't reply locally. Close Solar Guardian app, tap Open Stick Setup, or use Bluetooth."
-                        else -> "Inverter did not reply. Try Listen mode, close Solar Guardian app, or use Bluetooth."
+                        stickModeHint == "cloud" -> "Your WiFi stick is in cloud-only mode. Tap Open Stick Setup to enable local access, try Listen Mode, or use Bluetooth."
+                        sawNonModbus -> "WiFi stick is sending cloud packets only. Tap Open Stick Setup, try Listen Mode, or use Bluetooth."
+                        foundStick && !sawAnyBytes -> "Found device at ${stickIp.ifEmpty { list.first().first }} but it did not answer. Close Solar Guardian app, tap Open Stick Setup, or try Manual Connect."
+                        else -> "Inverter did not reply. Close Solar Guardian app, try Listen Mode, or enter its address under Manual Connect."
                     },
                 )
             }
@@ -499,9 +514,9 @@ class EpeverManager(private val context: Context) {
                     val remoteHost = accepted.inetAddress?.hostAddress.orEmpty()
                     val foundMatch = probeConnectedSocket(accepted, defaultPort = p).match
                     if (foundMatch != null) {
-                        val (wire, profile, slave, fc) = foundMatch
+                        val (wire, profile, slave, fc, usedWake) = foundMatch
                         executor.execute {
-                            runWifiPollLoop(remoteHost, p, wire, profile, slave, fc)
+                            runWifiPollLoop(remoteHost, p, wire, profile, slave, fc, usedWake)
                         }
                     } else {
                         try { accepted.close() } catch (_: Throwable) {}
@@ -560,6 +575,18 @@ class EpeverManager(private val context: Context) {
         val serverPorts: List<Int> = emptyList(),
         val hasClientMode: Boolean = false,
     )
+
+    private fun getWifiLocalIp(): String {
+        return try {
+            val wifiNet = findWifiNetwork() ?: return ""
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return ""
+            val props = cm.getLinkProperties(wifiNet) ?: return ""
+            val ip = props.linkAddresses.firstOrNull { it.address is Inet4Address && !it.address.isLoopbackAddress }?.address?.hostAddress
+            ip?.takeIf { it.count { c -> c == '.' } == 3 }.orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
 
     private fun getWifiGatewayIp(): String {
         return try {
@@ -624,15 +651,21 @@ class EpeverManager(private val context: Context) {
         return StickAtInfo(serverPorts.toList(), hasClient)
     }
 
-    /** Documented High-Flying UDP 48899 discovery on WiFi (includes AP gateway + subnet broadcast). */
+    /** Documented High-Flying UDP 48899 discovery on WiFi with MulticastLock for Android 12–15. */
     private fun discoverViaHighFlyingUdp(gatewayIp: String = ""): List<String> {
         val found = LinkedHashSet<String>()
         var udp: DatagramSocket? = null
+        var mLock: WifiManager.MulticastLock? = null
         try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            mLock = wm?.createMulticastLock("epever_udp_disc")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
             val wifiNet = findWifiNetwork()
             udp = DatagramSocket()
             udp.broadcast = true
-            udp.soTimeout = 500
+            udp.soTimeout = 650
             try {
                 wifiNet?.bindSocket(udp)
             } catch (_: Throwable) {
@@ -672,7 +705,7 @@ class EpeverManager(private val context: Context) {
                     }
                 }
                 val buf = ByteArray(256)
-                val deadline = System.currentTimeMillis() + 700L
+                val deadline = System.currentTimeMillis() + 800L
                 while (System.currentTimeMillis() < deadline && wifiRunning.get()) {
                     try {
                         val resp = DatagramPacket(buf, buf.size)
@@ -695,15 +728,69 @@ class EpeverManager(private val context: Context) {
             }
         } catch (_: Throwable) {
         } finally {
-            try {
-                udp?.close()
-            } catch (_: Throwable) {
-            }
+            try { udp?.close() } catch (_: Throwable) {}
+            try { if (mLock?.isHeld == true) mLock.release() } catch (_: Throwable) {}
         }
         return found.toList()
     }
 
-    private fun discoverWifiEndpoints(priorityHosts: List<String> = emptyList()): List<DiscoveredWifiEndpoint> {
+    private fun probeOpenPorts(
+        hosts: List<String>,
+        ports: Collection<Int>,
+        timeoutMs: Int = 350,
+    ): List<DiscoveredWifiEndpoint> {
+        val found = CopyOnWriteArrayList<DiscoveredWifiEndpoint>()
+        val validHosts = hosts.filter { EpeverProtocol.isValidHost(it) }.distinct()
+        if (validHosts.isEmpty() || ports.isEmpty()) return emptyList()
+        val wifiNet = findWifiNetwork()
+        val pool = Executors.newFixedThreadPool(minOf(48, validHosts.size * ports.size))
+        val latch = CountDownLatch(validHosts.size * ports.size)
+        for (h in validHosts) {
+            for (p in ports) {
+                pool.execute {
+                    var sock: Socket? = null
+                    try {
+                        if (wifiRunning.get()) {
+                            sock = try {
+                                wifiNet?.socketFactory?.createSocket() ?: Socket()
+                            } catch (_: Throwable) {
+                                Socket()
+                            }
+                            try { wifiNet?.bindSocket(sock) } catch (_: Throwable) {}
+                            sock.connect(InetSocketAddress(h, p), timeoutMs)
+                            found.add(DiscoveredWifiEndpoint(h, p, "Found"))
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        try { sock?.close() } catch (_: Throwable) {}
+                        latch.countDown()
+                    }
+                }
+            }
+        }
+        try { latch.await(4, TimeUnit.SECONDS) } catch (_: Throwable) {}
+        pool.shutdownNow()
+        return sortEndpoints(found)
+    }
+
+    private fun sortEndpoints(found: List<DiscoveredWifiEndpoint>): List<DiscoveredWifiEndpoint> =
+        found.distinctBy { it.host to it.port }.sortedWith(compareBy<DiscoveredWifiEndpoint> {
+            when (it.port) {
+                8899 -> 0
+                502 -> 1
+                9999 -> 2
+                8088 -> 3
+                10000 -> 4
+                15000 -> 5
+                else -> 6
+            }
+        }.thenBy { if (it.host == "10.10.100.254") 1 else 0 })
+
+    private fun discoverWifiEndpoints(
+        priorityHosts: List<String> = emptyList(),
+        ports: List<Int> = EpeverProtocol.CORE_WIFI_PORTS,
+        timeoutMs: Int = 300,
+    ): List<DiscoveredWifiEndpoint> {
         val found = CopyOnWriteArrayList<DiscoveredWifiEndpoint>()
         try {
             val wifiNet = findWifiNetwork()
@@ -738,8 +825,7 @@ class EpeverManager(private val context: Context) {
                 for (hostNum in 1..254) hosts.add("192.168.1.$hostNum")
             }
 
-            val ports = EpeverProtocol.COMMON_WIFI_PORTS
-            val pool = Executors.newFixedThreadPool(36)
+            val pool = Executors.newFixedThreadPool(64)
             val latch = CountDownLatch(hosts.size)
 
             for (h in hosts) {
@@ -754,7 +840,8 @@ class EpeverManager(private val context: Context) {
                                 } catch (_: Throwable) {
                                     Socket()
                                 }
-                                sock.connect(InetSocketAddress(h, p), 450)
+                                try { wifiNet?.bindSocket(sock) } catch (_: Throwable) {}
+                                sock.connect(InetSocketAddress(h, p), timeoutMs)
                                 found.add(DiscoveredWifiEndpoint(h, p, "Found"))
                             } catch (_: Throwable) {
                             } finally {
@@ -769,22 +856,12 @@ class EpeverManager(private val context: Context) {
                     }
                 }
             }
-            latch.await(10, TimeUnit.SECONDS)
+            latch.await(15, TimeUnit.SECONDS)
             pool.shutdownNow()
         } catch (_: Throwable) {
         }
 
-        return found.sortedWith(compareBy<DiscoveredWifiEndpoint> {
-            when (it.port) {
-                8899 -> 0
-                9999 -> 1
-                8088 -> 2
-                502 -> 3
-                10000 -> 4
-                15000 -> 5
-                else -> 6
-            }
-        }.thenBy { if (it.host == "10.10.100.254") 1 else 0 })
+        return sortEndpoints(found)
     }
 
     private data class ProbeMatch(
@@ -792,6 +869,7 @@ class EpeverManager(private val context: Context) {
         val profile: String,
         val slaveId: Int,
         val fc: Int = EpeverProtocol.FC_READ_INPUT_REGS,
+        val usedWake: Boolean = false,
     )
 
     private data class ProbeOutcome(
@@ -900,14 +978,15 @@ class EpeverManager(private val context: Context) {
         }
         val slavePref = _state.value.slavePref
         val fastSlaves = if (slavePref > 0) listOf(slavePref) else listOf(1, 10, 4, 3)
-        val extraSlaves = if (slavePref > 0) emptyList() else listOf(2, 5)
+        val extraSlaves = if (slavePref > 0) emptyList() else listOf(2, 5, 255)
 
         var sawBytes = false
         var sawNonModbus = false
 
+        // IMPORTANT: Try clean Modbus WITHOUT wake magic FIRST so adapters that drop/reset on unknown bytes respond cleanly!
         val plans = listOf(
-            Triple(true, primaryWire, fastSlaves),
-            Triple(false, primaryWire, fastSlaves + extraSlaves),
+            Triple(false, primaryWire, fastSlaves),
+            Triple(true, primaryWire, fastSlaves + extraSlaves),
             Triple(false, altWire, fastSlaves),
         )
 
@@ -916,63 +995,64 @@ class EpeverManager(private val context: Context) {
             var socket: Socket? = null
             try {
                 socket = openWifiSocket(host, port)
-                socket.soTimeout = 750
+                socket.soTimeout = 1_100
                 wifiSocket = socket
                 val input = socket.getInputStream()
                 val output = socket.getOutputStream()
 
-                // Passively listen first on initial attempt so we never collide with a stick heartbeat
                 if (doWake) {
                     if (peekPassiveBytes(input, 350L) > 0) sawBytes = true
                     if (sendWakeFrameAndPeek(input, output) > 0) sawBytes = true
+                } else {
+                    if (peekPassiveBytes(input, 200L) > 0) sawBytes = true
                 }
 
                 // Read Device Identification (strictly read-only 0x2B/0x0E)
                 for (s in slaves) {
-                    if (!wifiRunning.get() || socket.isClosed) return ProbeOutcome(null, sawBytes, sawNonModbus)
-                    val (idRes, gotRaw) = queryWifiDeviceIdDetailed(input, output, wire, s, timeoutMs = 550L)
+                    if (!wifiRunning.get() || socket.isClosed) break
+                    val (idRes, gotRaw) = queryWifiDeviceIdDetailed(input, output, wire, s, timeoutMs = 1_000L)
                     if (gotRaw > 0) sawBytes = true
                     if (idRes is ModbusParseResult.DeviceId) {
                         val inferred = EpeverProtocol.inferProfileFromModel(idRes.model)
                         val prof = if (profPref != "auto") profPref else (inferred ?: "upower")
-                        return ProbeOutcome(ProbeMatch(wire, prof, s), sawBytes = true, sawNonModbus = false)
+                        return ProbeOutcome(ProbeMatch(wire, prof, s, usedWake = doWake), sawBytes = true, sawNonModbus = false)
                     }
                     if (idRes is ModbusParseResult.Exception) {
                         val prof = detectWorkingProfile(input, output, wire, s, profileCandidates) ?: profileCandidates.first()
-                        return ProbeOutcome(ProbeMatch(wire, prof, s), sawBytes = true, sawNonModbus = false)
+                        return ProbeOutcome(ProbeMatch(wire, prof, s, usedWake = doWake), sawBytes = true, sawNonModbus = false)
                     }
                     if (gotRaw >= 4) sawNonModbus = true
                 }
 
-                // Probe key UPower-Hi & Tracer input registers (plus Holding FC 0x03 fallback on primary)
+                // Probe key UPower-Hi & Tracer input registers (plus Holding FC 0x03 fallback)
                 for (s in slaves) {
-                    if (!wifiRunning.get() || socket.isClosed) return ProbeOutcome(null, sawBytes, sawNonModbus)
+                    if (!wifiRunning.get() || socket.isClosed) break
                     for (p in profileCandidates) {
-                        val probeList = EpeverProtocol.probeBatchesFor(p).take(if (doWake) 2 else 1)
+                        val probeList = EpeverProtocol.probeBatchesFor(p).take(2)
                         for (batch in probeList) {
-                            val (res, gotRaw) = queryWifiBatchDetailed(input, output, wire, s, batch.startAddr, batch.qty, timeoutMs = 650L)
+                            val (res, gotRaw) = queryWifiBatchDetailed(input, output, wire, s, batch.startAddr, batch.qty, timeoutMs = 1_100L)
                             if (gotRaw > 0) sawBytes = true
                             if (res is ModbusParseResult.Ok) {
-                                return ProbeOutcome(ProbeMatch(wire, p, s), sawBytes = true, sawNonModbus = false)
+                                return ProbeOutcome(ProbeMatch(wire, p, s, usedWake = doWake), sawBytes = true, sawNonModbus = false)
                             }
                             if (res is ModbusParseResult.Exception) {
                                 val prof = detectWorkingProfile(input, output, wire, s, profileCandidates) ?: p
-                                return ProbeOutcome(ProbeMatch(wire, prof, s), sawBytes = true, sawNonModbus = false)
+                                return ProbeOutcome(ProbeMatch(wire, prof, s, usedWake = doWake), sawBytes = true, sawNonModbus = false)
                             }
                             if (gotRaw >= 4) sawNonModbus = true
                         }
                     }
-                    if (wire == primaryWire && !doWake && s in fastSlaves) {
+                    if (wire == primaryWire && s in fastSlaves) {
                         val p = profileCandidates.first()
                         val batch = EpeverProtocol.probeBatchesFor(p).first()
                         val (res, gotRaw) = queryWifiBatchDetailed(
                             input, output, wire, s, batch.startAddr, batch.qty,
-                            timeoutMs = 650L,
+                            timeoutMs = 1_000L,
                             fc = EpeverProtocol.FC_READ_HOLDING_REGS,
                         )
                         if (gotRaw > 0) sawBytes = true
                         if (res is ModbusParseResult.Ok) {
-                            return ProbeOutcome(ProbeMatch(wire, p, s, EpeverProtocol.FC_READ_HOLDING_REGS), sawBytes = true, sawNonModbus = false)
+                            return ProbeOutcome(ProbeMatch(wire, p, s, EpeverProtocol.FC_READ_HOLDING_REGS, usedWake = doWake), sawBytes = true, sawNonModbus = false)
                         }
                     }
                 }
@@ -1031,12 +1111,25 @@ class EpeverManager(private val context: Context) {
             )
         }
         executor.execute {
-            val matched = tryConnectAndProbe(targetHost, targetPort).match
+            val outcome = tryConnectAndProbe(targetHost, targetPort)
+            val matched = outcome.match
             if (matched != null) {
-                val (wire, profile, slave, fc) = matched
-                runWifiPollLoop(targetHost, targetPort, wire, profile, slave, fc)
-            } else {
+                val (wire, profile, slave, fc, usedWake) = matched
+                runWifiPollLoop(targetHost, targetPort, wire, profile, slave, fc, usedWake)
+            } else if (host == null) {
                 autoConnectWifi()
+            } else {
+                wifiRunning.set(false)
+                _state.update {
+                    it.copy(
+                        connState = "Failed",
+                        statusNote = if (outcome.sawBytes) {
+                            "Device at $targetHost:$targetPort replied with unrecognized data. Close Solar Guardian app or check port."
+                        } else {
+                            "Could not reach inverter at $targetHost:$targetPort. Check address, port, and WiFi connection."
+                        },
+                    )
+                }
             }
         }
     }
@@ -1102,9 +1195,10 @@ class EpeverManager(private val context: Context) {
         } catch (_: Throwable) {
             Socket()
         }
+        try { wifiNet?.bindSocket(socket) } catch (_: Throwable) {}
         socket.tcpNoDelay = true
-        socket.soTimeout = 1_500
-        socket.connect(InetSocketAddress(host, port), 2_500)
+        socket.soTimeout = 1_800
+        socket.connect(InetSocketAddress(host, port), 2_800)
         return socket
     }
 
@@ -1191,6 +1285,7 @@ class EpeverManager(private val context: Context) {
         initialProfile: String,
         initialSlave: Int,
         initialFc: Int = EpeverProtocol.FC_READ_INPUT_REGS,
+        usedWake: Boolean = false,
     ) {
         val activeWire: String = initialWire
         var activeProfile: String = initialProfile
@@ -1212,7 +1307,7 @@ class EpeverManager(private val context: Context) {
                     }
                     socket = openWifiSocket(host, port)
                     wifiSocket = socket
-                    if (_state.value.sendWakeInit) {
+                    if (usedWake && _state.value.sendWakeInit) {
                         sendWakeFrame(socket.getInputStream(), socket.getOutputStream())
                     }
                     attempt = 0

@@ -81,6 +81,7 @@ import com.jkbms.monitor.ui.PanelBg
 import com.jkbms.monitor.ui.RemoteTab
 import com.jkbms.monitor.ui.SettingsTab
 import com.jkbms.monitor.ui.SubPanelBg
+import com.jkbms.monitor.ui.Usage10Tab
 import com.jkbms.monitor.ui.WarnAmber
 
 class MainActivity : ComponentActivity() {
@@ -170,6 +171,27 @@ class MainActivity : ComponentActivity() {
                         },
                         onExportCsv = { shareText("jk-bms-log.csv", svc.exportCsvString()) },
                         onExportJson = { shareText("jk-bms-backup.json", svc.exportBackupJsonString()) },
+                        onSetUsage10Notif = { enabled ->
+                            svc.setUsage10NotifEnabled(enabled)
+                            Toast.makeText(
+                                this,
+                                if (enabled) "10% consumption alerts ON" else "10% consumption alerts OFF",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        onResetUsage10Window = {
+                            svc.resetActive10Window()
+                            Toast.makeText(this, "Active 10% window reset", Toast.LENGTH_SHORT).show()
+                        },
+                        onClearUsage10History = {
+                            svc.clearUsage10History()
+                            Toast.makeText(this, "10% usage history cleared", Toast.LENGTH_SHORT).show()
+                        },
+                        onTestUsage10Notif = {
+                            svc.sendTestUsage10Notification()
+                            Toast.makeText(this, "10% test alert sent", Toast.LENGTH_SHORT).show()
+                        },
+                        onExportUsage10Csv = { shareText("jk-bms-10pct-usage.csv", svc.exportUsage10CsvString()) },
                         onStartRemoteHost = {
                             svc.startRemoteHost()
                             Toast.makeText(this, "Remote hosting enabled", Toast.LENGTH_SHORT).show()
@@ -313,6 +335,11 @@ private fun BmsRootScreen(
     onCopyCfWorker: () -> Unit,
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
+    onSetUsage10Notif: (Boolean) -> Unit,
+    onResetUsage10Window: () -> Unit,
+    onClearUsage10History: () -> Unit,
+    onTestUsage10Notif: () -> Unit,
+    onExportUsage10Csv: () -> Unit,
     onStartRemoteHost: () -> Unit,
     onStartRemoteWatch: (String) -> Unit,
     onStopRemote: () -> Unit,
@@ -388,13 +415,25 @@ private fun BmsRootScreen(
         bottomBar = {
             if (activeSource == 0) {
                 NavigationBar(containerColor = PanelBg) {
-                val tabs = listOf("Live" to "L", "Health" to "H", "Alerts" to "A", "History" to "D", "Remote" to "R", "Settings" to "S")
+                val tabs = listOf(
+                    "Live" to "L",
+                    "Hlth" to "H",
+                    "10%" to "%",
+                    "Alrt" to "A",
+                    "Hist" to "D",
+                    "Sync" to "R",
+                    "About" to "S",
+                )
                 tabs.forEachIndexed { idx, (label, badge) ->
-                    val dot = if (idx == 2 && state.warnings.isNotEmpty()) "${state.warnings.size}" else badge
+                    val dot = when {
+                        idx == 2 && state.usage10Blocks.isNotEmpty() -> "${state.usage10Blocks.size}"
+                        idx == 3 && state.warnings.isNotEmpty() -> "${state.warnings.size}"
+                        else -> badge
+                    }
                     val iconColor = when {
-                        idx == 2 && state.warnings.isNotEmpty() -> BadRed
-                        idx == 4 && state.remoteMode == "viewer" -> InfoBlue
-                        idx == 4 && state.remoteMode == "host" -> GoodGreen
+                        idx == 3 && state.warnings.isNotEmpty() -> BadRed
+                        idx == 5 && state.remoteMode == "viewer" -> InfoBlue
+                        idx == 5 && state.remoteMode == "host" -> GoodGreen
                         tab == idx -> AccentTeal
                         else -> InkMuted
                     }
@@ -404,6 +443,7 @@ private fun BmsRootScreen(
                         icon = {
                             Text(
                                 dot,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = iconColor,
                             )
@@ -411,8 +451,8 @@ private fun BmsRootScreen(
                         label = {
                             Text(
                                 label,
-                                fontSize = 10.sp,
-                                lineHeight = 11.sp,
+                                fontSize = 9.sp,
+                                lineHeight = 10.sp,
                                 letterSpacing = 0.sp,
                                 maxLines = 1,
                                 softWrap = false,
@@ -565,24 +605,38 @@ private fun BmsRootScreen(
                         onOpenAod = { showAod = true },
                         onAnchorActual = onAnchorActual,
                         onResetActual = onResetActual,
-                        onGoAlerts = { tab = 2 },
-                        onGoRemote = { tab = 4 },
+                        onGoAlerts = { tab = 3 },
+                        onGoRemote = { tab = 5 },
                         onResetDriftTimers = onResetDriftTimers,
                     )
                     1 -> HealthTab(state = state)
-                    2 -> AlertsTab(
+                    2 -> Usage10Tab(
+                        state = state,
+                        onToggleNotif = { enabled ->
+                            if (enabled) ensureNotifPermission()
+                            onSetUsage10Notif(enabled)
+                        },
+                        onTestNotif = {
+                            ensureNotifPermission()
+                            onTestUsage10Notif()
+                        },
+                        onResetActive = onResetUsage10Window,
+                        onClearHistory = onClearUsage10History,
+                        onExportCsv = onExportUsage10Csv,
+                    )
+                    3 -> AlertsTab(
                         state = state,
                         onUpdateNotify = onSaveNotify,
                         onTestAlert = onTestAlert,
                         onAcknowledge = onAcknowledge,
                         onClearHistory = onClearAlerts,
                     )
-                    3 -> HistoryTab(
+                    4 -> HistoryTab(
                         state = state,
                         onExportCsv = onExportCsv,
                         onClearDays = onClearDays,
                     )
-                    4 -> RemoteTab(
+                    5 -> RemoteTab(
                         state = state,
                         onStartRemoteHost = onStartRemoteHost,
                         onStartRemoteWatch = { code ->
@@ -604,7 +658,7 @@ private fun BmsRootScreen(
                         },
                         onGoLive = { tab = 0 },
                     )
-                    5 -> SettingsTab()
+                    6 -> SettingsTab()
                 }
             }
         }

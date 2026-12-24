@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -279,6 +281,97 @@ fun EpeverTab(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                        }
+                    }
+
+                    // Collapsed-by-default manual address & port fallback for strict WiFi networks
+                    var showManual by remember { mutableStateOf(false) }
+                    var hostInput by remember(state.wifiHost) {
+                        mutableStateOf(state.wifiHost.ifBlank { "10.10.100.254" })
+                    }
+                    var portInput by remember(state.wifiPort) {
+                        mutableStateOf((if (state.wifiPort > 0) state.wifiPort else 8899).toString())
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SubPanelBg, RoundedCornerShape(7.dp))
+                            .border(0.9.dp, if (showManual) InfoBlue.copy(alpha = 0.6f) else BorderCol, RoundedCornerShape(7.dp))
+                            .clickable { showManual = !showManual }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            if (showManual) "Hide Manual Connect" else "Manual Connect (Address & Port)",
+                            color = if (showManual) InfoBlue else InkMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (showManual) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = hostInput,
+                                onValueChange = { hostInput = it },
+                                label = { Text("Address", fontSize = 10.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.7f),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = InfoBlue,
+                                    unfocusedBorderColor = BorderCol,
+                                    focusedTextColor = InkMain,
+                                    unfocusedTextColor = InkMain,
+                                    focusedLabelColor = InfoBlue,
+                                    unfocusedLabelColor = InkMuted,
+                                    focusedContainerColor = SubPanelBg,
+                                    unfocusedContainerColor = SubPanelBg,
+                                ),
+                            )
+                            OutlinedTextField(
+                                value = portInput,
+                                onValueChange = { v -> portInput = v.filter { it.isDigit() }.take(5) },
+                                label = { Text("Port", fontSize = 10.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.9f),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = InfoBlue,
+                                    unfocusedBorderColor = BorderCol,
+                                    focusedTextColor = InkMain,
+                                    unfocusedTextColor = InkMain,
+                                    focusedLabelColor = InfoBlue,
+                                    unfocusedLabelColor = InkMuted,
+                                    focusedContainerColor = SubPanelBg,
+                                    unfocusedContainerColor = SubPanelBg,
+                                ),
+                            )
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Button(
+                            onClick = {
+                                val h = hostInput.trim()
+                                val p = portInput.toIntOrNull()?.coerceIn(1, 65535) ?: 8899
+                                if (h.isNotBlank()) onConnectWifi(h, p, "auto")
+                            },
+                            enabled = hostInput.trim().isNotBlank() && !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.fillMaxWidth().height(34.dp),
+                            shape = RoundedCornerShape(7.dp),
+                        ) {
+                            Text(
+                                "Connect",
+                                color = Color(0xFF060A12),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
                 }
