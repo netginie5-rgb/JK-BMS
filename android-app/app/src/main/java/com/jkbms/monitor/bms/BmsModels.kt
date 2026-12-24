@@ -255,6 +255,12 @@ data class ScannedBms(
     val rssi: Int,
 )
 
+data class SavedRemoteDevice(
+    val streamId: String,
+    val label: String,
+    val lastUsedMs: Long,
+)
+
 val USAGE_STEPS = listOf(
     5, 10, 15, 20, 25, 30, 35, 40, 45, 50,
     55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
@@ -341,6 +347,10 @@ data class BmsUiState(
     val remoteMode: String = "off", // off | host | viewer
     val remoteHostId: String = "",
     val remoteWatchId: String = "",
+    val remotePin: String = "",
+    val remotePinExpiresAtMs: Long = 0L,
+    val remotePinStatus: String = "",
+    val savedRemoteDevices: List<SavedRemoteDevice> = emptyList(),
     val remoteStatus: String = "Off",
     val remoteLastSyncMs: Long = 0L,
     val remoteHostPlatform: String = "",

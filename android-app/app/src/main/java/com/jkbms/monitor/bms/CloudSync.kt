@@ -22,8 +22,10 @@ object CloudSync {
     private const val WEB_WATCH_BASE = "https://ais-pre-ltxvikr2ktqb5syqbyjcd5-732358327724.asia-southeast1.run.app"
 
     private val STREAM_REGEX = Regex("^[a-zA-Z0-9_-]{16,64}$")
+    private val PIN_REGEX = Regex("^[0-9]{6}$")
     private val ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     private val RNG = SecureRandom()
+    const val PIN_TTL_MS = 30L * 60L * 1000L
 
     data class RemoteSnapshot(
         val reading: BmsReading,
@@ -54,10 +56,26 @@ object CloudSync {
         val seq: Long = 0L,
     )
 
+    fun normalizePin(raw: String): String =
+        raw.filter { it.isDigit() }
+
+    fun isValidPin(raw: String): Boolean {
+        val cleaned = raw.trim().replace(" ", "").replace("-", "")
+        return PIN_REGEX.matches(cleaned)
+    }
+
+    fun formatPin(pin: String): String =
+        if (pin.length == 6) "${pin.substring(0, 3)} ${pin.substring(3, 6)}" else pin
+
+    fun generatePin(): String =
+        String.format(java.util.Locale.US, "%06d", RNG.nextInt(1_000_000))
+
     fun normalizeStreamId(raw: String): String {
         val cleaned = raw.trim().trim('"', '\'', '<', '>', '`')
-        val watchMatch = Regex("[?&]watch=([a-zA-Z0-9_-]{16,64})").find(cleaned)
-        if (watchMatch != null) return watchMatch.groupValues[1]
+        val paramMatch = Regex("[?&](?:watch|code)=([a-zA-Z0-9_-]{16,64})").find(cleaned)
+        if (paramMatch != null) return paramMatch.groupValues[1]
+        val pathMatch = Regex("jkbms://w/([a-zA-Z0-9_-]{16,64})").find(cleaned)
+        if (pathMatch != null) return pathMatch.groupValues[1]
         return cleaned
     }
 
@@ -74,8 +92,112 @@ object CloudSync {
     fun buildWatchUrl(streamId: String): String =
         "$WEB_WATCH_BASE/?watch=${normalizeStreamId(streamId)}"
 
+    fun buildDeepLink(streamId: String): String =
+        "jkbms://watch?code=${normalizeStreamId(streamId)}"
+
     private fun docUrl(streamId: String): String =
         "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$DATABASE_ID/documents/bms_streams/${streamId.trim()}?key=$API_KEY"
+
+    private fun pinDocUrl(pin: String): String =
+        "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$DATABASE_ID/documents/pairing_codes/${pin.trim()}?key=$API_KEY"
+
+    fun publishPairingPinAsync(
+        pin: String,
+        streamId: String,
+        deviceName: String,
+        onDone: (Boolean, String, Long, String) -> Unit,
+    ) {
+        val cleanPin = normalizePin(pin)
+        val cleanId = normalizeStreamId(streamId)
+        if (!PIN_REGEX.matches(cleanPin) || !isValidStreamId(cleanId)) {
+            onDone(false, cleanPin, 0L, "Invalid PIN or stream ID")
+            return
+        }
+        thread(name = "jk-pin-push") {
+            var conn: HttpURLConnection? = null
+            try {
+                val nowMs = System.currentTimeMillis()
+                val expiresAtMs = nowMs + PIN_TTL_MS
+                val fields = JSONObject().apply {
+                    put("pin", strField(cleanPin, 6))
+                    put("streamId", strField(cleanId, 64))
+                    put("deviceName", strField(deviceName.ifBlank { "JK BMS" }, 48))
+                    put("expiresAtMs", intField(expiresAtMs, 0L, 9_999_999_999_999L))
+                    put("updatedAtMs", intField(nowMs, 0L, 9_999_999_999_999L))
+                }
+                val body = JSONObject().put("fields", fields).toString()
+                conn = (URL(pinDocUrl(cleanPin)).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "PATCH"
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                }
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    onDone(true, cleanPin, expiresAtMs, "Ready (30m)")
+                } else {
+                    onDone(false, cleanPin, 0L, "HTTP $code")
+                }
+            } catch (e: Throwable) {
+                onDone(false, cleanPin, 0L, e.message?.take(48) ?: "Network error")
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    fun resolvePairingPinAsync(
+        rawPin: String,
+        onDone: (String?, String, String) -> Unit,
+    ) {
+        val cleanPin = normalizePin(rawPin)
+        if (!PIN_REGEX.matches(cleanPin)) {
+            onDone(null, "", "PIN must be 6 digits")
+            return
+        }
+        thread(name = "jk-pin-pull") {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(pinDocUrl(cleanPin)).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                }
+                val code = conn.responseCode
+                if (code == 404) {
+                    onDone(null, "", "PIN not found — tap New PIN on Host")
+                    return@thread
+                }
+                if (code !in 200..299) {
+                    onDone(null, "", "HTTP $code")
+                    return@thread
+                }
+                val text = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+                val fields = JSONObject(text).optJSONObject("fields") ?: run {
+                    onDone(null, "", "Empty PIN record")
+                    return@thread
+                }
+                val sid = readStr(fields, "streamId")
+                val name = readStr(fields, "deviceName", "JK BMS")
+                val expMs = readNum(fields, "expiresAtMs", 0.0).toLong()
+                if (!isValidStreamId(sid)) {
+                    onDone(null, "", "Invalid PIN target")
+                    return@thread
+                }
+                if (expMs > 0L && System.currentTimeMillis() > expMs + 60_000L) {
+                    onDone(null, "", "PIN expired — tap New PIN on Host")
+                    return@thread
+                }
+                onDone(sid, name, "Connected via PIN")
+            } catch (e: Throwable) {
+                onDone(null, "", e.message?.take(48) ?: "Network error")
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
 
     private fun clampD(v: Double, lo: Double, hi: Double): Double =
         if (v.isFinite()) min(hi, max(lo, v)) else lo

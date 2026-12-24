@@ -58,6 +58,56 @@ class BmsStorage(context: Context) {
         )
     }
 
+    fun saveRemotePin(pin: String, expiresAtMs: Long) {
+        prefs.edit()
+            .putString("remote_host_pin", pin)
+            .putLong("remote_host_pin_expires_ms", expiresAtMs)
+            .apply()
+    }
+
+    fun loadRemotePin(): Pair<String, Long> {
+        val pin = prefs.getString("remote_host_pin", "") ?: ""
+        val exp = prefs.getLong("remote_host_pin_expires_ms", 0L)
+        return pin to exp
+    }
+
+    fun saveSavedRemoteDevices(devices: List<SavedRemoteDevice>) {
+        val arr = JSONArray()
+        devices.take(10).forEach { d ->
+            arr.put(
+                JSONObject()
+                    .put("id", d.streamId)
+                    .put("label", d.label.take(48))
+                    .put("ts", d.lastUsedMs),
+            )
+        }
+        prefs.edit().putString("saved_remote_devices", arr.toString()).apply()
+    }
+
+    fun loadSavedRemoteDevices(): List<SavedRemoteDevice> {
+        val raw = prefs.getString("saved_remote_devices", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").trim()
+                    if (id.length in 16..64) {
+                        add(
+                            SavedRemoteDevice(
+                                streamId = id,
+                                label = o.optString("label", "JK BMS").ifBlank { "JK BMS" },
+                                lastUsedMs = o.optLong("ts", 0L),
+                            ),
+                        )
+                    }
+                }
+            }.sortedByDescending { it.lastUsedMs }.take(10)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     fun saveSettings(s: BmsSettings) {
         val o = JSONObject().apply {
             put("cellCount", s.cellCount); put("capacityAh", s.capacityAh)

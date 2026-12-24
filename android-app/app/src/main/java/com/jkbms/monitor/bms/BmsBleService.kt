@@ -320,10 +320,14 @@ class BmsBleService : Service() {
 
         val remoteCfg = storage.loadRemoteConfig()
         val hostId = if (CloudSync.isValidStreamId(remoteCfg.hostId)) remoteCfg.hostId else CloudSync.generateStreamId()
+        val (savedPin, savedPinExp) = storage.loadRemotePin()
+        val savedDevices = storage.loadSavedRemoteDevices()
         remoteHostSeq = remoteCfg.hostSeq
         if (remoteCfg.hostId != hostId) {
             storage.saveRemoteConfig(remoteCfg.copy(hostId = hostId))
         }
+        val activePin = if (savedPin.isNotBlank() && savedPinExp > System.currentTimeMillis()) savedPin else ""
+        val activePinExp = if (activePin.isNotBlank()) savedPinExp else 0L
 
         _state.value = BmsUiState(
             deviceAddress = lastDev?.first.orEmpty(),
@@ -360,6 +364,10 @@ class BmsBleService : Service() {
             remoteMode = remoteCfg.mode,
             remoteHostId = hostId,
             remoteWatchId = remoteCfg.watchId,
+            remotePin = activePin,
+            remotePinExpiresAtMs = activePinExp,
+            remotePinStatus = if (activePin.isNotBlank()) "Ready" else "",
+            savedRemoteDevices = savedDevices,
             remoteIntervalSec = remoteCfg.intervalSec,
             remoteSeq = remoteHostSeq,
             remoteHourlyNotifEnabled = remoteCfg.hourlyNotifEnabled,
@@ -1045,11 +1053,64 @@ class BmsBleService : Service() {
                 if (advanced && !isStale) {
                     updateUsageTrackers(snap.reading, "Remote")
                 }
+                rememberSavedRemoteDevice(watchId, snap.deviceName.ifBlank { "JK BMS" })
             } else {
                 _state.update { cur ->
                     if (cur.remoteMode != "viewer") cur
                     else cur.copy(remoteStatus = msg, remoteDiag = msg)
                 }
+            }
+        }
+    }
+
+    private fun rememberSavedRemoteDevice(streamId: String, label: String) {
+        val cleanId = CloudSync.normalizeStreamId(streamId)
+        if (!CloudSync.isValidStreamId(cleanId)) return
+        val cleanLabel = label.ifBlank { "JK BMS" }.take(48)
+        val now = System.currentTimeMillis()
+        val existingList = _state.value.savedRemoteDevices
+        val head = existingList.firstOrNull()
+        if (head != null && head.streamId == cleanId && head.label == cleanLabel && now - head.lastUsedMs < 300_000L) {
+            return
+        }
+        val updated = (listOf(SavedRemoteDevice(cleanId, cleanLabel, now)) +
+            existingList.filterNot { it.streamId == cleanId })
+            .take(10)
+        storage.saveSavedRemoteDevices(updated)
+        _state.update { it.copy(savedRemoteDevices = updated) }
+    }
+
+    fun removeSavedRemoteDevice(streamId: String) {
+        val updated = _state.value.savedRemoteDevices.filterNot { it.streamId == streamId }
+        storage.saveSavedRemoteDevices(updated)
+        _state.update { it.copy(savedRemoteDevices = updated) }
+    }
+
+    fun generateOrRefreshPairingPin(forceNew: Boolean = false, retriesLeft: Int = 2) {
+        val cur = _state.value
+        val hostId = if (CloudSync.isValidStreamId(cur.remoteHostId)) cur.remoteHostId else CloudSync.generateStreamId()
+        val devName = cur.deviceName.ifBlank { "JK BMS" }
+        val now = System.currentTimeMillis()
+        val pin = if (!forceNew && cur.remotePin.length == 6 && cur.remotePinExpiresAtMs > now + 120_000L) {
+            cur.remotePin
+        } else {
+            CloudSync.generatePin()
+        }
+        _state.update { it.copy(remotePinStatus = "Creating PIN…") }
+        CloudSync.publishPairingPinAsync(pin, hostId, devName) { ok, publishedPin, expMs, msg ->
+            if (ok) {
+                storage.saveRemotePin(publishedPin, expMs)
+                _state.update {
+                    it.copy(
+                        remotePin = publishedPin,
+                        remotePinExpiresAtMs = expMs,
+                        remotePinStatus = msg,
+                    )
+                }
+            } else if (retriesLeft > 0 && msg.contains("403")) {
+                generateOrRefreshPairingPin(forceNew = true, retriesLeft = retriesLeft - 1)
+            } else {
+                _state.update { it.copy(remotePinStatus = "PIN error: $msg") }
             }
         }
     }
@@ -1073,6 +1134,7 @@ class BmsBleService : Service() {
                 remoteDiag = if (it.reading != null) "Sending first snapshot…" else "Connect JK BMS over Bluetooth to publish",
             )
         }
+        generateOrRefreshPairingPin(forceNew = false)
         cur.reading?.let { r ->
             pushRemoteNow(
                 hostId, r, cur.settings, cur.warnings, cur.severity, cur.etaText,
@@ -1081,12 +1143,46 @@ class BmsBleService : Service() {
         }
     }
 
-    fun startRemoteWatch(rawCode: String): Boolean {
-        val code = CloudSync.normalizeStreamId(rawCode)
+    fun startRemoteWatch(rawInput: String, onResolved: ((Boolean, String) -> Unit)? = null): Boolean {
+        val trimmed = rawInput.trim()
+        if (CloudSync.isValidPin(trimmed)) {
+            val pin = CloudSync.normalizePin(trimmed)
+            _state.update {
+                it.copy(
+                    remoteStatus = "Looking up PIN…",
+                    remoteDiag = "Resolving PIN ${CloudSync.formatPin(pin)}…",
+                )
+            }
+            CloudSync.resolvePairingPinAsync(pin) { streamId, devName, msg ->
+                if (streamId != null) {
+                    rememberSavedRemoteDevice(streamId, devName.ifBlank { "JK BMS" })
+                    startRemoteWatchStream(streamId)
+                    onResolved?.invoke(true, "Connected to ${devName.ifBlank { "JK BMS" }}")
+                } else {
+                    _state.update {
+                        it.copy(
+                            remoteStatus = msg,
+                            remoteDiag = msg,
+                        )
+                    }
+                    onResolved?.invoke(false, msg)
+                }
+            }
+            return true
+        }
+        val code = CloudSync.normalizeStreamId(trimmed)
         if (!CloudSync.isValidStreamId(code)) {
-            _state.update { it.copy(remoteStatus = "Invalid code (16–64 chars)", remoteDiag = "Paste jk-… code or watch link") }
+            val err = "Enter a 6-digit PIN, code (jk-...), or share link"
+            _state.update { it.copy(remoteStatus = "Invalid code", remoteDiag = err) }
+            onResolved?.invoke(false, err)
             return false
         }
+        startRemoteWatchStream(code)
+        onResolved?.invoke(true, "Watching remote BMS…")
+        return true
+    }
+
+    private fun startRemoteWatchStream(code: String) {
         disconnectUser()
         lastRemotePullMs = 0L
         lastRemoteSeenSeq = -1L
@@ -1113,7 +1209,6 @@ class BmsBleService : Service() {
         }
         promoteToForeground()
         pullRemoteNow(code)
-        return true
     }
 
     fun stopRemote() {

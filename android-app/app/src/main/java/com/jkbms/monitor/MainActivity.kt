@@ -88,11 +88,14 @@ class MainActivity : ComponentActivity() {
     private val serviceState = mutableStateOf<BmsBleService?>(null)
     private var bound = false
     private var keepAwakeState = mutableStateOf(false)
+    private val pendingDeepLinkCode = mutableStateOf<String?>(null)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            serviceState.value = (binder as BmsBleService.LocalBinder).getService()
+            val svc = (binder as BmsBleService.LocalBinder).getService()
+            serviceState.value = svc
             bound = true
+            consumePendingDeepLink(svc)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -101,8 +104,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun extractDeepLinkCode(intent: Intent?): String? {
+        val raw = intent?.dataString ?: return null
+        val code = CloudSync.normalizeStreamId(raw)
+        return if (CloudSync.isValidStreamId(code)) code else null
+    }
+
+    private fun consumePendingDeepLink(svc: BmsBleService) {
+        val code = pendingDeepLinkCode.value ?: return
+        pendingDeepLinkCode.value = null
+        svc.startRemoteWatch(code) { ok, msg ->
+            runOnUiThread {
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val code = extractDeepLinkCode(intent) ?: return
+        val svc = serviceState.value
+        if (svc != null) {
+            svc.startRemoteWatch(code) { _, msg ->
+                runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+            }
+        } else {
+            pendingDeepLinkCode.value = code
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingDeepLinkCode.value = extractDeepLinkCode(intent)
         val intent = Intent(this, BmsBleService::class.java)
         startService(intent)
         bindService(intent, connection, Context.BIND_AUTO_CREATE)
@@ -195,15 +229,25 @@ class MainActivity : ComponentActivity() {
                         onExportAllUsageCsv = { shareText("jk-bms-all-steps-usage.csv", svc.exportAllUsageStepsCsvString()) },
                         onStartRemoteHost = {
                             svc.startRemoteHost()
-                            Toast.makeText(this, "Remote hosting enabled", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "Sharing enabled — QR & PIN ready", Toast.LENGTH_SHORT).show()
                         },
-                        onStartRemoteWatch = { code ->
-                            val ok = svc.startRemoteWatch(code)
-                            Toast.makeText(
-                                this,
-                                if (ok) "Watching remote BMS…" else "Enter a valid 16–64 char pairing code",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                        onStartRemoteWatch = { input ->
+                            svc.startRemoteWatch(input) { ok, msg ->
+                                runOnUiThread {
+                                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        onPasteAndWatch = {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+                            if (clipText.isBlank()) {
+                                Toast.makeText(this, "Clipboard is empty — copy a PIN or link first", Toast.LENGTH_SHORT).show()
+                            } else {
+                                svc.startRemoteWatch(clipText) { _, msg ->
+                                    runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+                                }
+                            }
                         },
                         onStopRemote = {
                             svc.stopRemote()
@@ -211,14 +255,26 @@ class MainActivity : ComponentActivity() {
                         },
                         onCopyRemoteCode = { code ->
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("JK BMS Pairing Code", code))
-                            Toast.makeText(this, "Pairing code copied", Toast.LENGTH_SHORT).show()
+                            val label = if (CloudSync.isValidPin(code)) "JK BMS 6-Digit PIN" else "JK BMS Pairing Code"
+                            cm.setPrimaryClip(ClipData.newPlainText(label, code))
+                            Toast.makeText(this, if (CloudSync.isValidPin(code)) "PIN copied" else "Pairing code copied", Toast.LENGTH_SHORT).show()
                         },
                         onShareRemoteLink = { code ->
+                            val pin = svc.state.value.remotePin
+                            val pinValid = pin.length == 6 && svc.state.value.remotePinExpiresAtMs > System.currentTimeMillis()
+                            val pinLine = if (pinValid) "6-Digit PIN: ${CloudSync.formatPin(pin)}\n" else ""
                             shareText(
                                 "JK BMS Remote Monitor",
-                                "Monitor my JK BMS live:\n${CloudSync.buildWatchUrl(code)}\n\nPairing Code (for Android APK): $code",
+                                "Watch my JK BMS live:\n$pinLine\nOne-tap link:\n${CloudSync.buildWatchUrl(code)}\n\nDirect app link:\n${CloudSync.buildDeepLink(code)}\n\nFallback code: $code",
                             )
+                        },
+                        onGeneratePin = {
+                            svc.generateOrRefreshPairingPin(forceNew = true)
+                            Toast.makeText(this, "Generating new 6-digit PIN…", Toast.LENGTH_SHORT).show()
+                        },
+                        onRemoveSavedRemote = { sid ->
+                            svc.removeSavedRemoteDevice(sid)
+                            Toast.makeText(this, "Removed saved device", Toast.LENGTH_SHORT).show()
                         },
                         onSetRemoteInterval = { sec ->
                             svc.setRemoteIntervalSec(sec)
@@ -344,9 +400,12 @@ private fun BmsRootScreen(
     onExportAllUsageCsv: () -> Unit,
     onStartRemoteHost: () -> Unit,
     onStartRemoteWatch: (String) -> Unit,
+    onPasteAndWatch: () -> Unit,
     onStopRemote: () -> Unit,
     onCopyRemoteCode: (String) -> Unit,
     onShareRemoteLink: (String) -> Unit,
+    onGeneratePin: () -> Unit,
+    onRemoveSavedRemote: (String) -> Unit,
     onSetRemoteInterval: (Int) -> Unit,
     onTestRemote: () -> Unit,
     onToggleRemoteHourly: (Boolean) -> Unit,
@@ -647,9 +706,15 @@ private fun BmsRootScreen(
                             ensureNotifPermission()
                             onStartRemoteWatch(code)
                         },
+                        onPasteAndWatch = {
+                            ensureNotifPermission()
+                            onPasteAndWatch()
+                        },
                         onStopRemote = onStopRemote,
                         onCopyRemoteCode = onCopyRemoteCode,
                         onShareRemoteLink = onShareRemoteLink,
+                        onGeneratePin = onGeneratePin,
+                        onRemoveSavedRemote = onRemoveSavedRemote,
                         onSetRemoteInterval = onSetRemoteInterval,
                         onTestRemote = onTestRemote,
                         onToggleRemoteHourly = { enabled ->

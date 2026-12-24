@@ -956,55 +956,381 @@ fun RemoteTab(
     state: BmsUiState,
     onStartRemoteHost: () -> Unit,
     onStartRemoteWatch: (String) -> Unit,
+    onPasteAndWatch: () -> Unit,
     onStopRemote: () -> Unit,
     onCopyRemoteCode: (String) -> Unit,
     onShareRemoteLink: (String) -> Unit,
+    onGeneratePin: () -> Unit,
+    onRemoveSavedRemote: (String) -> Unit,
     onSetRemoteInterval: (Int) -> Unit,
     onTestRemote: () -> Unit,
     onToggleRemoteHourly: (Boolean) -> Unit,
     onSendRemoteHourlyNow: () -> Unit,
     onGoLive: () -> Unit,
 ) {
-    var watchInput by remember(state.remoteWatchId) { mutableStateOf(state.remoteWatchId) }
+    var watchInput by remember(state.remoteWatchId) { mutableStateOf("") }
+    var showFullCode by remember { mutableStateOf(false) }
     val lastSyncLabel = if (state.remoteLastSyncMs > 0L) {
         SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(state.remoteLastSyncMs))
     } else "Never"
+    val pinMinLeft = if (state.remotePin.isNotBlank() && state.remotePinExpiresAtMs > System.currentTimeMillis()) {
+        max(1L, (state.remotePinExpiresAtMs - System.currentTimeMillis() + 59_999L) / 60_000L)
+    } else 0L
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 16.dp),
     ) {
+        // 1) Status + Quick Role Choice
         item {
             PanelCard(borderColor = if (state.remoteMode != "off") InfoBlue.copy(alpha = 0.7f) else BorderCol) {
-                SectionHeader("Remote Monitoring (Cloud Sync)", "${state.remoteMode.uppercase()} · ${state.remoteStatus}")
-                DensePairRow(
-                    "Mode",
-                    when (state.remoteMode) {
-                        "host" -> "Host (Broadcasting)"
-                        "viewer" -> "Viewer (Watching)"
-                        else -> "Off"
-                    },
-                    "Last sync",
-                    lastSyncLabel,
-                    if (state.remoteMode == "host") GoodGreen else if (state.remoteMode == "viewer") InfoBlue else InkMuted,
-                    InkSoft,
-                )
-                if (state.remoteHostPlatform.isNotBlank() && state.remoteMode == "viewer") {
-                    DensePairRow("Host device", state.deviceName.ifBlank { "JK BMS" }, "Platform", state.remoteHostPlatform.uppercase())
+                SectionHeader("Remote Pairing", "${state.remoteMode.uppercase()} · ${state.remoteStatus}")
+                if (state.remoteMode == "off") {
+                    Text(
+                        "Connect two phones in seconds using a 6-digit PIN, camera QR scan, or one-tap link.",
+                        color = InkSoft,
+                        fontSize = 11.5.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = onStartRemoteHost,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text("Share This BMS", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onPasteAndWatch,
+                            colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
+                            modifier = Modifier.weight(1f).height(40.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text("Paste & Connect", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                } else {
+                    DensePairRow(
+                        "Mode",
+                        when (state.remoteMode) {
+                            "host" -> "Sharing (Host)"
+                            "viewer" -> "Watching (Remote)"
+                            else -> "Off"
+                        },
+                        "Last sync",
+                        lastSyncLabel,
+                        if (state.remoteMode == "host") GoodGreen else InfoBlue,
+                        InkSoft,
+                    )
+                    if (state.remoteDiag.isNotBlank()) {
+                        DensePairRow(
+                            "Status",
+                            state.remoteDiag,
+                            "Seq",
+                            if (state.remoteSeq > 0L) "#${state.remoteSeq}" else "–",
+                            InfoBlue,
+                            InkSoft,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (state.remoteMode == "viewer" && state.reading != null) {
+                            Button(
+                                onClick = onGoLive,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
+                                modifier = Modifier.weight(1f).height(36.dp),
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                            ) {
+                                Text("Open Live Data", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                        SmallChipButton("Stop", danger = true, onClick = onStopRemote)
+                    }
                 }
-                if (state.remoteDiag.isNotBlank()) {
-                    DensePairRow("Cloud check", state.remoteDiag, "Seq", if (state.remoteSeq > 0L) "#${state.remoteSeq}" else "–", InfoBlue, InkSoft)
+            }
+        }
+
+        // 2) Saved Remote Devices (1-Tap Reconnect!)
+        if (state.savedRemoteDevices.isNotEmpty() && state.remoteMode != "host") {
+            item {
+                PanelCard(borderColor = AccentAmber.copy(alpha = 0.4f)) {
+                    SectionHeader("Saved Remote Devices", "${state.savedRemoteDevices.size} saved")
+                    state.savedRemoteDevices.forEach { dev ->
+                        val isActive = state.remoteMode == "viewer" && state.remoteWatchId == dev.streamId
+                        val ageLabel = if (dev.lastUsedMs > 0L) {
+                            val mins = max(0L, (System.currentTimeMillis() - dev.lastUsedMs) / 60_000L)
+                            when {
+                                mins < 1L -> "just now"
+                                mins < 60L -> "${mins}m ago"
+                                mins < 1440L -> "${mins / 60L}h ago"
+                                else -> "${mins / 1440L}d ago"
+                            }
+                        } else ""
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                                .background(
+                                    if (isActive) InfoBlue.copy(alpha = 0.14f) else SubPanelBg,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isActive) InfoBlue else BorderCol,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .clickable { onStartRemoteWatch(dev.streamId) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    dev.label,
+                                    color = if (isActive) InfoBlue else InkMain,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    "${dev.streamId.take(10)}…${if (ageLabel.isNotBlank()) " · $ageLabel" else ""}",
+                                    color = InkMuted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    if (isActive) "LIVE" else "Connect",
+                                    color = if (isActive) GoodGreen else AccentAmber,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                )
+                                Text(
+                                    "×",
+                                    color = InkMuted,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clickable { onRemoveSavedRemote(dev.streamId) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
+            }
+        }
+
+        // 3) Connect with 6-Digit PIN, Code, or Link
+        if (state.remoteMode != "host") {
+            item {
+                PanelCard(borderColor = if (state.remoteMode == "viewer") InfoBlue.copy(alpha = 0.65f) else BorderCol) {
+                    SectionHeader("Connect to Another Phone", if (state.remoteMode == "viewer") state.remoteStatus else "Easy Join")
+                    Text(
+                        "Type the 6-digit PIN shown on the Host phone, tap Paste & Connect, or scan the Host QR code with your phone camera.",
+                        color = InkMuted,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = watchInput,
+                        onValueChange = { watchInput = it },
+                        label = { Text("6-digit PIN (e.g. 482 917) or code/link", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { onStartRemoteWatch(watchInput.trim()) },
+                            colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            contentPadding = PaddingValues(vertical = 2.dp),
+                        ) {
+                            Text("Connect", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onPasteAndWatch,
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            contentPadding = PaddingValues(vertical = 2.dp),
+                        ) {
+                            Text("Paste & Connect", color = AccentAmber, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val nextHourlyMin = if (state.remoteHourlyNotifEnabled && state.remoteLastHourlyNotifMs > 0L) {
+                        max(0L, (state.remoteLastHourlyNotifMs + 3_600_000L - System.currentTimeMillis() + 59_999L) / 60_000L)
+                    } else 60L
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SmallChipButton(
+                            if (state.remoteHourlyNotifEnabled) "1h Report ON" else "1h Report OFF",
+                            active = state.remoteHourlyNotifEnabled,
+                        ) { onToggleRemoteHourly(!state.remoteHourlyNotifEnabled) }
+                        if (state.reading != null) {
+                            SmallChipButton("Send Now", onClick = onSendRemoteHourlyNow)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (state.remoteHourlyNotifEnabled && state.remoteMode == "viewer") {
+                            Text(
+                                "Next ${nextHourlyMin}m",
+                                color = InfoBlue,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "Pushes a full hourly summary notification (SOC, V, A, W, SoH, cells, temps, IR & inverter).",
+                        color = InkMuted,
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+        }
+
+        // 4) Host Mode Card: Scannable QR Code + Big 6-Digit PIN + Share Invite
+        item {
+            PanelCard(borderColor = if (state.remoteMode == "host") GoodGreen.copy(alpha = 0.65f) else BorderCol) {
+                SectionHeader("Share This Phone (Host)", if (state.remoteMode == "host") state.remoteStatus else "Idle")
+                if (state.remoteMode != "host") {
+                    Text(
+                        "Start Host Mode on the phone connected to your JK BMS by Bluetooth to show a scannable QR code, a 6-digit PIN, and a one-tap share link.",
+                        color = InkMuted,
+                        fontSize = 11.5.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Button(
+                        onClick = onStartRemoteHost,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
+                        modifier = Modifier.fillMaxWidth().height(38.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                    ) {
+                        Text("Start Sharing (QR + 6-Digit PIN)", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                } else {
+                    // Big 6-Digit Temporary PIN
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SubPanelBg, RoundedCornerShape(10.dp))
+                            .border(1.dp, AccentAmber.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            "6-DIGIT PAIRING PIN",
+                            color = InkMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (state.remotePin.length == 6 && pinMinLeft > 0L) {
+                                com.jkbms.monitor.bms.CloudSync.formatPin(state.remotePin)
+                            } else {
+                                "··· ···"
+                            },
+                            color = AccentAmber,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 2.sp,
+                        )
+                        Text(
+                            when {
+                                state.remotePin.length == 6 && pinMinLeft > 0L -> "Valid for ${pinMinLeft}m · Enter on other phone"
+                                state.remotePinStatus.isNotBlank() -> state.remotePinStatus
+                                else -> "Tap New PIN to generate"
+                            },
+                            color = if (pinMinLeft > 0L) GoodGreen else InkMuted,
+                            fontSize = 10.5.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SmallChipButton("New PIN", active = true, onClick = onGeneratePin)
+                            if (state.remotePin.length == 6 && pinMinLeft > 0L) {
+                                SmallChipButton("Copy PIN") { onCopyRemoteCode(state.remotePin) }
+                            }
+                            SmallChipButton("Share Invite", active = true) { onShareRemoteLink(state.remoteHostId) }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Scannable QR Code (opens app directly via jkbms:// deep link!)
+                    if (state.remoteHostId.isNotBlank()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            QrCodeBox(
+                                payload = com.jkbms.monitor.bms.CloudSync.buildDeepLink(state.remoteHostId),
+                                size = 168.dp,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Point another phone's camera here to connect automatically",
+                                color = InkSoft,
+                                fontSize = 10.5.sp,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (showFullCode) "Hide full code" else "Show full code",
+                            color = InfoBlue,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { showFullCode = !showFullCode }.padding(vertical = 4.dp),
+                        )
+                        SmallChipButton("Stop Hosting", danger = true, onClick = onStopRemote)
+                    }
+                    if (showFullCode && state.remoteHostId.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                state.remoteHostId,
+                                color = InkSoft,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SmallChipButton("Copy") { onCopyRemoteCode(state.remoteHostId) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5) Refresh Interval & Cloud Check
+        item {
+            PanelCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Refresh interval:", color = InkMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Refresh interval", color = InkMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     SmallChipButton("Test Cloud", active = false, onClick = onTestRemote)
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 listOf(listOf(2, 5, 10, 15), listOf(30, 60, 120, 300)).forEach { rowSecs ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         rowSecs.forEach { sec ->
@@ -1017,119 +1343,9 @@ fun RemoteTab(
                     Spacer(Modifier.height(4.dp))
                 }
                 Text(
-                    "Fastest is 2s for live tracking. Use 15s–5m to save battery, data, and daily cloud quota.",
+                    "Fastest is 2s for live tracking. Use 15s–5m to save battery, mobile data, and cloud quota.",
                     color = InkMuted,
                     fontSize = 10.5.sp,
-                )
-                if (state.remoteMode == "viewer" && state.reading != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = onGoLive,
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
-                        modifier = Modifier.fillMaxWidth().height(36.dp),
-                        contentPadding = PaddingValues(vertical = 2.dp),
-                    ) {
-                        Text("Open Live Remote Telemetry", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-
-        item {
-            PanelCard(borderColor = if (state.remoteMode == "host") GoodGreen.copy(alpha = 0.65f) else BorderCol) {
-                SectionHeader("Host Mode (Broadcast This Phone)", if (state.remoteMode == "host") state.remoteStatus else "Idle")
-                Text(
-                    "When connected to your JK BMS via Bluetooth, start Host Mode to publish live data, Energy / Projections / Identity details, and inverter readings to the cloud.",
-                    color = InkMuted,
-                    fontSize = 11.5.sp,
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (state.remoteMode == "host") {
-                        SmallChipButton("Stop Hosting", danger = true, onClick = onStopRemote)
-                        SmallChipButton("Copy Code", active = true) { onCopyRemoteCode(state.remoteHostId) }
-                        SmallChipButton("Share Link", active = true) { onShareRemoteLink(state.remoteHostId) }
-                    } else {
-                        Button(
-                            onClick = onStartRemoteHost,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentAmber),
-                            modifier = Modifier.weight(1f).height(36.dp),
-                            contentPadding = PaddingValues(vertical = 2.dp),
-                        ) {
-                            Text("Host This BMS", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
-                }
-                if (state.remoteHostId.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Pairing Code: ${state.remoteHostId}",
-                        color = AccentAmber,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
-
-        item {
-            PanelCard(borderColor = if (state.remoteMode == "viewer") InfoBlue.copy(alpha = 0.65f) else BorderCol) {
-                SectionHeader("Watch Mode (Another Phone)", if (state.remoteMode == "viewer") state.remoteStatus else "Ready")
-                Text(
-                    "Paste the pairing code or full watch link from the Host phone. If you see 404, verify Host Mode says LIVE with the exact same code.",
-                    color = InkMuted,
-                    fontSize = 11.5.sp,
-                )
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = watchInput,
-                    onValueChange = { watchInput = it.trim() },
-                    label = { Text("Pairing code (jk-...) or watch link", fontSize = 11.sp) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        onClick = { onStartRemoteWatch(watchInput) },
-                        colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
-                        modifier = Modifier.weight(1f).height(36.dp),
-                        contentPadding = PaddingValues(vertical = 2.dp),
-                    ) {
-                        Text("Watch Live", color = Color(0xFF090D16), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                    if (state.remoteMode == "viewer") {
-                        SmallChipButton("Stop", danger = true, onClick = onStopRemote)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                val nextHourlyMin = if (state.remoteHourlyNotifEnabled && state.remoteLastHourlyNotifMs > 0L) {
-                    max(0L, (state.remoteLastHourlyNotifMs + 3_600_000L - System.currentTimeMillis() + 59_999L) / 60_000L)
-                } else 60L
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SmallChipButton(
-                        if (state.remoteHourlyNotifEnabled) "1h Report ON" else "1h Report OFF",
-                        active = state.remoteHourlyNotifEnabled,
-                    ) { onToggleRemoteHourly(!state.remoteHourlyNotifEnabled) }
-                    if (state.reading != null) {
-                        SmallChipButton("Send Now", onClick = onSendRemoteHourlyNow)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (state.remoteHourlyNotifEnabled && state.remoteMode == "viewer") {
-                        Text(
-                            "Next ${nextHourlyMin}m",
-                            color = InfoBlue,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.5.sp,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    "Pushes a full summary notification (SOC, V, A, W, SoH, V Est Ah, cells, temps, IR & inverter) every 1 hour on remote devices.",
-                    color = InkMuted,
-                    fontSize = 10.sp,
                 )
             }
         }

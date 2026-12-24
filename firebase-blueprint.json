@@ -141,12 +141,42 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["streamId", "label", "ownerId", "createdAt", "updatedAt"]
+    },
+    "PairingCode": {
+      "title": "PairingCode",
+      "description": "Temporary 30-minute non-PII 6-digit PIN mapping to an unguessable JK BMS stream ID for effortless phone-to-phone pairing.",
+      "type": "object",
+      "properties": {
+        "pin": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "streamId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "expiresAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["pin", "streamId", "deviceName", "expiresAtMs", "updatedAtMs"]
     }
   },
   "firestore": {
     "/bms_streams/{streamId}": {
       "schema": { "$ref": "BmsStream" },
       "description": "Non-PII live telemetry snapshots addressed by unguessable 16-64 char stream IDs. Listing is disabled."
+    },
+    "/pairing_codes/{pin}": {
+      "schema": { "$ref": "PairingCode" },
+      "description": "Temporary 30-minute 6-digit pairing PINs resolving to a stream ID. Listing is disabled."
     },
     "/users/{userId}/monitors/{streamId}": {
       "schema": { "$ref": "SavedMonitor" },

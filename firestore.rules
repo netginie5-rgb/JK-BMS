@@ -207,6 +207,37 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isValidPin(pin) {
+      return pin is string && pin.size() == 6 && pin.matches('^[0-9]{6}$');
+    }
+
+    function isValidPairingCode(data) {
+      let keys = ['pin', 'streamId', 'deviceName', 'expiresAtMs', 'updatedAtMs'];
+      return data.keys().hasAll(keys)
+        && data.keys().hasOnly(keys)
+        && isValidPin(data.pin)
+        && isValidStreamId(data.streamId)
+        && isBoundedStr(data.deviceName, 48)
+        && isNumInRange(data.expiresAtMs, request.time.toMillis() - 60000, request.time.toMillis() + 2100000)
+        && isNumInRange(data.updatedAtMs, 0, 9999999999999);
+    }
+
+    // Temporary 30-minute non-PII 6-digit pairing PINs resolving to a stream ID.
+    // Listing is strictly forbidden so active PINs cannot be enumerated.
+    match /pairing_codes/{pin} {
+      allow list: if false;
+      allow get: if isValidPin(pin);
+      allow create: if isValidPin(pin)
+        && isValidPairingCode(incoming())
+        && incoming().pin == pin;
+      allow update: if isValidPin(pin)
+        && isValidPairingCode(incoming())
+        && incoming().pin == existing().pin
+        && (incoming().streamId == existing().streamId || existing().expiresAtMs < request.time.toMillis())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['streamId', 'deviceName', 'expiresAtMs', 'updatedAtMs']);
+      allow delete: if false;
+    }
+
     // Private per-user bookmarks linking a Google account to saved stream IDs.
     match /users/{userId}/monitors/{streamId} {
       allow get: if isOwner(userId) && isVerified() && isValidStreamId(streamId);
