@@ -699,35 +699,24 @@ class BmsStorage(context: Context) {
 
     fun exportHourlyCsv(summaries: List<HourlyWindowSummary>): String {
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val header = "Window_H,Samples,Start_Time,End_Time,SOC_Start_Pct,SOC_End_Pct,SOC_Drop_Pct,Battery_Used_kWh,Battery_Used_Ah,Charged_kWh,Avg_Load_W,Peak_Load_W,Avg_Load_A,Peak_Load_A,On_Battery_Min,Most_Drifted_Cell,Max_Drift_mV,Max_Spread_mV,Spread_High_Cell,Spread_Low_Cell,Max_Temp_C"
+        val header = "Window_H,Start_Time,End_Time,Battery_Used_Pct,Battery_Used_kWh,Battery_Used_Wh,Battery_Used_Ah,Avg_Load_W,Peak_Load_W,Min_Load_W,Avg_Load_A,Peak_Load_A,On_Battery_Min"
         val sb = StringBuilder("\uFEFF").append(header).append("\r\n")
         summaries.forEach { w ->
             val startStr = if (w.startTimeMs > 0L) df.format(Date(w.startTimeMs)) else ""
             val endStr = if (w.endTimeMs > 0L) df.format(Date(w.endTimeMs)) else ""
-            val driftCell = if (w.mostDriftedCellIdx >= 0) "C${w.mostDriftedCellIdx + 1}" else ""
-            val hiCell = if (w.spreadHighCellIdx >= 0) "C${w.spreadHighCellIdx + 1}" else ""
-            val loCell = if (w.spreadLowCellIdx >= 0) "C${w.spreadLowCellIdx + 1}" else ""
             sb.append(w.hours)
-                .append(',').append(w.sampleCount)
                 .append(',').append(startStr)
                 .append(',').append(endStr)
-                .append(',').append(w.socStartPct)
-                .append(',').append(w.socEndPct)
-                .append(',').append(w.socDropPct)
+                .append(',').append(JkProtocol.fmt(w.usedPct, 2))
                 .append(',').append(JkProtocol.fmt(w.kwhUsed, 3))
+                .append(',').append(JkProtocol.fmt(w.whUsed, 1))
                 .append(',').append(JkProtocol.fmt(w.ahUsed, 2))
-                .append(',').append(JkProtocol.fmt(w.kwhCharged, 3))
                 .append(',').append(JkProtocol.fmt(w.avgLoadW, 0))
                 .append(',').append(JkProtocol.fmt(w.peakLoadW, 0))
+                .append(',').append(JkProtocol.fmt(w.minLoadW, 0))
                 .append(',').append(JkProtocol.fmt(w.avgLoadA, 2))
                 .append(',').append(JkProtocol.fmt(w.peakLoadA, 2))
                 .append(',').append(JkProtocol.fmt(w.onBatterySec / 60.0, 1))
-                .append(',').append(driftCell)
-                .append(',').append(JkProtocol.fmt(w.maxDriftMv, 1))
-                .append(',').append(JkProtocol.fmt(w.maxSpreadMv, 1))
-                .append(',').append(hiCell)
-                .append(',').append(loCell)
-                .append(',').append(JkProtocol.fmt(w.maxTempC, 1))
                 .append("\r\n")
         }
         return sb.toString()

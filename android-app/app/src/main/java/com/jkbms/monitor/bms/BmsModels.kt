@@ -364,6 +364,7 @@ data class HourlyWindowSummary(
     val socStartPct: Int = 0,
     val socEndPct: Int = 0,
     val socDropPct: Int = 0,
+    val usedPct: Double = 0.0, // strictly % drawn from battery during discharge (ahUsed / capacityAh * 100)
     val ahUsed: Double = 0.0,
     val whUsed: Double = 0.0,
     val ahCharged: Double = 0.0,

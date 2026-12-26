@@ -297,7 +297,7 @@ class BmsBleService : Service() {
         val logSamples = storage.loadLogSamples()
         val storedHourly = storage.loadHourlySamples()
         val hourlySamples = if (storedHourly.isNotEmpty()) storedHourly else JkProtocol.seedHourlyFromLog(logSamples)
-        val hourlySummaries = JkProtocol.computeHourlySummaries(hourlySamples)
+        val hourlySummaries = JkProtocol.computeHourlySummaries(hourlySamples, capacityAh = settings.capacityAh)
         tcapHist = storage.loadTcapHist().toMutableList()
         val lastDev = storage.loadLastDevice()
         val snap = storage.loadSnapshot()
@@ -487,12 +487,14 @@ class BmsBleService : Service() {
             val cells = r?.let { JkProtocol.evaluateCells(it, clean, s.irDays, hiCounts, loCounts) } ?: s.cells
             val warnPair = r?.let { JkProtocol.evaluateWarnings(it, clean, cells) } ?: (s.warnings to s.severity)
             val eta = r?.let { JkProtocol.computeEtaText(it, clean.capacityAh) } ?: s.etaText
+            val hourlySummaries = JkProtocol.computeHourlySummaries(s.hourlySamples, capacityAh = clean.capacityAh)
             s.copy(
                 settings = clean,
                 cells = cells,
                 warnings = warnPair.first,
                 severity = warnPair.second,
                 etaText = eta,
+                hourlySummaries = hourlySummaries,
             )
         }
     }
@@ -581,13 +583,14 @@ class BmsBleService : Service() {
         _state.update {
             it.copy(
                 hourlySamples = emptyList(),
-                hourlySummaries = JkProtocol.computeHourlySummaries(emptyList()),
+                hourlySummaries = JkProtocol.computeHourlySummaries(emptyList(), capacityAh = it.settings.capacityAh),
             )
         }
     }
 
     fun exportHourlyCsvString(): String {
-        val summaries = JkProtocol.computeHourlySummaries(_state.value.hourlySamples)
+        val s = _state.value
+        val summaries = JkProtocol.computeHourlySummaries(s.hourlySamples, capacityAh = s.settings.capacityAh)
         return storage.exportHourlyCsv(summaries)
     }
 
@@ -699,7 +702,7 @@ class BmsBleService : Service() {
         val recompute = rolledOver || lastHourlySummaryMs == 0L || nowMs - lastHourlySummaryMs >= 5_000L
         val nextSummaries = if (recompute) {
             lastHourlySummaryMs = nowMs
-            JkProtocol.computeHourlySummaries(updatedList, nowMs)
+            JkProtocol.computeHourlySummaries(updatedList, nowMs, _state.value.settings.capacityAh)
         } else {
             _state.value.hourlySummaries
         }
