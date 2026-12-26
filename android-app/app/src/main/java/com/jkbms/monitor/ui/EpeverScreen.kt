@@ -72,6 +72,7 @@ fun EpeverTab(
     onStartWifiListener: () -> Unit = {},
     onOpenStickSetup: () -> Unit = {},
     onEnableStickLocalMode: (Boolean) -> Unit = {},
+    onCopyWifiDiag: () -> Unit = {},
 ) {
     val isConnected = state.connState == "Connected"
     val isListening = state.connState == "Listening" || state.isListening
@@ -472,6 +473,129 @@ fun EpeverTab(
                                 color = Color(0xFF060A12),
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+
+                    // Collapsed-by-default WiFi Diagnostics & Setup Guide (raw details for troubleshooting)
+                    var showDiag by remember { mutableStateOf(false) }
+                    val hasDiag = state.wifiDiagLines.isNotEmpty()
+                    val diagAlert = state.connState == "Failed" && hasDiag
+                    Spacer(Modifier.height(5.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SubPanelBg, RoundedCornerShape(7.dp))
+                            .border(
+                                0.9.dp,
+                                when {
+                                    showDiag -> AccentAmber.copy(alpha = 0.7f)
+                                    diagAlert -> WarnAmber.copy(alpha = 0.65f)
+                                    else -> BorderCol
+                                },
+                                RoundedCornerShape(7.dp),
+                            )
+                            .clickable { showDiag = !showDiag }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            when {
+                                showDiag -> "Hide WiFi Diagnostics & Setup Guide"
+                                diagAlert -> "WiFi Diagnostics & Setup Guide (Tap to view)"
+                                else -> "WiFi Diagnostics & Setup Guide"
+                            },
+                            color = when {
+                                showDiag -> AccentAmber
+                                diagAlert -> WarnAmber
+                                else -> InkMuted
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (showDiag) {
+                        Spacer(Modifier.height(6.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(SubPanelBg, RoundedCornerShape(7.dp))
+                                .border(0.8.dp, BorderCol, RoundedCornerShape(7.dp))
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    if (state.stickHttpOpen && state.detectedStickIp.isNotBlank()) {
+                                        "DIAGNOSTIC LOG (Web :80 Open)"
+                                    } else {
+                                        "DIAGNOSTIC LOG"
+                                    },
+                                    color = if (state.stickHttpOpen) GoodGreen else InfoBlue,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.4.sp,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .background(AccentAmber.copy(alpha = 0.16f), RoundedCornerShape(5.dp))
+                                        .border(0.8.dp, AccentAmber.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                                        .clickable { onCopyWifiDiag() }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        "Copy Report",
+                                        color = AccentAmber,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            if (hasDiag) {
+                                Text(
+                                    state.wifiDiagLines.takeLast(14).joinToString("\n"),
+                                    color = InkSoft,
+                                    fontSize = 9.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 12.5.sp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(BgCanvas, RoundedCornerShape(5.dp))
+                                        .border(0.6.dp, BorderCol, RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                                )
+                            } else {
+                                Text(
+                                    "Tap Connect once to capture WiFi stick discovery, open ports, and AT replies.",
+                                    color = InkMuted,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 13.sp,
+                                )
+                            }
+
+                            Text(
+                                "EPEVER WiFi-2.4G-RJ45-D Setup",
+                                color = InkMain,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                "1. Open Stick Setup (http://<ip> — default AP IPs: 10.10.100.254, 192.168.169.2, 11.11.11.254, or 192.168.4.1; hotspot HN_EP… pw 12345678; login admin/admin if asked).\n" +
+                                    "2. Set Protocol = TCP-Server, Port = 9999, TCP Time Out = 0, Save, then power-cycle the stick (wait 6–12 s).\n" +
+                                    "3. Keep serial baud at 115200 8N1 and close the Solar Guardian app while connecting.\n" +
+                                    "4. Newer NW9272_LPT270_HuiNeng firmware may revert to cloud-only after reboot — if it reverts, use Bluetooth, an Elfin EW11 / USR-W610, or an ESP32 (ESPHome) RS-485 bridge.",
+                                color = InkMuted,
+                                fontSize = 9.3.sp,
+                                lineHeight = 13.sp,
                             )
                         }
                     }

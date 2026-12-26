@@ -86,6 +86,46 @@ data class BmsDeviceInfo(
     val serial: String = "",
 )
 
+data class BmsLiveSettings(
+    val receivedAtMs: Long = 0L,
+    val layoutUsed: String = "32",
+    val cellCount: Int? = null,
+    val capacityAh: Double? = null,
+    val smartSleepV: Double? = null,
+    val uvpV: Double? = null,
+    val uvprV: Double? = null,
+    val ovpV: Double? = null,
+    val ovprV: Double? = null,
+    val balTriggerV: Double? = null,
+    val soc100V: Double? = null,
+    val soc0V: Double? = null,
+    val rcvV: Double? = null,
+    val rfvV: Double? = null,
+    val powerOffV: Double? = null,
+    val maxChargeA: Double? = null,
+    val chgOcpDelayS: Int? = null,
+    val chgOcprS: Int? = null,
+    val maxDischargeA: Double? = null,
+    val dsgOcpDelayS: Int? = null,
+    val dsgOcprS: Int? = null,
+    val scpRecoverS: Int? = null,
+    val maxBalanceA: Double? = null,
+    val chgOtpC: Double? = null,
+    val chgOtprC: Double? = null,
+    val dsgOtpC: Double? = null,
+    val dsgOtprC: Double? = null,
+    val chgUtpC: Double? = null,
+    val chgUtprC: Double? = null,
+    val mosOtpC: Double? = null,
+    val mosOtprC: Double? = null,
+    val startBalV: Double? = null,
+    val chargeSwitch: Boolean? = null,
+    val dischargeSwitch: Boolean? = null,
+    val balanceSwitch: Boolean? = null,
+    val scpDelayUs: Int? = null,
+    val rawPairs: List<Pair<String, String>> = emptyList(),
+)
+
 data class BmsReading(
     val timestampMs: Long,
     val cells: List<Double>,
@@ -115,6 +155,18 @@ data class BmsReading(
     val spreadMv: Double,
     val layoutMismatch: Boolean,
     val layoutUsed: String,
+    // Extended firmware telemetry (JK02_32S / JK02_24S)
+    val errorMask32: Long = 0L,
+    val balAction: Int = 0, // 0=Off, 1=Charging, 2=Discharging
+    val prechargeOn: Boolean = false,
+    val userAlarmMask: Int = 0,
+    val docpReleaseSec: Int = 0,
+    val dscpReleaseSec: Int = 0,
+    val cocpReleaseSec: Int = 0,
+    val cscpReleaseSec: Int = 0,
+    val wireResWarnMask: Long = 0L,
+    val enabledCellsMask: Long = 0L,
+    val rawFrameSize: Int = 300,
 ) {
     val powerW: Double get() = packV * currentA
     val avgCellV: Double get() = if (cells.isEmpty()) 0.0 else cellSumV / cells.size
@@ -125,6 +177,17 @@ data class BmsReading(
             currentA < -0.5 -> "Discharging"
             else -> "Idle"
         }
+    val balActionLabel: String
+        get() = when (balAction) {
+            1 -> "Charging"
+            2 -> "Discharging"
+            else -> if (balanceActive) "Active" else "Off"
+        }
+    val enabledCellsCount: Int
+        get() = if (enabledCellsMask > 0L) java.lang.Long.bitCount(enabledCellsMask) else cells.size
+    val wireWarnCells: List<Int>
+        get() = if (wireResWarnMask == 0L) emptyList()
+        else cells.indices.filter { (wireResWarnMask and (1L shl it)) != 0L }
 }
 
 data class CellStatus(
@@ -261,47 +324,67 @@ data class SavedRemoteDevice(
     val lastUsedMs: Long,
 )
 
-val USAGE_STEPS = listOf(
-    5, 10, 15, 20, 25, 30, 35, 40, 45, 50,
-    55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
-)
+val HOURLY_WINDOWS = (1..24).toList()
 
-data class ConsumptionBlock10(
-    val id: String,
-    val startTimeMs: Long,
-    val endTimeMs: Long,
-    val startSocPct: Int,
-    val endSocPct: Int,
-    val socDropPct: Int,
-    val totalAh: Double,
-    val totalWh: Double,
-    val totalKwh: Double,
-    val avgLoadW: Double,
-    val peakLoadW: Double,
-    val durationSec: Long,
-    val loadOnBatterySec: Long = 0L,
-    val minPackV: Double,
-    val avgTempC: Double,
-    val source: String = "Live",
-)
-
-data class Active10Window(
-    val active: Boolean = false,
-    val startTimeMs: Long = 0L,
-    val startSocPct: Int = 0,
-    val currentSocPct: Int = 0,
-    val consumedAh: Double = 0.0,
-    val consumedWh: Double = 0.0,
+/**
+ * Rolling 1-minute sample used to compute exact 1h..24h battery usage, load, and cell drift.
+ */
+data class HourlySample(
+    val timestampMs: Long,
+    val socPct: Int,
+    val packV: Double,
+    val currentA: Double,
+    val powerW: Double,
+    val spreadMv: Double,
+    val highIndex: Int,
+    val lowIndex: Int,
+    val driftedCellIdx: Int,
+    val driftedMv: Double, // signed mV from avg cell voltage
+    val tempMaxC: Double,
+    val onBatterySec: Double = 0.0,
+    val ahUsed: Double = 0.0,
+    val whUsed: Double = 0.0,
+    val ahCharged: Double = 0.0,
+    val whCharged: Double = 0.0,
     val peakLoadW: Double = 0.0,
-    val loadSumW: Double = 0.0,
-    val loadSamples: Int = 0,
-    val loadOnBatterySec: Double = 0.0,
-    val isLoadActive: Boolean = false,
-    val minPackV: Double = 0.0,
-    val tempSumC: Double = 0.0,
-    val lastSampleMs: Long = 0L,
-    val source: String = "Live",
 )
+
+data class CellDriftRank(
+    val cellIndex: Int,
+    val maxAbsDriftMv: Double,
+    val signedDriftMv: Double,
+    val driftHits: Int,
+)
+
+data class HourlyWindowSummary(
+    val hours: Int,
+    val sampleCount: Int = 0,
+    val startTimeMs: Long = 0L,
+    val endTimeMs: Long = 0L,
+    val socStartPct: Int = 0,
+    val socEndPct: Int = 0,
+    val socDropPct: Int = 0,
+    val ahUsed: Double = 0.0,
+    val whUsed: Double = 0.0,
+    val ahCharged: Double = 0.0,
+    val whCharged: Double = 0.0,
+    val avgLoadW: Double = 0.0,
+    val peakLoadW: Double = 0.0,
+    val minLoadW: Double = 0.0,
+    val avgLoadA: Double = 0.0,
+    val peakLoadA: Double = 0.0,
+    val onBatterySec: Long = 0L,
+    val mostDriftedCellIdx: Int = -1,
+    val maxDriftMv: Double = 0.0, // signed mV at peak drift
+    val maxSpreadMv: Double = 0.0,
+    val spreadHighCellIdx: Int = -1,
+    val spreadLowCellIdx: Int = -1,
+    val maxTempC: Double = 0.0,
+    val topDriftedCells: List<CellDriftRank> = emptyList(),
+) {
+    val kwhUsed: Double get() = whUsed / 1000.0
+    val kwhCharged: Double get() = whCharged / 1000.0
+}
 
 data class BmsUiState(
     val connState: String = "Disconnected",
@@ -312,6 +395,7 @@ data class BmsUiState(
     val reading: BmsReading? = null,
     val isSavedSnapshot: Boolean = false,
     val deviceInfo: BmsDeviceInfo? = null,
+    val liveSettings: BmsLiveSettings? = null,
     val warnings: List<ProtectionWarning> = emptyList(),
     val severity: Severity = Severity.OK,
     val cells: List<CellStatus> = emptyList(),
@@ -324,15 +408,9 @@ data class BmsUiState(
     val lifetime: LifetimeStats = LifetimeStats(),
     val actual: ActualEngineState = ActualEngineState(),
     val usage24h: Usage24h = Usage24h(),
-    val usage5Blocks: List<ConsumptionBlock10> = emptyList(),
-    val active5Window: Active10Window = Active10Window(),
-    val usage5NotifEnabled: Boolean = true,
-    val usage10Blocks: List<ConsumptionBlock10> = emptyList(),
-    val active10Window: Active10Window = Active10Window(),
-    val usage10NotifEnabled: Boolean = true,
-    val usageStepBlocks: Map<Int, List<ConsumptionBlock10>> = emptyMap(),
-    val activeStepWindows: Map<Int, Active10Window> = emptyMap(),
-    val usageStepNotifEnabled: Map<Int, Boolean> = mapOf(5 to true, 10 to true, 20 to true, 25 to true, 50 to true, 100 to true),
+    val hourlySamples: List<HourlySample> = emptyList(),
+    val hourlySummaries: List<HourlyWindowSummary> = emptyList(),
+    val isLoadActiveNow: Boolean = false,
     val etaText: String = "Standby",
     val dcirMohm: Double? = null,
     val irEvents: Int = 0,
@@ -341,6 +419,11 @@ data class BmsUiState(
     val sessionAhOut: Double = 0.0,
     val powerHistory: List<Double> = emptyList(),
     val rawHex: String = "No 300-byte BMS frame received yet",
+    val rawHexFrame01: String = "",
+    val rawHexFrame03: String = "",
+    val frame01Count: Long = 0L,
+    val frame02Count: Long = 0L,
+    val frame03Count: Long = 0L,
     val lastRxMs: Long = 0L,
     val lastRxAgeSec: Long = -1L,
     val framesOk: Long = 0L,

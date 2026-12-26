@@ -125,6 +125,145 @@ object JkProtocol {
         serial = ascii(f, 86, 11),
     )
 
+    fun parseLiveSettings(f: ByteArray, layoutHint: String = "auto"): BmsLiveSettings {
+        val is32 = layoutHint != "24"
+        fun optV(o: Int): Double? {
+            if (o + 4 > f.size) return null
+            val v = u32(f, o) / 1000.0
+            return if (v in 1.5..4.8) v else null
+        }
+        fun optA(o: Int): Double? {
+            if (o + 4 > f.size) return null
+            val v = u32(f, o) / 1000.0
+            return if (v in 0.5..600.0) v else null
+        }
+        fun optT(o: Int): Double? {
+            if (o + 4 > f.size) return null
+            val v = s32(f, o) / 10.0
+            return if (v in -40.0..150.0) v else null
+        }
+        fun optSec(o: Int): Int? {
+            if (o + 4 > f.size) return null
+            val v = u32(f, o)
+            return if (v in 0L..86_400L) v.toInt() else null
+        }
+        fun optBool(o: Int): Boolean? {
+            if (o >= f.size) return null
+            val v = u8(f, o)
+            return when (v) {
+                0 -> false
+                1 -> true
+                else -> null
+            }
+        }
+        val smartSleepV = optV(6)
+        val uvpV = optV(10)
+        val uvprV = optV(14)
+        val ovpV = optV(18)
+        val ovprV = optV(22)
+        val balTrigV = if (30 <= f.size - 4) (u32(f, 26) / 1000.0).takeIf { it in 0.001..0.5 } else null
+        val soc100V = optV(30)
+        val soc0V = optV(34)
+        val rcvV = if (is32) optV(38) else null
+        val rfvV = if (is32) optV(42) else null
+        val powerOffV = optV(if (is32) 46 else 38)
+        val maxChgA = optA(if (is32) 50 else 42)
+        val chgOcpDelayS = optSec(if (is32) 54 else 46)
+        val chgOcprS = optSec(if (is32) 58 else 50)
+        val maxDsgA = optA(if (is32) 62 else 54)
+        val dsgOcpDelayS = optSec(if (is32) 66 else 58)
+        val dsgOcprS = optSec(if (is32) 70 else 62)
+        val scpRecS = optSec(if (is32) 74 else 66)
+        val maxBalA = if (is32) (u32(f, 78) / 1000.0).takeIf { it in 0.1..10.0 } else (u32(f, 70) / 1000.0).takeIf { it in 0.1..10.0 }
+        val chgOtpC = optT(if (is32) 82 else 74)
+        val chgOtprC = optT(if (is32) 86 else 78)
+        val dsgOtpC = optT(if (is32) 90 else 82)
+        val dsgOtprC = optT(if (is32) 94 else 86)
+        val chgUtpC = optT(if (is32) 98 else 90)
+        val chgUtprC = optT(if (is32) 102 else 94)
+        val mosOtpC = optT(if (is32) 106 else 98)
+        val mosOtprC = optT(if (is32) 110 else 102)
+        val cellCnt = if (is32) u32(f, 114).takeIf { it in 3L..32L }?.toInt() else u32(f, 106).takeIf { it in 3L..24L }?.toInt()
+        val chgSw = optBool(if (is32) 118 else 110)
+        val dsgSw = optBool(if (is32) 122 else 114)
+        val balSw = optBool(if (is32) 126 else 118)
+        val capAh = (u32(f, if (is32) 130 else 122) / 1000.0).takeIf { it in 1.0..5_000.0 }
+        val scpUs = u32(f, if (is32) 134 else 126).takeIf { it in 10L..5_000L }?.toInt()
+        val startBalV = optV(if (is32) 138 else 130)
+
+        val pairs = buildList {
+            cellCnt?.let { add("Cell Count" to "${it}S") }
+            capAh?.let { add("Nominal Capacity" to "${fmt(it, 1)} Ah") }
+            ovpV?.let { add("Cell OVP" to "${fmt(it, 3)} V") }
+            ovprV?.let { add("Cell OVPR" to "${fmt(it, 3)} V") }
+            rcvV?.let { add("RCV (Req Chg V)" to "${fmt(it, 3)} V") }
+            rfvV?.let { add("RFV (Float V)" to "${fmt(it, 3)} V") }
+            soc100V?.let { add("SOC 100% V" to "${fmt(it, 3)} V") }
+            soc0V?.let { add("SOC 0% V" to "${fmt(it, 3)} V") }
+            uvprV?.let { add("Cell UVPR" to "${fmt(it, 3)} V") }
+            uvpV?.let { add("Cell UVP" to "${fmt(it, 3)} V") }
+            powerOffV?.let { add("Power-Off V" to "${fmt(it, 3)} V") }
+            smartSleepV?.let { add("Smart Sleep V" to "${fmt(it, 3)} V") }
+            balTrigV?.let { add("Balance Trigger Δ" to "${fmt(it * 1000.0, 0)} mV") }
+            startBalV?.let { add("Start Balance V" to "${fmt(it, 3)} V") }
+            maxBalA?.let { add("Max Balance A" to "${fmt(it, 2)} A") }
+            maxChgA?.let { add("Max Charge A" to "${fmt(it, 1)} A") }
+            maxDsgA?.let { add("Max Discharge A" to "${fmt(it, 1)} A") }
+            chgOcpDelayS?.let { add("CHG OCP Delay" to "${it} s") }
+            chgOcprS?.let { add("CHG OCP Recov" to "${it} s") }
+            dsgOcpDelayS?.let { add("DSG OCP Delay" to "${it} s") }
+            dsgOcprS?.let { add("DSG OCP Recov" to "${it} s") }
+            scpUs?.let { add("SCP Delay" to "${it} µs") }
+            scpRecS?.let { add("SCP Recovery" to "${it} s") }
+            chgOtpC?.let { add("CHG OTP / R" to "${fmt(it, 0)} / ${chgOtprC?.let { r -> fmt(r, 0) } ?: "–"} °C") }
+            chgUtpC?.let { add("CHG UTP / R" to "${fmt(it, 0)} / ${chgUtprC?.let { r -> fmt(r, 0) } ?: "–"} °C") }
+            dsgOtpC?.let { add("DSG OTP / R" to "${fmt(it, 0)} / ${dsgOtprC?.let { r -> fmt(r, 0) } ?: "–"} °C") }
+            mosOtpC?.let { add("MOS OTP / R" to "${fmt(it, 0)} / ${mosOtprC?.let { r -> fmt(r, 0) } ?: "–"} °C") }
+            chgSw?.let { add("BMS Charge Switch" to if (it) "ON" else "OFF") }
+            dsgSw?.let { add("BMS Discharge Switch" to if (it) "ON" else "OFF") }
+            balSw?.let { add("BMS Balancer Switch" to if (it) "ON" else "OFF") }
+        }
+        return BmsLiveSettings(
+            receivedAtMs = System.currentTimeMillis(),
+            layoutUsed = if (is32) "32" else "24",
+            cellCount = cellCnt,
+            capacityAh = capAh,
+            smartSleepV = smartSleepV,
+            uvpV = uvpV,
+            uvprV = uvprV,
+            ovpV = ovpV,
+            ovprV = ovprV,
+            balTriggerV = balTrigV,
+            soc100V = soc100V,
+            soc0V = soc0V,
+            rcvV = rcvV,
+            rfvV = rfvV,
+            powerOffV = powerOffV,
+            maxChargeA = maxChgA,
+            chgOcpDelayS = chgOcpDelayS,
+            chgOcprS = chgOcprS,
+            maxDischargeA = maxDsgA,
+            dsgOcpDelayS = dsgOcpDelayS,
+            dsgOcprS = dsgOcprS,
+            scpRecoverS = scpRecS,
+            maxBalanceA = maxBalA,
+            chgOtpC = chgOtpC,
+            chgOtprC = chgOtprC,
+            dsgOtpC = dsgOtpC,
+            dsgOtprC = dsgOtprC,
+            chgUtpC = chgUtpC,
+            chgUtprC = chgUtprC,
+            mosOtpC = mosOtpC,
+            mosOtprC = mosOtprC,
+            startBalV = startBalV,
+            chargeSwitch = chgSw,
+            dischargeSwitch = dsgSw,
+            balanceSwitch = balSw,
+            scpDelayUs = scpUs,
+            rawPairs = pairs,
+        )
+    }
+
     fun decodeTelemetry(f: ByteArray, s: BmsSettings): BmsReading {
         val n = s.cellCount.coerceIn(1, 32)
         val cells = List(n) { i -> u16(f, 6 + 2 * i) / 1000.0 }
@@ -148,6 +287,7 @@ object JkProtocol {
             }
         }
         val o = best.second
+        val is32 = best.first == "32"
         val sign = if (s.flipCurrent) -1.0 else 1.0
         val current = (s32(f, o.cur) / 1000.0) * sign
         val bal = s16(f, o.bal) / 1000.0
@@ -155,6 +295,16 @@ object JkProtocol {
         val lo = cells.minOrNull() ?: 0.0
         val hiI = cells.indexOf(hi).coerceAtLeast(0)
         val loI = cells.indexOf(lo).coerceAtLeast(0)
+        val err32 = if (is32 && o.err + 4 <= f.size) u32(f, o.err) else u16(f, o.err).toLong()
+        val balActRaw = if (o.bal + 2 < f.size) u8(f, o.bal + 2).takeIf { it in 0..2 } ?: 0 else 0
+        val prechargeOn = is32 && f.size > 200 && u8(f, 200) == 1
+        val userAlarm = if (is32 && f.size > 201) u8(f, 201) else 0
+        val docpRel = if (is32 && f.size > 203) u16(f, 202) else 0
+        val dscpRel = if (is32 && f.size > 205) u16(f, 204) else 0
+        val cocpRel = if (is32 && f.size > 207) u16(f, 206) else 0
+        val cscpRel = if (is32 && f.size > 209) u16(f, 208) else 0
+        val wireWarn = if (is32 && f.size > 213) u32(f, 210) else 0L
+        val enabledMask = if (is32 && f.size > 217) u32(f, 214) else 0L
 
         return BmsReading(
             timestampMs = System.currentTimeMillis(),
@@ -173,9 +323,9 @@ object JkProtocol {
             runtimeSec = u32(f, o.run),
             chargeOn = u8(f, o.mos) != 0,
             dischargeOn = u8(f, o.mos + 1) != 0,
-            balanceActive = abs(bal) >= 0.05,
+            balanceActive = abs(bal) >= 0.05 || balActRaw != 0,
             totalCapAh = u32(f, o.tcap) / 1000.0,
-            sohPct = if (best.first == "32") u8(f, o.soh).takeIf { it in 1..100 } ?: 0 else 0,
+            sohPct = if (is32) u8(f, o.soh).takeIf { it in 1..100 } ?: 0 else 0,
             errorMask = u16(f, o.err),
             wireResMohm = List(n) { i -> u16(f, o.wire + 2 * i) },
             highV = hi,
@@ -185,6 +335,17 @@ object JkProtocol {
             spreadMv = (hi - lo) * 1000.0,
             layoutMismatch = bestErr > 0.5,
             layoutUsed = best.first,
+            errorMask32 = err32,
+            balAction = balActRaw,
+            prechargeOn = prechargeOn,
+            userAlarmMask = userAlarm,
+            docpReleaseSec = docpRel,
+            dscpReleaseSec = dscpRel,
+            cocpReleaseSec = cocpRel,
+            cscpReleaseSec = cscpRel,
+            wireResWarnMask = wireWarn,
+            enabledCellsMask = enabledMask,
+            rawFrameSize = f.size,
         )
     }
 
@@ -886,6 +1047,158 @@ object JkProtocol {
             total < 86_400L -> "${total / 3600L}h ${(total % 3600L) / 60L}m"
             else -> "${total / 86_400L}d ${(total % 86_400L) / 3600L}h"
         }
+    }
+
+    fun computeHourlySummaries(
+        samples: List<HourlySample>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<HourlyWindowSummary> {
+        val sorted = samples.sortedBy { it.timestampMs }
+        return HOURLY_WINDOWS.map { h ->
+            val cut = nowMs - h * 3_600_000L
+            val win = sorted.filter { it.timestampMs >= cut }
+            if (win.isEmpty()) {
+                HourlyWindowSummary(hours = h)
+            } else {
+                val first = win.first()
+                val last = win.last()
+                val ahUsed = win.sumOf { it.ahUsed }
+                val whUsed = win.sumOf { it.whUsed }
+                val ahChg = win.sumOf { it.ahCharged }
+                val whChg = win.sumOf { it.whCharged }
+                val onBatSec = win.sumOf { it.onBatterySec }
+                val disSamples = win.filter { it.currentA < -0.15 || it.ahUsed > 0.0 }
+                val peakW = max(
+                    win.maxOfOrNull { it.peakLoadW } ?: 0.0,
+                    disSamples.maxOfOrNull { max(0.0, -it.powerW) } ?: 0.0,
+                )
+                val minW = disSamples.minOfOrNull { max(0.0, -it.powerW) } ?: 0.0
+                val avgW = when {
+                    onBatSec >= 1.0 && whUsed > 0.0 -> whUsed / (onBatSec / 3600.0)
+                    disSamples.isNotEmpty() -> disSamples.map { max(0.0, -it.powerW) }.average()
+                    else -> 0.0
+                }
+                val peakA = disSamples.maxOfOrNull { max(0.0, -it.currentA) } ?: 0.0
+                val avgA = when {
+                    onBatSec >= 1.0 && ahUsed > 0.0 -> ahUsed / (onBatSec / 3600.0)
+                    disSamples.isNotEmpty() -> disSamples.map { max(0.0, -it.currentA) }.average()
+                    else -> 0.0
+                }
+                val spreadPeak = win.maxByOrNull { it.spreadMv }
+                val driftPeak = win.maxByOrNull { abs(it.driftedMv) }
+                // Rank all cells that drifted in this window by peak |drift mV|
+                val cellBest = mutableMapOf<Int, Double>() // idx -> signed drift mV with max abs
+                val cellHits = mutableMapOf<Int, Int>()
+                win.forEach { sm ->
+                    if (sm.driftedCellIdx >= 0 && abs(sm.driftedMv) >= 1.0) {
+                        val prevBest = cellBest[sm.driftedCellIdx]
+                        if (prevBest == null || abs(sm.driftedMv) > abs(prevBest)) {
+                            cellBest[sm.driftedCellIdx] = sm.driftedMv
+                        }
+                        cellHits[sm.driftedCellIdx] = (cellHits[sm.driftedCellIdx] ?: 0) + 1
+                    }
+                }
+                val ranked = cellBest.entries
+                    .map { (idx, signedMv) ->
+                        CellDriftRank(
+                            cellIndex = idx,
+                            maxAbsDriftMv = abs(signedMv),
+                            signedDriftMv = signedMv,
+                            driftHits = cellHits[idx] ?: 1,
+                        )
+                    }
+                    .sortedWith(compareByDescending<CellDriftRank> { it.maxAbsDriftMv }.thenByDescending { it.driftHits })
+                    .take(6)
+
+                HourlyWindowSummary(
+                    hours = h,
+                    sampleCount = win.size,
+                    startTimeMs = first.timestampMs,
+                    endTimeMs = last.timestampMs,
+                    socStartPct = first.socPct,
+                    socEndPct = last.socPct,
+                    socDropPct = first.socPct - last.socPct,
+                    ahUsed = ahUsed,
+                    whUsed = whUsed,
+                    ahCharged = ahChg,
+                    whCharged = whChg,
+                    avgLoadW = avgW,
+                    peakLoadW = peakW,
+                    minLoadW = minW,
+                    avgLoadA = avgA,
+                    peakLoadA = peakA,
+                    onBatterySec = onBatSec.toLong().coerceAtLeast(0L),
+                    mostDriftedCellIdx = driftPeak?.driftedCellIdx ?: -1,
+                    maxDriftMv = driftPeak?.driftedMv ?: 0.0,
+                    maxSpreadMv = spreadPeak?.spreadMv ?: 0.0,
+                    spreadHighCellIdx = spreadPeak?.highIndex ?: -1,
+                    spreadLowCellIdx = spreadPeak?.lowIndex ?: -1,
+                    maxTempC = win.maxOfOrNull { it.tempMaxC } ?: 0.0,
+                    topDriftedCells = ranked,
+                )
+            }
+        }
+    }
+
+    /**
+     * Seed rolling 1-24h samples from existing 60s log history so upgraded installs have immediate data.
+     */
+    fun seedHourlyFromLog(log: List<LogSample>, nowMs: Long = System.currentTimeMillis()): List<HourlySample> {
+        val cut = nowMs - 25L * 3_600_000L
+        val recent = log.filter { it.epochSec * 1000L >= cut }.sortedBy { it.epochSec }
+        if (recent.isEmpty()) return emptyList()
+        val out = mutableListOf<HourlySample>()
+        for (i in recent.indices) {
+            val cur = recent[i]
+            val prev = if (i > 0) recent[i - 1] else null
+            val tMs = cur.epochSec * 1000L
+            val dtSec = if (prev != null) ((cur.epochSec - prev.epochSec).toDouble()).coerceIn(0.0, 300.0) else 0.0
+            val dtHr = dtSec / 3600.0
+            val avgI = if (prev != null) (prev.currentA + cur.currentA) / 2.0 else cur.currentA
+            val avgV = if (prev != null) (prev.packV + cur.packV) / 2.0 else cur.packV
+            val isDis = avgI < -0.15
+            val isChg = avgI > 0.15
+            val cells = cur.cells.filter { it > 0.0 }
+            val avgCell = if (cells.isNotEmpty()) cells.average() else 0.0
+            var hiIdx = -1; var loIdx = -1; var drIdx = -1; var drMv = 0.0; var spMv = 0.0
+            if (cur.cells.isNotEmpty() && cells.isNotEmpty()) {
+                val mx = cells.maxOrNull() ?: 0.0
+                val mn = cells.minOrNull() ?: 0.0
+                hiIdx = cur.cells.indexOf(mx)
+                loIdx = cur.cells.indexOf(mn)
+                spMv = (mx - mn) * 1000.0
+                cur.cells.forEachIndexed { idx, cv ->
+                    if (cv > 0.0) {
+                        val d = (cv - avgCell) * 1000.0
+                        if (abs(d) > abs(drMv)) {
+                            drMv = d
+                            drIdx = idx
+                        }
+                    }
+                }
+            }
+            val drawW = if (cur.currentA < -0.15) -cur.packV * cur.currentA else 0.0
+            out += HourlySample(
+                timestampMs = tMs,
+                socPct = cur.socPct,
+                packV = cur.packV,
+                currentA = cur.currentA,
+                powerW = cur.packV * cur.currentA,
+                spreadMv = spMv,
+                highIndex = hiIdx,
+                lowIndex = loIdx,
+                driftedCellIdx = drIdx,
+                driftedMv = drMv,
+                tempMaxC = cur.temp1C,
+                onBatterySec = if (isDis && prev != null && prev.currentA < -0.15) dtSec else 0.0,
+                ahUsed = if (isDis) -avgI * dtHr else 0.0,
+                whUsed = if (isDis) -avgI * avgV * dtHr else 0.0,
+                ahCharged = if (isChg) avgI * dtHr else 0.0,
+                whCharged = if (isChg) avgI * avgV * dtHr else 0.0,
+                peakLoadW = drawW,
+            )
+        }
+        return out.takeLast(1500)
     }
 
     fun toHex(f: ByteArray): String = f.joinToString(" ") { "%02x".format(it) }

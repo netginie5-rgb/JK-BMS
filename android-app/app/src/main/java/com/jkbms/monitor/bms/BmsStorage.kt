@@ -244,6 +244,38 @@ class BmsStorage(context: Context) {
         } catch (_: Throwable) { null }
     }
 
+    fun saveLiveSettings(ls: BmsLiveSettings) {
+        val pairsArr = JSONArray()
+        ls.rawPairs.forEach { (k, v) ->
+            pairsArr.put(JSONArray().put(k).put(v))
+        }
+        val o = JSONObject().apply {
+            put("ts", ls.receivedAtMs)
+            put("layout", ls.layoutUsed)
+            put("pairs", pairsArr)
+        }
+        prefs.edit().putString("live_settings_01", o.toString()).apply()
+    }
+
+    fun loadLiveSettings(): BmsLiveSettings? {
+        val raw = prefs.getString("live_settings_01", null) ?: return null
+        return try {
+            val o = JSONObject(raw)
+            val arr = o.optJSONArray("pairs") ?: JSONArray()
+            val pairs = buildList {
+                for (i in 0 until arr.length()) {
+                    val p = arr.optJSONArray(i) ?: continue
+                    if (p.length() >= 2) add(p.optString(0) to p.optString(1))
+                }
+            }
+            BmsLiveSettings(
+                receivedAtMs = o.optLong("ts", 0L),
+                layoutUsed = o.optString("layout", "32"),
+                rawPairs = pairs,
+            )
+        } catch (_: Throwable) { null }
+    }
+
     fun saveLifetime(l: LifetimeStats) {
         val o = JSONObject().apply {
             put("conn", l.connSec); put("chg", l.chgSec); put("dis", l.disSec); put("idle", l.idleSec)
@@ -504,6 +536,12 @@ class BmsStorage(context: Context) {
             put("err", r.errorMask); put("wire", wireArr); put("hi", r.highV); put("lo", r.lowV)
             put("hiI", r.highIndex); put("loI", r.lowIndex); put("sp", r.spreadMv)
             put("bad", r.layoutMismatch); put("layout", r.layoutUsed)
+            put("err32", r.errorMask32); put("balActMode", r.balAction)
+            put("prechg", r.prechargeOn); put("uAlarm", r.userAlarmMask)
+            put("docpRel", r.docpReleaseSec); put("dscpRel", r.dscpReleaseSec)
+            put("cocpRel", r.cocpReleaseSec); put("cscpRel", r.cscpReleaseSec)
+            put("wireWarn", r.wireResWarnMask); put("enMask", r.enabledCellsMask)
+            put("rawSz", r.rawFrameSize)
             put("pwrHist", pwrArr); put("rawHex", rawHex)
         }
         prefs.edit().putString("last_snapshot", o.toString()).apply()
@@ -531,6 +569,17 @@ class BmsStorage(context: Context) {
                 highV = o.optDouble("hi"), lowV = o.optDouble("lo"), highIndex = o.optInt("hiI"),
                 lowIndex = o.optInt("loI"), spreadMv = o.optDouble("sp"),
                 layoutMismatch = o.optBoolean("bad"), layoutUsed = o.optString("layout", "32"),
+                errorMask32 = o.optLong("err32", 0L),
+                balAction = o.optInt("balActMode", 0),
+                prechargeOn = o.optBoolean("prechg", false),
+                userAlarmMask = o.optInt("uAlarm", 0),
+                docpReleaseSec = o.optInt("docpRel", 0),
+                dscpReleaseSec = o.optInt("dscpRel", 0),
+                cocpReleaseSec = o.optInt("cocpRel", 0),
+                cscpReleaseSec = o.optInt("cscpRel", 0),
+                wireResWarnMask = o.optLong("wireWarn", 0L),
+                enabledCellsMask = o.optLong("enMask", 0L),
+                rawFrameSize = o.optInt("rawSz", 300),
             )
             Triple(r, pwr, o.optString("rawHex", ""))
         } catch (_: Throwable) { null }
@@ -586,248 +635,110 @@ class BmsStorage(context: Context) {
         return sb.toString()
     }
 
-    private fun blockToJson(b: ConsumptionBlock10): JSONObject = JSONObject().apply {
-        put("id", b.id)
-        put("startTimeMs", b.startTimeMs)
-        put("endTimeMs", b.endTimeMs)
-        put("startSocPct", b.startSocPct)
-        put("endSocPct", b.endSocPct)
-        put("socDropPct", b.socDropPct)
-        put("totalAh", b.totalAh)
-        put("totalWh", b.totalWh)
-        put("totalKwh", b.totalKwh)
-        put("avgLoadW", b.avgLoadW)
-        put("peakLoadW", b.peakLoadW)
-        put("durationSec", b.durationSec)
-        put("loadOnBatterySec", b.loadOnBatterySec)
-        put("minPackV", b.minPackV)
-        put("avgTempC", b.avgTempC)
-        put("source", b.source)
-    }
-
-    private fun jsonToBlock(o: JSONObject, fallbackId: String): ConsumptionBlock10 {
-        val dur = o.optLong("durationSec", 0L)
-        return ConsumptionBlock10(
-            id = o.optString("id", fallbackId),
-            startTimeMs = o.optLong("startTimeMs", 0L),
-            endTimeMs = o.optLong("endTimeMs", 0L),
-            startSocPct = o.optInt("startSocPct", 0),
-            endSocPct = o.optInt("endSocPct", 0),
-            socDropPct = o.optInt("socDropPct", 0),
-            totalAh = o.optDouble("totalAh", 0.0),
-            totalWh = o.optDouble("totalWh", 0.0),
-            totalKwh = o.optDouble("totalKwh", 0.0),
-            avgLoadW = o.optDouble("avgLoadW", 0.0),
-            peakLoadW = o.optDouble("peakLoadW", 0.0),
-            durationSec = dur,
-            loadOnBatterySec = if (o.has("loadOnBatterySec")) o.optLong("loadOnBatterySec", 0L) else dur,
-            minPackV = o.optDouble("minPackV", 0.0),
-            avgTempC = o.optDouble("avgTempC", 0.0),
-            source = o.optString("source", "Live"),
-        )
-    }
-
-    private fun windowToJson(w: Active10Window): JSONObject = JSONObject().apply {
-        put("active", w.active)
-        put("startTimeMs", w.startTimeMs)
-        put("startSocPct", w.startSocPct)
-        put("currentSocPct", w.currentSocPct)
-        put("consumedAh", w.consumedAh)
-        put("consumedWh", w.consumedWh)
-        put("peakLoadW", w.peakLoadW)
-        put("loadSumW", w.loadSumW)
-        put("loadSamples", w.loadSamples)
-        put("loadOnBatterySec", w.loadOnBatterySec)
-        put("isLoadActive", w.isLoadActive)
-        put("minPackV", w.minPackV)
-        put("tempSumC", w.tempSumC)
-        put("lastSampleMs", w.lastSampleMs)
-        put("source", w.source)
-    }
-
-    private fun jsonToWindow(o: JSONObject): Active10Window = Active10Window(
-        active = o.optBoolean("active", false),
-        startTimeMs = o.optLong("startTimeMs", 0L),
-        startSocPct = o.optInt("startSocPct", 0),
-        currentSocPct = o.optInt("currentSocPct", 0),
-        consumedAh = o.optDouble("consumedAh", 0.0),
-        consumedWh = o.optDouble("consumedWh", 0.0),
-        peakLoadW = o.optDouble("peakLoadW", 0.0),
-        loadSumW = o.optDouble("loadSumW", 0.0),
-        loadSamples = o.optInt("loadSamples", 0),
-        loadOnBatterySec = o.optDouble("loadOnBatterySec", 0.0),
-        isLoadActive = o.optBoolean("isLoadActive", false),
-        minPackV = o.optDouble("minPackV", 0.0),
-        tempSumC = o.optDouble("tempSumC", 0.0),
-        lastSampleMs = o.optLong("lastSampleMs", 0L),
-        source = o.optString("source", "Live"),
-    )
-
-    fun saveUsageStepNotifMap(map: Map<Int, Boolean>) {
-        val o = JSONObject()
-        map.forEach { (step, on) -> o.put(step.toString(), on) }
-        prefs.edit().putString("usage_step_notif", o.toString()).apply()
-    }
-
-    fun loadUsageStepNotifMap(): Map<Int, Boolean> {
-        val defaults = USAGE_STEPS.associateWith { it in setOf(5, 10, 20, 25, 50, 100) }.toMutableMap()
-        defaults[5] = prefs.getBoolean("usage5_notif_enabled", true)
-        defaults[10] = prefs.getBoolean("usage10_notif_enabled", true)
-        val raw = prefs.getString("usage_step_notif", null) ?: return defaults
-        return try {
-            val o = JSONObject(raw)
-            USAGE_STEPS.forEach { step ->
-                val k = step.toString()
-                if (o.has(k)) defaults[step] = o.optBoolean(k, defaults[step] ?: false)
-            }
-            defaults
-        } catch (_: Throwable) { defaults }
-    }
-
-    fun saveActiveStepWindows(map: Map<Int, Active10Window>) {
-        val root = JSONObject()
-        map.forEach { (step, w) -> root.put(step.toString(), windowToJson(w)) }
-        prefs.edit().putString("usage_step_active", root.toString()).apply()
-    }
-
-    fun loadActiveStepWindows(): Map<Int, Active10Window> {
-        val out = mutableMapOf<Int, Active10Window>()
-        val raw = prefs.getString("usage_step_active", null)
-        if (raw != null) {
-            try {
-                val root = JSONObject(raw)
-                USAGE_STEPS.forEach { step ->
-                    root.optJSONObject(step.toString())?.let { out[step] = jsonToWindow(it) }
-                }
-            } catch (_: Throwable) {}
+    fun saveHourlySamples(samples: List<HourlySample>) {
+        val arr = JSONArray()
+        samples.takeLast(1500).forEach { s ->
+            arr.put(
+                JSONArray().apply {
+                    put(s.timestampMs)
+                    put(s.socPct)
+                    put(s.packV)
+                    put(s.currentA)
+                    put(s.powerW)
+                    put(s.spreadMv)
+                    put(s.highIndex)
+                    put(s.lowIndex)
+                    put(s.driftedCellIdx)
+                    put(s.driftedMv)
+                    put(s.tempMaxC)
+                    put(s.onBatterySec)
+                    put(s.ahUsed)
+                    put(s.whUsed)
+                    put(s.ahCharged)
+                    put(s.whCharged)
+                    put(s.peakLoadW)
+                },
+            )
         }
-        // Migrate legacy 5% / 10% windows if absent
-        if (!out.containsKey(5)) {
-            loadUsageWindowForKey("usage5_active").takeIf { it.active }?.let { out[5] = it }
-        }
-        if (!out.containsKey(10)) {
-            loadUsageWindowForKey("usage10_active").takeIf { it.active }?.let { out[10] = it }
-        }
-        return out
+        prefs.edit().putString("hourly_samples_24h", arr.toString()).apply()
     }
 
-    fun saveUsageStepBlocks(map: Map<Int, List<ConsumptionBlock10>>) {
-        val root = JSONObject()
-        map.forEach { (step, list) ->
-            if (list.isNotEmpty()) {
-                val arr = JSONArray()
-                list.take(120).forEach { arr.put(blockToJson(it)) }
-                root.put(step.toString(), arr)
-            }
-        }
-        prefs.edit().putString("usage_step_blocks", root.toString()).apply()
-    }
-
-    fun loadUsageStepBlocks(): Map<Int, List<ConsumptionBlock10>> {
-        val out = mutableMapOf<Int, List<ConsumptionBlock10>>()
-        val raw = prefs.getString("usage_step_blocks", null)
-        if (raw != null) {
-            try {
-                val root = JSONObject(raw)
-                USAGE_STEPS.forEach { step ->
-                    val arr = root.optJSONArray(step.toString())
-                    if (arr != null && arr.length() > 0) {
-                        out[step] = List(arr.length()) { i -> jsonToBlock(arr.getJSONObject(i), "${step}_$i") }
-                    }
-                }
-            } catch (_: Throwable) {}
-        }
-        // Migrate legacy 5% / 10% history if absent
-        if (!out.containsKey(5)) {
-            loadUsageBlocksForKey("usage5_blocks").takeIf { it.isNotEmpty() }?.let { out[5] = it }
-        }
-        if (!out.containsKey(10)) {
-            loadUsageBlocksForKey("usage10_blocks").takeIf { it.isNotEmpty() }?.let { out[10] = it }
-        }
-        return out
-    }
-
-    private fun loadUsageWindowForKey(key: String): Active10Window {
-        val raw = prefs.getString(key, null) ?: return Active10Window()
-        return try { jsonToWindow(JSONObject(raw)) } catch (_: Throwable) { Active10Window() }
-    }
-
-    private fun loadUsageBlocksForKey(key: String): List<ConsumptionBlock10> {
-        val raw = prefs.getString(key, null) ?: return emptyList()
+    fun loadHourlySamples(): List<HourlySample> {
+        val raw = prefs.getString("hourly_samples_24h", null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
-            List(arr.length()) { i -> jsonToBlock(arr.getJSONObject(i), "$i") }
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val r = arr.optJSONArray(i) ?: continue
+                    if (r.length() < 11) continue
+                    add(
+                        HourlySample(
+                            timestampMs = r.optLong(0),
+                            socPct = r.optInt(1),
+                            packV = r.optDouble(2),
+                            currentA = r.optDouble(3),
+                            powerW = r.optDouble(4),
+                            spreadMv = r.optDouble(5),
+                            highIndex = r.optInt(6, -1),
+                            lowIndex = r.optInt(7, -1),
+                            driftedCellIdx = r.optInt(8, -1),
+                            driftedMv = r.optDouble(9),
+                            tempMaxC = r.optDouble(10),
+                            onBatterySec = r.optDouble(11, 0.0),
+                            ahUsed = r.optDouble(12, 0.0),
+                            whUsed = r.optDouble(13, 0.0),
+                            ahCharged = r.optDouble(14, 0.0),
+                            whCharged = r.optDouble(15, 0.0),
+                            peakLoadW = r.optDouble(16, 0.0),
+                        ),
+                    )
+                }
+            }.takeLast(1500)
         } catch (_: Throwable) { emptyList() }
     }
 
-    fun exportUsageBlocksCsv(blocks: List<ConsumptionBlock10>, stepPct: Int): String {
+    fun exportHourlyCsv(summaries: List<HourlyWindowSummary>): String {
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val header = "Step_Pct,Start_Time,End_Time,Start_SOC_Pct,End_SOC_Pct,SOC_Drop_Pct,On_Battery_Min,Total_Span_Min,Total_kWh,Total_Wh,Total_Ah,Avg_Load_W,Peak_Load_W,Min_Pack_V,Avg_Temp_C,Source"
+        val header = "Window_H,Samples,Start_Time,End_Time,SOC_Start_Pct,SOC_End_Pct,SOC_Drop_Pct,Battery_Used_kWh,Battery_Used_Ah,Charged_kWh,Avg_Load_W,Peak_Load_W,Avg_Load_A,Peak_Load_A,On_Battery_Min,Most_Drifted_Cell,Max_Drift_mV,Max_Spread_mV,Spread_High_Cell,Spread_Low_Cell,Max_Temp_C"
         val sb = StringBuilder("\uFEFF").append(header).append("\r\n")
-        blocks.forEach { b ->
-            val onBatMin = b.loadOnBatterySec / 60.0
-            val durMin = b.durationSec / 60.0
-            sb.append(stepPct)
-                .append(',').append(df.format(Date(b.startTimeMs)))
-                .append(',').append(df.format(Date(b.endTimeMs)))
-                .append(',').append(b.startSocPct)
-                .append(',').append(b.endSocPct)
-                .append(',').append(b.socDropPct)
-                .append(',').append(JkProtocol.fmt(onBatMin, 1))
-                .append(',').append(JkProtocol.fmt(durMin, 1))
-                .append(',').append(JkProtocol.fmt(b.totalKwh, 3))
-                .append(',').append(JkProtocol.fmt(b.totalWh, 1))
-                .append(',').append(JkProtocol.fmt(b.totalAh, 2))
-                .append(',').append(JkProtocol.fmt(b.avgLoadW, 0))
-                .append(',').append(JkProtocol.fmt(b.peakLoadW, 0))
-                .append(',').append(JkProtocol.fmt(b.minPackV, 2))
-                .append(',').append(JkProtocol.fmt(b.avgTempC, 1))
-                .append(',').append(b.source)
+        summaries.forEach { w ->
+            val startStr = if (w.startTimeMs > 0L) df.format(Date(w.startTimeMs)) else ""
+            val endStr = if (w.endTimeMs > 0L) df.format(Date(w.endTimeMs)) else ""
+            val driftCell = if (w.mostDriftedCellIdx >= 0) "C${w.mostDriftedCellIdx + 1}" else ""
+            val hiCell = if (w.spreadHighCellIdx >= 0) "C${w.spreadHighCellIdx + 1}" else ""
+            val loCell = if (w.spreadLowCellIdx >= 0) "C${w.spreadLowCellIdx + 1}" else ""
+            sb.append(w.hours)
+                .append(',').append(w.sampleCount)
+                .append(',').append(startStr)
+                .append(',').append(endStr)
+                .append(',').append(w.socStartPct)
+                .append(',').append(w.socEndPct)
+                .append(',').append(w.socDropPct)
+                .append(',').append(JkProtocol.fmt(w.kwhUsed, 3))
+                .append(',').append(JkProtocol.fmt(w.ahUsed, 2))
+                .append(',').append(JkProtocol.fmt(w.kwhCharged, 3))
+                .append(',').append(JkProtocol.fmt(w.avgLoadW, 0))
+                .append(',').append(JkProtocol.fmt(w.peakLoadW, 0))
+                .append(',').append(JkProtocol.fmt(w.avgLoadA, 2))
+                .append(',').append(JkProtocol.fmt(w.peakLoadA, 2))
+                .append(',').append(JkProtocol.fmt(w.onBatterySec / 60.0, 1))
+                .append(',').append(driftCell)
+                .append(',').append(JkProtocol.fmt(w.maxDriftMv, 1))
+                .append(',').append(JkProtocol.fmt(w.maxSpreadMv, 1))
+                .append(',').append(hiCell)
+                .append(',').append(loCell)
+                .append(',').append(JkProtocol.fmt(w.maxTempC, 1))
                 .append("\r\n")
         }
         return sb.toString()
     }
-
-    fun exportAllUsageStepsCsv(map: Map<Int, List<ConsumptionBlock10>>): String {
-        val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val header = "Step_Pct,Start_Time,End_Time,Start_SOC_Pct,End_SOC_Pct,SOC_Drop_Pct,On_Battery_Min,Total_Span_Min,Total_kWh,Total_Wh,Total_Ah,Avg_Load_W,Peak_Load_W,Min_Pack_V,Avg_Temp_C,Source"
-        val sb = StringBuilder("\uFEFF").append(header).append("\r\n")
-        USAGE_STEPS.forEach { step ->
-            val list = map[step].orEmpty()
-            list.forEach { b ->
-                val onBatMin = b.loadOnBatterySec / 60.0
-                val durMin = b.durationSec / 60.0
-                sb.append(step)
-                    .append(',').append(df.format(Date(b.startTimeMs)))
-                    .append(',').append(df.format(Date(b.endTimeMs)))
-                    .append(',').append(b.startSocPct)
-                    .append(',').append(b.endSocPct)
-                    .append(',').append(b.socDropPct)
-                    .append(',').append(JkProtocol.fmt(onBatMin, 1))
-                    .append(',').append(JkProtocol.fmt(durMin, 1))
-                    .append(',').append(JkProtocol.fmt(b.totalKwh, 3))
-                    .append(',').append(JkProtocol.fmt(b.totalWh, 1))
-                    .append(',').append(JkProtocol.fmt(b.totalAh, 2))
-                    .append(',').append(JkProtocol.fmt(b.avgLoadW, 0))
-                    .append(',').append(JkProtocol.fmt(b.peakLoadW, 0))
-                    .append(',').append(JkProtocol.fmt(b.minPackV, 2))
-                    .append(',').append(JkProtocol.fmt(b.avgTempC, 1))
-                    .append(',').append(b.source)
-                    .append("\r\n")
-            }
-        }
-        return sb.toString()
-    }
-
-    fun exportUsage5Csv(blocks: List<ConsumptionBlock10>): String = exportUsageBlocksCsv(blocks, 5)
-    fun exportUsage10Csv(blocks: List<ConsumptionBlock10>): String = exportUsageBlocksCsv(blocks, 10)
 
     fun exportBackupJson(state: BmsUiState): String {
         val root = JSONObject()
         root.put("exportedAt", System.currentTimeMillis())
         root.put("samples", state.logSamples.size)
         root.put("daysCount", state.days.size)
-        root.put("usageStepsTotalBlocks", state.usageStepBlocks.values.sumOf { it.size })
+        root.put("hourlySamplesCount", state.hourlySamples.size)
         val daysObj = JSONObject()
         state.days.forEach { (k, d) ->
             daysObj.put(k, JSONObject().put("ai", d.ai).put("ao", d.ao).put("wi", d.wi).put("wo", d.wo)

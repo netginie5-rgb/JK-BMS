@@ -81,7 +81,7 @@ import com.jkbms.monitor.ui.PanelBg
 import com.jkbms.monitor.ui.RemoteTab
 import com.jkbms.monitor.ui.SettingsTab
 import com.jkbms.monitor.ui.SubPanelBg
-import com.jkbms.monitor.ui.Usage10Tab
+import com.jkbms.monitor.ui.HourlyUsageTab
 import com.jkbms.monitor.ui.WarnAmber
 
 class MainActivity : ComponentActivity() {
@@ -205,28 +205,16 @@ class MainActivity : ComponentActivity() {
                         },
                         onExportCsv = { shareText("jk-bms-log.csv", svc.exportCsvString()) },
                         onExportJson = { shareText("jk-bms-backup.json", svc.exportBackupJsonString()) },
-                        onToggleNotifStep = { step, enabled ->
-                            svc.setUsageStepNotifEnabled(step, enabled)
-                            Toast.makeText(
-                                this,
-                                if (enabled) "$step% consumption alerts ON" else "$step% consumption alerts OFF",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                        onExportHourlyCsv = { shareText("jk-bms-hourly-24h.csv", svc.exportHourlyCsvString()) },
+                        onClearHourlyUsage = {
+                            svc.clearHourlyUsage()
+                            Toast.makeText(this, "Hourly usage history cleared", Toast.LENGTH_SHORT).show()
                         },
-                        onResetActiveStep = { step ->
-                            svc.resetActiveStepWindow(step)
-                            Toast.makeText(this, "Active $step% window reset", Toast.LENGTH_SHORT).show()
+                        onCopyRawFrames = {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("JK BMS Raw Frames", svc.getRawFramesReport()))
+                            Toast.makeText(this, "Raw BMS frames copied", Toast.LENGTH_SHORT).show()
                         },
-                        onClearHistoryStep = { step ->
-                            svc.clearUsageStepHistory(step)
-                            Toast.makeText(this, "$step% usage history cleared", Toast.LENGTH_SHORT).show()
-                        },
-                        onTestNotifStep = { step ->
-                            svc.sendTestUsageStepNotification(step)
-                            Toast.makeText(this, "$step% test alert sent", Toast.LENGTH_SHORT).show()
-                        },
-                        onExportCsvStep = { step -> shareText("jk-bms-${step}pct-usage.csv", svc.exportUsageStepCsvString(step)) },
-                        onExportAllUsageCsv = { shareText("jk-bms-all-steps-usage.csv", svc.exportAllUsageStepsCsvString()) },
                         onStartRemoteHost = {
                             svc.startRemoteHost()
                             Toast.makeText(this, "Sharing enabled — QR & PIN ready", Toast.LENGTH_SHORT).show()
@@ -340,6 +328,11 @@ class MainActivity : ComponentActivity() {
                             svc.promoteToForeground()
                             svc.epever.enableStickLocalMode(localOnly)
                         },
+                        onEpeverCopyWifiDiag = {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("EPEVER WiFi Diagnostics", svc.epever.getWifiDiagReport()))
+                            Toast.makeText(this, "WiFi diagnostic report copied", Toast.LENGTH_SHORT).show()
+                        },
                     )
                 } else {
                     Box(
@@ -396,12 +389,9 @@ private fun BmsRootScreen(
     onCopyCfWorker: () -> Unit,
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
-    onToggleNotifStep: (Int, Boolean) -> Unit,
-    onResetActiveStep: (Int) -> Unit,
-    onClearHistoryStep: (Int) -> Unit,
-    onTestNotifStep: (Int) -> Unit,
-    onExportCsvStep: (Int) -> Unit,
-    onExportAllUsageCsv: () -> Unit,
+    onExportHourlyCsv: () -> Unit,
+    onClearHourlyUsage: () -> Unit,
+    onCopyRawFrames: () -> Unit,
     onStartRemoteHost: () -> Unit,
     onStartRemoteWatch: (String) -> Unit,
     onPasteAndWatch: () -> Unit,
@@ -426,6 +416,7 @@ private fun BmsRootScreen(
     onEpeverStartWifiListener: () -> Unit,
     onEpeverOpenStickSetup: () -> Unit,
     onEpeverEnableStickLocalMode: (Boolean) -> Unit,
+    onEpeverCopyWifiDiag: () -> Unit,
 ) {
     var activeSource by remember { mutableIntStateOf(0) } // 0 = JK BMS | 1 = EPEVER
     var tab by remember { mutableIntStateOf(0) }
@@ -484,16 +475,20 @@ private fun BmsRootScreen(
                 val tabs = listOf(
                     "Live" to "L",
                     "Hlth" to "H",
-                    "Usage" to "%",
+                    "Hours" to "24h",
                     "Alrt" to "A",
                     "Hist" to "D",
                     "Sync" to "R",
                     "About" to "S",
                 )
                 tabs.forEachIndexed { idx, (label, badge) ->
-                    val uCount = state.usageStepBlocks.values.sumOf { it.size }
+                    val hoursCovered = if (state.hourlySamples.size >= 2) {
+                        ((state.hourlySamples.last().timestampMs - state.hourlySamples.first().timestampMs) / 3_600_000L)
+                            .toInt()
+                            .coerceIn(1, 24)
+                    } else 0
                     val dot = when {
-                        idx == 2 && uCount > 0 -> "$uCount"
+                        idx == 2 && hoursCovered > 0 -> "${hoursCovered}h"
                         idx == 3 && state.warnings.isNotEmpty() -> "${state.warnings.size}"
                         else -> badge
                     }
@@ -662,6 +657,7 @@ private fun BmsRootScreen(
                     onStartWifiListener = onEpeverStartWifiListener,
                     onOpenStickSetup = onEpeverOpenStickSetup,
                     onEnableStickLocalMode = onEpeverEnableStickLocalMode,
+                    onCopyWifiDiag = onEpeverCopyWifiDiag,
                 )
             } else {
                 when (tab) {
@@ -676,22 +672,13 @@ private fun BmsRootScreen(
                         onGoAlerts = { tab = 3 },
                         onGoRemote = { tab = 5 },
                         onResetDriftTimers = onResetDriftTimers,
+                        onCopyRawFrames = onCopyRawFrames,
                     )
                     1 -> HealthTab(state = state)
-                    2 -> Usage10Tab(
+                    2 -> HourlyUsageTab(
                         state = state,
-                        onToggleNotifStep = { step, enabled ->
-                            if (enabled) ensureNotifPermission()
-                            onToggleNotifStep(step, enabled)
-                        },
-                        onTestNotifStep = { step ->
-                            ensureNotifPermission()
-                            onTestNotifStep(step)
-                        },
-                        onResetActiveStep = onResetActiveStep,
-                        onClearHistoryStep = onClearHistoryStep,
-                        onExportCsvStep = onExportCsvStep,
-                        onExportAllCsv = onExportAllUsageCsv,
+                        onExportCsv = onExportHourlyCsv,
+                        onClear = onClearHourlyUsage,
                     )
                     3 -> AlertsTab(
                         state = state,

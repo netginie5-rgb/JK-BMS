@@ -58,7 +58,9 @@ fun LiveTab(
     onGoAlerts: () -> Unit,
     onGoRemote: () -> Unit,
     onResetDriftTimers: () -> Unit = {},
+    onCopyRawFrames: () -> Unit = {},
 ) {
+    var showFrameInspector by remember { mutableStateOf(false) }
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -188,35 +190,6 @@ fun LiveTab(
         val (sohPctVal, sohSource) = JkProtocol.resolveSohPct(r, state.capTests, s.capacityAh, cycCount, ratedCycles)
         val maker = listOf(state.identity.brand, state.identity.model).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "–" }
 
-        val recent5AvgW = state.usage5Blocks.take(3).takeIf { it.isNotEmpty() }?.map { it.avgLoadW }?.average()
-        val recent10AvgW = state.usage10Blocks.take(3).takeIf { it.isNotEmpty() }?.map { it.avgLoadW }?.average()
-        val recentLoadW = recent5AvgW ?: recent10AvgW
-        val coldCellTempC = min(r.temp1C, r.temp2C)
-
-        val indBackup = JkProtocol.computeIndependentBackup(
-            lowCellV = r.lowV,
-            packV = r.packV,
-            currentA = r.currentA,
-            cellCount = s.cellCount,
-            capacityAh = s.capacityAh,
-            uvp = s.uvp,
-            ovp = s.ovp,
-            actual = state.actual,
-            lifetime = state.lifetime,
-            avgCellV = r.avgCellV,
-            tempC = coldCellTempC,
-            cellIrMohm = irNow,
-            sohPct = sohPctVal,
-            lowCellIndex = r.lowIndex,
-            wireResMohm = r.wireResMohm,
-            spreadMv = r.spreadMv,
-            recentLoadW = recentLoadW,
-        )
-        val indCol = when {
-            indBackup.backupHours != null && indBackup.backupHours < 1.0 -> BadRed
-            indBackup.backupHours != null && indBackup.backupHours < 3.0 -> WarnAmber
-            else -> InfoBlue
-        }
         val dk = state.days[JkProtocol.todayKey()] ?: DayRecord()
         val nomPackV = JkProtocol.nominalPackVoltage(s.cellCount, s.ovp)
         val storedKwh = (ringRemAh * nomPackV * (sohPctVal / 100.0)) / 1000.0
@@ -228,17 +201,6 @@ fun LiveTab(
         )
         val badCells = state.cells.count { it.severity == Severity.CRITICAL }
         val weakCells = state.cells.count { it.severity == Severity.WARN }
-
-        val hrs = state.lifetime.connSec / 3600.0
-        val kWhPerHr = if (hrs > 0.05) state.lifetime.whOut / 1000.0 / hrs else 0.0
-        val ahPerHr = if (hrs > 0.05) state.lifetime.ahOut / hrs else 0.0
-        val kWh24 = if (state.usage24h.pts > 0) state.usage24h.whOut24 / 1000.0 else kWhPerHr * 24.0
-        val ah24 = if (state.usage24h.pts > 0) state.usage24h.ahOut24 else ahPerHr * 24.0
-        val kDay = kWhPerHr * 24.0
-        val aDay = ahPerHr * 24.0
-        val kInDay = if (hrs > 0.05) (state.lifetime.whIn / 1000.0 / hrs) * 24.0 else 0.0
-        val aInDay = if (hrs > 0.05) (state.lifetime.ahIn / hrs) * 24.0 else 0.0
-        val backupHrs = if (kDay > 0.05) storedKwh / (kDay / 24.0) else null
 
         // Stale / Saved Snapshot Slim Banner
         if (state.isSavedSnapshot) {
@@ -267,30 +229,20 @@ fun LiveTab(
             }
         }
 
-        // 1. Hero Cockpit: Side-by-Side BMS Ring & Independent Load Backup Meter
+        // 1. Hero Cockpit: Centered BMS SOC Ring & Live Telemetry
         item {
             PanelCard(borderColor = if (state.severity == Severity.OK) BorderCol else sevCol.copy(alpha = 0.7f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         SocRingGauge(r.socPct, ringRemAh, ringCapAh, if (state.severity == Severity.OK) AccentAmber else sevCol)
-                        Text("BMS SOC", color = InkMuted, style = tightStyle(9.5f, 1.0f, 0.2f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        BackupRingGauge(
-                            socPct = indBackup.socPct,
-                            backupLabel = indBackup.backupLabel,
-                            sourceLabel = indBackup.energySource,
-                            loadLabel = if (indBackup.loadW > 1.0) "${indBackup.loadW.toInt()}W ${indBackup.loadSource}" else "No load",
-                            ringColor = indCol,
-                        )
                         Text(
-                            "IND. ${JkProtocol.fmt(indBackup.usableAcKwh, 1)}kWh AC · ${indBackup.limiter}",
-                            color = InfoBlue,
-                            style = tightStyle(9f, 1.0f, 0.05f),
+                            "BMS SOC · ${r.layoutUsed}S",
+                            color = InkMuted,
+                            style = tightStyle(9.5f, 1.0f, 0.2f),
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                         )
@@ -341,9 +293,12 @@ fun LiveTab(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("CHG ${if (r.chargeOn) "ON" else "OFF"}", color = if (r.chargeOn) GoodGreen else BadRed, style = tightStyle(10.5f, 1.05f, 0f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
                             Text("DSG ${if (r.dischargeOn) "ON" else "OFF"}", color = if (r.dischargeOn) GoodGreen else BadRed, style = tightStyle(10.5f, 1.05f, 0f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                            if (r.prechargeOn) {
+                                Text("PRE ON", color = InfoBlue, style = tightStyle(10.5f, 1.05f, 0f), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
+                            }
                             Spacer(Modifier.weight(1f))
                             Text(
-                                if (r.balanceActive) "BAL ${JkProtocol.fmt(abs(r.balanceA), 2)}A" else "BAL Idle",
+                                if (r.balanceActive) "BAL ${r.balActionLabel} ${JkProtocol.fmt(abs(r.balanceA), 2)}A" else "BAL ${r.balActionLabel}",
                                 color = if (r.balanceActive) InfoBlue else InkMuted,
                                 style = tightStyle(10.5f, 1.05f, 0f),
                                 fontFamily = FontFamily.Monospace,
@@ -406,7 +361,7 @@ fun LiveTab(
                 Triple("HEALTHY", "${r.cells.size - weakCells - badCells}/${r.cells.size}", if (badCells > 0) BadRed else if (weakCells > 0) WarnAmber else GoodGreen),
                 Triple("SOH ($sohSource)", "$sohPctVal%", if (sohPctVal < 80) BadRed else if (sohPctVal < 90) WarnAmber else AccentAmber),
                 Triple("CELL IR", irNow?.let { "${JkProtocol.fmt(it, 2)}mΩ" } ?: "$irSamples/3", if (irChg != null && irChg > 20) WarnAmber else InkMain),
-                Triple("IND. AH", "${indBackup.usableAh.toInt()}/${indBackup.capAh.toInt()}", indCol),
+                Triple("BAL A", if (r.balanceActive) "${JkProtocol.fmt(abs(r.balanceA), 2)}A" else r.balActionLabel, if (r.balanceActive) InfoBlue else InkSoft),
             )
             val row3 = listOf(
                 Triple("HI CELL", "C${r.highIndex + 1} ${JkProtocol.fmt(r.highV, 3)}", InfoBlue),
@@ -577,70 +532,175 @@ fun LiveTab(
             }
         }
 
-        // 5. Streamlined Energy, Projections & Identity Panel
+        // 5. BMS Identity & Extended Firmware Telemetry (0x02 + 0x03)
         item {
-            val a = state.actual
             val info = state.deviceInfo
-            val isRemote = state.remoteMode == "viewer"
+            val packSumDiffMv = (r.packV - r.cellSumV) * 1000.0
+            val wireWarns = r.wireWarnCells
             PanelCard {
                 SectionHeader(
-                    "Energy, Projections & Identity",
-                    if (isRemote) "Remote" else a.lastCalLabel,
+                    "BMS Identity & Extended Firmware",
+                    "${r.layoutUsed}S · ${r.rawFrameSize}B",
                 )
+                DensePairRow(
+                    "BMS Name",
+                    info?.name?.ifBlank { state.deviceName.ifBlank { "–" } } ?: state.deviceName.ifBlank { "–" },
+                    "Vendor",
+                    info?.vendor?.ifBlank { "–" } ?: "–",
+                )
+                DensePairRow(
+                    "HW Rev",
+                    info?.hw?.ifBlank { "–" } ?: "–",
+                    "SW Rev",
+                    info?.sw?.ifBlank { "–" } ?: "–",
+                    InkMain,
+                    InfoBlue,
+                )
+                DensePairRow(
+                    "Serial",
+                    info?.serial?.ifBlank { "–" } ?: "–",
+                    "Mfg Date",
+                    info?.manufactured?.ifBlank { "–" } ?: "–",
+                )
+                DensePairRow(
+                    "Power-Ons",
+                    info?.powerOnCount?.let { "$it" } ?: "–",
+                    "Uptime",
+                    formatDaysHours(r.runtimeSec),
+                )
+                DensePairRow(
+                    "Cycles",
+                    "$cycCount/$ratedCycles",
+                    "Cell ID",
+                    maker,
+                )
+                Spacer(Modifier.height(5.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(BorderCol))
+                Spacer(Modifier.height(5.dp))
                 Text(
-                    "ENERGY & INDEPENDENT ∫I·dt",
+                    "EXTENDED TELEMETRY (FRAME 0x02)",
                     color = InfoBlue,
                     style = tightStyle(10f, 1.05f, 0.25f),
                     fontWeight = FontWeight.Bold,
                 )
-                DensePairRow("Today Ah", "${JkProtocol.fmt(dk.ai, 1)}/${JkProtocol.fmt(dk.ao, 1)}", "Today kWh", "${JkProtocol.fmt(dk.wi / 1000.0, 2)}/${JkProtocol.fmt(dk.wo / 1000.0, 2)}")
-                DensePairRow("∫I·dt SOC", a.socPct?.let { "${JkProtocol.fmt(it, 1)}%" } ?: "–", "Peak W", "${JkProtocol.fmt(dk.pk, 0)}W", AccentAmber, InkMain)
-                DensePairRow("Act In", "${JkProtocol.fmt(a.ahIn, 1)}Ah", "Act Out", "${JkProtocol.fmt(a.ahOut, 1)}Ah", GoodGreen, WarnAmber)
-                if (!isRemote) {
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SmallChipButton("Anchor 100%") { onAnchorActual(100) }
-                        SmallChipButton("Anchor 0%") { onAnchorActual(0) }
-                        SmallChipButton("Reset", danger = true) { onResetActual() }
+                DensePairRow(
+                    "Bal Action",
+                    "${r.balActionLabel} (${JkProtocol.fmt(abs(r.balanceA), 2)}A)",
+                    "Precharge",
+                    if (r.prechargeOn) "ON" else "OFF",
+                    if (r.balanceActive) InfoBlue else InkSoft,
+                    if (r.prechargeOn) InfoBlue else InkMuted,
+                )
+                DensePairRow(
+                    "Enabled",
+                    "${r.enabledCellsCount}/${r.cells.size} cells",
+                    "Pack-Sum Δ",
+                    "${signedVal(packSumDiffMv, 0)} mV",
+                    InkMain,
+                    if (abs(packSumDiffMv) > 250.0) WarnAmber else InkSoft,
+                )
+                DensePairRow(
+                    "Today Ah",
+                    "${JkProtocol.fmt(dk.ai, 1)}/${JkProtocol.fmt(dk.ao, 1)}",
+                    "Today kWh",
+                    "${JkProtocol.fmt(dk.wi / 1000.0, 2)}/${JkProtocol.fmt(dk.wo / 1000.0, 2)}",
+                )
+                if (r.errorMask32 != 0L) {
+                    KvRow("Error Mask 32", "0x${java.lang.Long.toHexString(r.errorMask32).uppercase(Locale.US)}", BadRed)
+                }
+                if (r.userAlarmMask != 0) {
+                    KvRow("User Alarm Mask", "0x${Integer.toHexString(r.userAlarmMask).uppercase(Locale.US)}", WarnAmber)
+                }
+                if (wireWarns.isNotEmpty()) {
+                    KvRow("Wire Warn Cells", wireWarns.joinToString(", ") { "C${it + 1}" }, WarnAmber)
+                }
+                if (r.docpReleaseSec > 0 || r.dscpReleaseSec > 0 || r.cocpReleaseSec > 0 || r.cscpReleaseSec > 0) {
+                    DensePairRow(
+                        "DOCP/DSCP Rel",
+                        "${r.docpReleaseSec}s / ${r.dscpReleaseSec}s",
+                        "COCP/CSCP Rel",
+                        "${r.cocpReleaseSec}s / ${r.cscpReleaseSec}s",
+                        WarnAmber,
+                        WarnAmber,
+                    )
+                }
+            }
+        }
+
+        // 6. Live BMS Settings (Frame 0x01 · Read-Only)
+        item {
+            val ls = state.liveSettings
+            PanelCard {
+                val ageTxt = if (ls != null && ls.receivedAtMs > 0L) {
+                    SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ls.receivedAtMs))
+                } else "Waiting"
+                SectionHeader("Live BMS Settings (0x01 · Read-Only)", ageTxt)
+                if (ls == null || ls.rawPairs.isEmpty()) {
+                    Text(
+                        "Requesting frame 0x01 from BMS… Updated firmware settings (OVP, UVP, RCV, RFV, OCP/SCP delays, OTP/UTP, switches) appear here automatically.",
+                        color = InkMuted,
+                        fontSize = 11.sp,
+                    )
+                } else {
+                    ls.rawPairs.chunked(2).forEach { pair ->
+                        val p1 = pair[0]
+                        val p2 = pair.getOrNull(1)
+                        if (p2 != null) {
+                            DensePairRow(p1.first, p1.second, p2.first, p2.second)
+                        } else {
+                            KvRow(p1.first, p1.second)
+                        }
                     }
                 }
+            }
+        }
 
-                Spacer(Modifier.height(6.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(BorderCol))
-                Spacer(Modifier.height(5.dp))
-
-                Text(
-                    "PROJECTIONS & PHYSICS",
-                    color = InfoBlue,
-                    style = tightStyle(10f, 1.05f, 0.25f),
-                    fontWeight = FontWeight.Bold,
-                )
-                DensePairRow("Per day", formatEnergyPair(kDay, aDay), "Per wk", "${JkProtocol.fmt(kDay * 7, 1)} kWh")
-                DensePairRow("Per mo", "${JkProtocol.fmt(kDay * 30, 1)} kWh", "Backup", "${indBackup.backupLabel} (${indBackup.loadSource})")
-                DensePairRow("Avg load", if (state.lifetime.disSec > 60) "${JkProtocol.fmt(state.lifetime.whOut / (state.lifetime.disSec / 3600.0), 0)}W" else "–", "Limiter", indBackup.limiter, InkMain, if (indBackup.limiter.startsWith("Weak")) WarnAmber else InfoBlue)
-                DensePairRow("DCIR eff", "${JkProtocol.fmt(indBackup.dcirEffMohm, 2)} mΩ", "Temp cap", "${(indBackup.tempFactor * 100).toInt()}%", InkSoft, if (indBackup.tempFactor < 0.92) WarnAmber else GoodGreen)
-                DensePairRow("Inv eff", "${(indBackup.invEffUsed * 100).toInt()}%", "I²R loss", "${JkProtocol.fmt(indBackup.busLossW, 1)} W", InfoBlue, if (indBackup.busLossW > 25) WarnAmber else InkSoft)
-                DensePairRow("SOH derate", "${indBackup.sohPctUsed}%", "Spread loss", "${JkProtocol.fmt(indBackup.spreadLossPct, 1)}%", AccentAmber, if (indBackup.spreadLossPct > 2.0) WarnAmber else InkSoft)
-                if (state.usage5Blocks.isNotEmpty() || state.usage10Blocks.isNotEmpty()) {
-                    val u5Txt = state.usage5Blocks.firstOrNull()?.let { "${JkProtocol.fmt(it.totalKwh, 2)}kWh/${it.durationSec / 60}m" } ?: "–"
-                    val u10Txt = state.usage10Blocks.firstOrNull()?.let { "${JkProtocol.fmt(it.totalKwh, 2)}kWh/${it.durationSec / 60}m" } ?: "–"
-                    DensePairRow("Last 5%", u5Txt, "Last 10%", u10Txt, AccentAmber, AccentAmber)
+        // 6b. Collapsed-by-default Firmware Frame Inspector
+        item {
+            PanelCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showFrameInspector = !showFrameInspector },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "FIRMWARE FRAME INSPECTOR",
+                            color = AccentAmber,
+                            style = tightStyle(11f, 1.05f, 0.2f),
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "0x01:${state.frame01Count} · 0x02:${state.frame02Count} · 0x03:${state.frame03Count} · ${r.rawFrameSize}B (${r.layoutUsed}S)",
+                            color = InkMuted,
+                            fontFamily = FontFamily.Monospace,
+                            style = tightStyle(10f, 1.05f, 0f),
+                        )
+                    }
+                    Text(
+                        if (showFrameInspector) "Hide ▲" else "Show ▼",
+                        color = InfoBlue,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
-
-                Spacer(Modifier.height(6.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(BorderCol))
-                Spacer(Modifier.height(5.dp))
-
-                Text(
-                    "IDENTITY",
-                    color = InfoBlue,
-                    style = tightStyle(10f, 1.05f, 0.25f),
-                    fontWeight = FontWeight.Bold,
-                )
-                DensePairRow("BMS", info?.name?.ifBlank { state.deviceName.ifBlank { "–" } } ?: state.deviceName.ifBlank { "–" }, "Cycles", "$cycCount/$ratedCycles")
-                DensePairRow("Uptime", formatDaysHours(r.runtimeSec), "HW/SW", info?.let { "${it.hw.ifBlank { "–" }}/${it.sw.ifBlank { "–" }}" } ?: "–")
-                if (maker != "–") {
-                    KvRow("Cell ID", maker)
+                if (showFrameInspector) {
+                    Spacer(Modifier.height(6.dp))
+                    DensePairRow("Layout Used", "${r.layoutUsed}S", "Frame Size", "${r.rawFrameSize} bytes")
+                    DensePairRow("OK / Bad", "${state.framesOk} / ${state.framesBad}", "BLE MTU", "${state.negotiatedMtu}")
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "0x02 Preview: ${state.rawHex.take(120)}${if (state.rawHex.length > 120) "…" else ""}",
+                        color = InkMuted,
+                        fontFamily = FontFamily.Monospace,
+                        style = tightStyle(9.5f, 1.15f, 0f),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SmallChipButton("Copy Raw Frames", active = true, onClick = onCopyRawFrames)
+                    }
                 }
             }
         }

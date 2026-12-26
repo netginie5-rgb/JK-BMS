@@ -55,14 +55,9 @@ class BmsBleService : Service() {
         const val CH_STATUS = "jk_bms_status"
         const val CH_ALERTS = "jk_bms_alerts"
         const val CH_HOURLY = "jk_bms_hourly"
-        const val CH_USAGE5 = "jk_bms_usage5"
-        const val CH_USAGE10 = "jk_bms_usage10"
-        const val CH_USAGE_STEP = "jk_bms_usage_step"
         const val NOTIF_STATUS_ID = 1001
         const val NOTIF_ALERT_ID = 2001
         const val NOTIF_REMOTE_HOURLY_ID = 2002
-        const val NOTIF_USAGE10_ID = 2003
-        const val NOTIF_USAGE5_ID = 2004
         const val REMOTE_HOURLY_INTERVAL_MS = 3_600_000L
 
         private val SERVICE_UUID = UUID.fromString("0000ffe0-0000-1000-8000-00805f9b34fb")
@@ -106,6 +101,12 @@ class BmsBleService : Service() {
     private var lastRxMs = 0L
     private var framesOk = 0L
     private var framesBad = 0L
+    private var frame01Count = 0L
+    private var frame02Count = 0L
+    private var frame03Count = 0L
+    private var lastHourlySummaryMs = 0L
+    private var lastHourlySaveMs = 0L
+    private var lastHourlyPrevReading: BmsReading? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile
     private var discoveryStarted = false
@@ -285,6 +286,7 @@ class BmsBleService : Service() {
         val notify = storage.loadNotify()
         val identity = storage.loadIdentity()
         val deviceInfo = storage.loadDeviceInfo()
+        val liveSettings = storage.loadLiveSettings()
         val lifetime = storage.loadLifetime()
         val actual = storage.loadActual(settings.capacityAh)
         val days = storage.loadDays()
@@ -293,15 +295,9 @@ class BmsBleService : Service() {
         val capTests = storage.loadCapTests()
         val alerts = storage.loadAlerts()
         val logSamples = storage.loadLogSamples()
-        val usageStepBlocks = storage.loadUsageStepBlocks()
-        val activeStepWindows = storage.loadActiveStepWindows()
-        val usageStepNotifMap = storage.loadUsageStepNotifMap()
-        val usage5Blocks = usageStepBlocks[5].orEmpty()
-        val active5Window = activeStepWindows[5] ?: Active10Window()
-        val usage5NotifEnabled = usageStepNotifMap[5] ?: true
-        val usage10Blocks = usageStepBlocks[10].orEmpty()
-        val active10Window = activeStepWindows[10] ?: Active10Window()
-        val usage10NotifEnabled = usageStepNotifMap[10] ?: true
+        val storedHourly = storage.loadHourlySamples()
+        val hourlySamples = if (storedHourly.isNotEmpty()) storedHourly else JkProtocol.seedHourlyFromLog(logSamples)
+        val hourlySummaries = JkProtocol.computeHourlySummaries(hourlySamples)
         tcapHist = storage.loadTcapHist().toMutableList()
         val lastDev = storage.loadLastDevice()
         val snap = storage.loadSnapshot()
@@ -339,6 +335,7 @@ class BmsBleService : Service() {
                 ?: "No 300-byte BMS frame received yet",
             lastRxMs = initialReading?.timestampMs ?: 0L,
             deviceInfo = deviceInfo,
+            liveSettings = liveSettings,
             cells = initialCells,
             cellDriftSec = cellDrift,
             warnings = initialWarnPair.first,
@@ -351,15 +348,9 @@ class BmsBleService : Service() {
             lifetime = lifetime,
             actual = actual,
             usage24h = initialUsage,
-            usage5Blocks = usage5Blocks,
-            active5Window = active5Window,
-            usage5NotifEnabled = usage5NotifEnabled,
-            usage10Blocks = usage10Blocks,
-            active10Window = active10Window,
-            usage10NotifEnabled = usage10NotifEnabled,
-            usageStepBlocks = usageStepBlocks,
-            activeStepWindows = activeStepWindows,
-            usageStepNotifEnabled = usageStepNotifMap,
+            hourlySamples = hourlySamples,
+            hourlySummaries = hourlySummaries,
+            isLoadActiveNow = (initialReading?.currentA ?: 0.0) < -0.15,
             etaText = initialEta,
             remoteMode = remoteCfg.mode,
             remoteHostId = hostId,
@@ -471,9 +462,7 @@ class BmsBleService : Service() {
         storage.saveLogSamples(s.logSamples)
         storage.saveTcapHist(tcapHist)
         storage.saveAlerts(s.alertHistory)
-        storage.saveUsageStepBlocks(s.usageStepBlocks)
-        storage.saveActiveStepWindows(s.activeStepWindows)
-        storage.saveUsageStepNotifMap(s.usageStepNotifEnabled)
+        storage.saveHourlySamples(s.hourlySamples)
         s.reading?.let { storage.saveSnapshot(it, s.powerHistory, s.rawHex) }
     }
 
@@ -584,314 +573,148 @@ class BmsBleService : Service() {
         _state.update { it.copy(logSamples = emptyList()) }
     }
 
-    fun setUsageStepNotifEnabled(stepPct: Int, enabled: Boolean) {
-        val safeStep = if (stepPct in USAGE_STEPS) stepPct else return
-        _state.update { s ->
-            val nextMap = s.usageStepNotifEnabled.toMutableMap().apply { put(safeStep, enabled) }
-            storage.saveUsageStepNotifMap(nextMap)
-            s.copy(
-                usageStepNotifEnabled = nextMap,
-                usage5NotifEnabled = nextMap[5] ?: true,
-                usage10NotifEnabled = nextMap[10] ?: true,
+    fun clearHourlyUsage() {
+        lastHourlyPrevReading = null
+        lastHourlySummaryMs = 0L
+        lastHourlySaveMs = 0L
+        storage.saveHourlySamples(emptyList())
+        _state.update {
+            it.copy(
+                hourlySamples = emptyList(),
+                hourlySummaries = JkProtocol.computeHourlySummaries(emptyList()),
             )
         }
     }
 
-    fun setUsage5NotifEnabled(enabled: Boolean) = setUsageStepNotifEnabled(5, enabled)
-    fun setUsage10NotifEnabled(enabled: Boolean) = setUsageStepNotifEnabled(10, enabled)
+    fun exportHourlyCsvString(): String {
+        val summaries = JkProtocol.computeHourlySummaries(_state.value.hourlySamples)
+        return storage.exportHourlyCsv(summaries)
+    }
 
-    private fun buildFreshWindow(r: BmsReading?): Active10Window = if (r != null) {
+    fun getRawFramesReport(): String {
+        val s = _state.value
+        val info = s.deviceInfo
+        return buildString {
+            appendLine("JK BMS Raw Firmware Frame Report")
+            appendLine("Device: ${info?.name?.ifBlank { s.deviceName } ?: s.deviceName}")
+            appendLine("Vendor: ${info?.vendor.orEmpty()} | HW: ${info?.hw.orEmpty()} | SW: ${info?.sw.orEmpty()}")
+            appendLine("Layout: ${s.reading?.layoutUsed ?: s.settings.layout}S | Frame Size: ${s.reading?.rawFrameSize ?: 0} B")
+            appendLine("Counts -> 0x01: ${s.frame01Count}, 0x02: ${s.frame02Count}, 0x03: ${s.frame03Count}, Bad: ${s.framesBad}")
+            appendLine()
+            appendLine("=== Frame 0x01 (Live Settings) ===")
+            appendLine(s.rawHexFrame01.ifBlank { "(not received yet)" })
+            appendLine()
+            appendLine("=== Frame 0x02 (Cell Telemetry) ===")
+            appendLine(s.rawHex.ifBlank { "(not received yet)" })
+            appendLine()
+            appendLine("=== Frame 0x03 (Device Info) ===")
+            appendLine(s.rawHexFrame03.ifBlank { "(not received yet)" })
+        }
+    }
+
+    private fun recordHourlySample(r: BmsReading, maxDtHr: Double = 0.05) {
+        val prev = lastHourlyPrevReading
+        lastHourlyPrevReading = r
+        val nowMs = r.timestampMs
         val onBatteryLoad = r.currentA < -0.15
         val drawW = if (onBatteryLoad) -r.powerW else 0.0
-        Active10Window(
-            active = true,
-            startTimeMs = r.timestampMs,
-            startSocPct = r.socPct,
-            currentSocPct = r.socPct,
-            minPackV = r.packV,
-            tempSumC = r.temp1C,
-            loadSamples = 1,
-            loadSumW = drawW,
-            peakLoadW = drawW,
-            loadOnBatterySec = 0.0,
-            isLoadActive = onBatteryLoad,
-            lastSampleMs = r.timestampMs,
-            source = if (_state.value.remoteMode == "viewer") "Remote" else "Live",
-        )
-    } else Active10Window()
-
-    fun resetActiveStepWindow(stepPct: Int) {
-        val safeStep = if (stepPct in USAGE_STEPS) stepPct else return
-        val fresh = buildFreshWindow(_state.value.reading)
-        _state.update { s ->
-            val nextWins = s.activeStepWindows.toMutableMap().apply { put(safeStep, fresh) }
-            storage.saveActiveStepWindows(nextWins)
-            s.copy(
-                activeStepWindows = nextWins,
-                active5Window = nextWins[5] ?: s.active5Window,
-                active10Window = nextWins[10] ?: s.active10Window,
-            )
-        }
-    }
-
-    fun resetActive5Window() = resetActiveStepWindow(5)
-    fun resetActive10Window() = resetActiveStepWindow(10)
-
-    fun clearUsageStepHistory(stepPct: Int) {
-        val safeStep = if (stepPct in USAGE_STEPS) stepPct else return
-        _state.update { s ->
-            val nextBlocks = s.usageStepBlocks.toMutableMap().apply { remove(safeStep) }
-            storage.saveUsageStepBlocks(nextBlocks)
-            s.copy(
-                usageStepBlocks = nextBlocks,
-                usage5Blocks = nextBlocks[5].orEmpty(),
-                usage10Blocks = nextBlocks[10].orEmpty(),
-            )
-        }
-    }
-
-    fun clearUsage5History() = clearUsageStepHistory(5)
-    fun clearUsage10History() = clearUsageStepHistory(10)
-
-    fun exportUsageStepCsvString(stepPct: Int): String =
-        storage.exportUsageBlocksCsv(_state.value.usageStepBlocks[stepPct].orEmpty(), stepPct)
-
-    fun exportAllUsageStepsCsvString(): String =
-        storage.exportAllUsageStepsCsv(_state.value.usageStepBlocks)
-
-    fun exportUsage5CsvString(): String = exportUsageStepCsvString(5)
-    fun exportUsage10CsvString(): String = exportUsageStepCsvString(10)
-
-    fun sendTestUsageStepNotification(stepPct: Int) {
-        val safeStep = if (stepPct in USAGE_STEPS) stepPct else 10
-        val existing = _state.value.usageStepBlocks[safeStep]?.firstOrNull()
-        if (existing != null) {
-            pushUsageStepNotification(existing, safeStep)
-            return
-        }
-        val r = _state.value.reading
-        val now = System.currentTimeMillis()
-        val frac = safeStep / 100.0
-        val cap = _state.value.settings.capacityAh
-        val v = r?.packV ?: 51.2
-        val dur = max(600L, safeStep * 360L)
-        val sample = ConsumptionBlock10(
-            id = "test_${safeStep}_$now",
-            startTimeMs = now - dur * 1000L,
-            endTimeMs = now,
-            startSocPct = (r?.socPct ?: 100).coerceAtLeast(safeStep),
-            endSocPct = ((r?.socPct ?: 100) - safeStep).coerceAtLeast(0),
-            socDropPct = safeStep,
-            totalAh = cap * frac,
-            totalWh = cap * frac * v,
-            totalKwh = (cap * frac * v) / 1000.0,
-            avgLoadW = max(120.0, r?.let { kotlin.math.abs(it.powerW) } ?: 650.0),
-            peakLoadW = max(250.0, r?.let { kotlin.math.abs(it.powerW) * 1.25 } ?: 1100.0),
-            durationSec = dur,
-            loadOnBatterySec = dur,
-            minPackV = v,
-            avgTempC = r?.temp1C ?: 25.0,
-            source = "Test",
-        )
-        pushUsageStepNotification(sample, safeStep)
-    }
-
-    fun sendTestUsage5Notification() = sendTestUsageStepNotification(5)
-    fun sendTestUsage10Notification() = sendTestUsageStepNotification(10)
-
-    private var lastUsageWinsSaveMs = 0L
-
-    private fun updateUsageTrackers(r: BmsReading, source: String) {
-        val curState = _state.value
-        val maxDtHr = if (source == "Remote") 0.25 else 0.05
-        val onBatteryLoad = r.currentA < -0.15
-        val drawW = if (onBatteryLoad) -r.powerW else 0.0
-
-        val nextWins = curState.activeStepWindows.toMutableMap()
-        val nextBlocksMap = curState.usageStepBlocks.toMutableMap()
-        val completed = mutableListOf<Pair<Int, ConsumptionBlock10>>()
-        var anyStateChanged = false
-
-        for (stepPct in USAGE_STEPS) {
-            val win = nextWins[stepPct] ?: Active10Window()
-            if (!win.active || win.startTimeMs <= 0L) {
-                nextWins[stepPct] = Active10Window(
-                    active = true,
-                    startTimeMs = r.timestampMs,
-                    startSocPct = r.socPct,
-                    currentSocPct = r.socPct,
-                    consumedAh = 0.0,
-                    consumedWh = 0.0,
-                    peakLoadW = drawW,
-                    loadSumW = drawW,
-                    loadSamples = 1,
-                    loadOnBatterySec = 0.0,
-                    isLoadActive = onBatteryLoad,
-                    minPackV = r.packV,
-                    tempSumC = r.temp1C,
-                    lastSampleMs = r.timestampMs,
-                    source = source,
-                )
-                anyStateChanged = true
-                continue
-            }
-
-            if (r.socPct != win.currentSocPct || onBatteryLoad != win.isLoadActive) {
-                anyStateChanged = true
-            }
-
-            val dtHr = if (win.lastSampleMs > 0L && r.timestampMs > win.lastSampleMs) {
-                ((r.timestampMs - win.lastSampleMs) / 3_600_000.0).coerceIn(0.0, maxDtHr)
-            } else 0.0
-            val dtSec = dtHr * 3_600.0
-            // Battery-load timer strictly runs only while load is drawing from the battery; stops at 0 load.
-            val addLoadSec = if (win.isLoadActive && onBatteryLoad && dtSec > 0.0) dtSec else 0.0
-            val addAh = if (onBatteryLoad && dtHr > 0.0) (-r.currentA * dtHr) else 0.0
-            val addWh = if (onBatteryLoad && dtHr > 0.0) (drawW * dtHr) else 0.0
-            val nextSamples = win.loadSamples + 1
-            val nextMinV = if (win.minPackV <= 0.0) r.packV else kotlin.math.min(win.minPackV, r.packV)
-
-            var startSoc = win.startSocPct
-            var startMs = win.startTimeMs
-            var consumedAh = win.consumedAh + addAh
-            var consumedWh = win.consumedWh + addWh
-            var loadOnBatterySec = win.loadOnBatterySec + addLoadSec
-            var peakW = max(win.peakLoadW, drawW)
-            var loadSumW = win.loadSumW + drawW
-            var tempSumC = win.tempSumC + r.temp1C
-            var samples = nextSamples
-            var minPackV = nextMinV
-
-            if (r.socPct > startSoc + 1) {
-                startSoc = r.socPct
-                if (consumedAh < 0.5) {
-                    startMs = r.timestampMs
-                    consumedAh = 0.0
-                    consumedWh = 0.0
-                    loadOnBatterySec = 0.0
-                    peakW = drawW
-                    loadSumW = drawW
-                    tempSumC = r.temp1C
-                    samples = 1
-                    minPackV = r.packV
+        val avgCellV = r.avgCellV
+        var drIdx = -1
+        var drMv = 0.0
+        r.cells.forEachIndexed { idx, cv ->
+            if (cv > 0.0) {
+                val d = (cv - avgCellV) * 1000.0
+                if (abs(d) > abs(drMv)) {
+                    drMv = d
+                    drIdx = idx
                 }
             }
-
-            val socDrop = startSoc - r.socPct
-            if (socDrop >= stepPct) {
-                val durSec = max(1L, (r.timestampMs - startMs) / 1_000L)
-                val onBatSec = loadOnBatterySec.toLong().coerceAtLeast(0L)
-                val fallbackAh = (curState.settings.capacityAh * (socDrop / 100.0)).coerceAtLeast(0.0)
-                val totalAh = if (consumedAh >= 0.5) consumedAh else fallbackAh
-                val avgV = if (r.packV > 1.0) r.packV else curState.settings.cellCount * 3.2
-                val totalWh = if (consumedWh >= 1.0) consumedWh else totalAh * avgV
-                val avgW = when {
-                    onBatSec > 0L -> (totalWh / (onBatSec / 3600.0)).coerceAtLeast(0.0)
-                    durSec > 0L && consumedWh >= 1.0 -> (totalWh / (durSec / 3600.0)).coerceAtLeast(0.0)
-                    else -> 0.0
-                }
-                val block = ConsumptionBlock10(
-                    id = "u${stepPct}_${r.timestampMs}_${(100..999).random()}",
-                    startTimeMs = startMs,
-                    endTimeMs = r.timestampMs,
-                    startSocPct = startSoc,
-                    endSocPct = r.socPct,
-                    socDropPct = socDrop,
-                    totalAh = totalAh,
-                    totalWh = totalWh,
-                    totalKwh = totalWh / 1000.0,
-                    avgLoadW = avgW,
-                    peakLoadW = max(peakW, avgW),
-                    durationSec = durSec,
-                    loadOnBatterySec = onBatSec,
-                    minPackV = minPackV,
-                    avgTempC = if (samples > 0) tempSumC / samples else r.temp1C,
-                    source = source,
-                )
-                val curList = nextBlocksMap[stepPct].orEmpty()
-                nextBlocksMap[stepPct] = (listOf(block) + curList).take(120)
-                nextWins[stepPct] = Active10Window(
-                    active = true,
-                    startTimeMs = r.timestampMs,
-                    startSocPct = r.socPct,
-                    currentSocPct = r.socPct,
-                    consumedAh = 0.0,
-                    consumedWh = 0.0,
-                    peakLoadW = drawW,
-                    loadSumW = drawW,
-                    loadSamples = 1,
-                    loadOnBatterySec = 0.0,
-                    isLoadActive = onBatteryLoad,
-                    minPackV = r.packV,
-                    tempSumC = r.temp1C,
-                    lastSampleMs = r.timestampMs,
-                    source = source,
-                )
-                completed += stepPct to block
-            } else {
-                nextWins[stepPct] = win.copy(
-                    active = true,
-                    startTimeMs = startMs,
-                    startSocPct = startSoc,
-                    currentSocPct = r.socPct,
-                    consumedAh = consumedAh,
-                    consumedWh = consumedWh,
-                    peakLoadW = peakW,
-                    loadSumW = loadSumW,
-                    loadSamples = samples,
-                    loadOnBatterySec = loadOnBatterySec,
-                    isLoadActive = onBatteryLoad,
-                    minPackV = minPackV,
-                    tempSumC = tempSumC,
-                    lastSampleMs = r.timestampMs,
-                    source = source,
-                )
-            }
         }
 
-        _state.update { s ->
-            s.copy(
-                activeStepWindows = nextWins,
-                usageStepBlocks = nextBlocksMap,
-                active5Window = nextWins[5] ?: s.active5Window,
-                active10Window = nextWins[10] ?: s.active10Window,
-                usage5Blocks = nextBlocksMap[5].orEmpty(),
-                usage10Blocks = nextBlocksMap[10].orEmpty(),
+        val dtHr = if (prev != null && nowMs > prev.timestampMs) {
+            ((nowMs - prev.timestampMs) / 3_600_000.0).coerceIn(0.0, maxDtHr)
+        } else 0.0
+        val dtSec = dtHr * 3_600.0
+        val avgI = if (prev != null) (prev.currentA + r.currentA) / 2.0 else r.currentA
+        val avgV = if (prev != null) (prev.packV + r.packV) / 2.0 else r.packV
+        val addDisAh = if (dtHr > 0.0 && avgI < -0.15) -avgI * dtHr else 0.0
+        val addDisWh = if (dtHr > 0.0 && avgI < -0.15) -avgI * avgV * dtHr else 0.0
+        val addChgAh = if (dtHr > 0.0 && avgI > 0.15) avgI * dtHr else 0.0
+        val addChgWh = if (dtHr > 0.0 && avgI > 0.15) avgI * avgV * dtHr else 0.0
+        // Battery-load timer strictly runs only while load is drawing from the battery; stops at 0 load.
+        val addOnBatSec = if (prev != null && prev.currentA < -0.15 && onBatteryLoad && dtSec > 0.0) dtSec else 0.0
+
+        val bucketMs = (nowMs / 60_000L) * 60_000L
+        val cut25h = nowMs - 25L * 3_600_000L
+        var rolledOver = false
+        val currentList = _state.value.hourlySamples
+        val updatedList = if (currentList.isNotEmpty() && (currentList.last().timestampMs / 60_000L) * 60_000L == bucketMs) {
+            val last = currentList.last()
+            val pickDrift = if (abs(drMv) >= abs(last.driftedMv)) drIdx to drMv else last.driftedCellIdx to last.driftedMv
+            val pickSpread = if (r.spreadMv >= last.spreadMv) Triple(r.spreadMv, r.highIndex, r.lowIndex) else Triple(last.spreadMv, last.highIndex, last.lowIndex)
+            val merged = last.copy(
+                timestampMs = nowMs,
+                socPct = r.socPct,
+                packV = r.packV,
+                currentA = r.currentA,
+                powerW = r.powerW,
+                spreadMv = pickSpread.first,
+                highIndex = pickSpread.second,
+                lowIndex = pickSpread.third,
+                driftedCellIdx = pickDrift.first,
+                driftedMv = pickDrift.second,
+                tempMaxC = max(last.tempMaxC, r.maxTempC),
+                onBatterySec = last.onBatterySec + addOnBatSec,
+                ahUsed = last.ahUsed + addDisAh,
+                whUsed = last.whUsed + addDisWh,
+                ahCharged = last.ahCharged + addChgAh,
+                whCharged = last.whCharged + addChgWh,
+                peakLoadW = max(last.peakLoadW, drawW),
+            )
+            currentList.dropLast(1) + merged
+        } else {
+            rolledOver = true
+            val fresh = HourlySample(
+                timestampMs = nowMs,
+                socPct = r.socPct,
+                packV = r.packV,
+                currentA = r.currentA,
+                powerW = r.powerW,
+                spreadMv = r.spreadMv,
+                highIndex = r.highIndex,
+                lowIndex = r.lowIndex,
+                driftedCellIdx = drIdx,
+                driftedMv = drMv,
+                tempMaxC = r.maxTempC,
+                onBatterySec = addOnBatSec,
+                ahUsed = addDisAh,
+                whUsed = addDisWh,
+                ahCharged = addChgAh,
+                whCharged = addChgWh,
+                peakLoadW = drawW,
+            )
+            (currentList.filter { it.timestampMs >= cut25h } + fresh).takeLast(1500)
+        }
+
+        val recompute = rolledOver || lastHourlySummaryMs == 0L || nowMs - lastHourlySummaryMs >= 5_000L
+        val nextSummaries = if (recompute) {
+            lastHourlySummaryMs = nowMs
+            JkProtocol.computeHourlySummaries(updatedList, nowMs)
+        } else {
+            _state.value.hourlySummaries
+        }
+
+        _state.update {
+            it.copy(
+                hourlySamples = updatedList,
+                hourlySummaries = nextSummaries,
+                isLoadActiveNow = onBatteryLoad,
             )
         }
 
-        if (completed.isNotEmpty()) {
-            storage.saveUsageStepBlocks(nextBlocksMap)
-            storage.saveActiveStepWindows(nextWins)
-            lastUsageWinsSaveMs = r.timestampMs
-            completed.forEach { (stepPct, block) ->
-                val notifOn = curState.usageStepNotifEnabled[stepPct] ?: false
-                if (notifOn) {
-                    pushUsageStepNotification(block, stepPct)
-                }
-                if (curState.notify.mode != "none" && stepPct in setOf(10, 25, 50, 100)) {
-                    val tf = SimpleDateFormat("MMM d HH:mm", Locale.US)
-                    val batMin = block.loadOnBatterySec / 60L
-                    val batStr = if (batMin >= 60L) "${batMin / 60L}h ${batMin % 60L}m" else "${batMin}m"
-                    val msg = "$stepPct% BATTERY CONSUMED (${block.startSocPct}% -> ${block.endSocPct}%)\n" +
-                        "Start: ${tf.format(Date(block.startTimeMs))}\n" +
-                        "End: ${tf.format(Date(block.endTimeMs))}\n" +
-                        "On Battery: $batStr\n" +
-                        "Total Load: ${JkProtocol.fmt(block.totalKwh, 3)} kWh (${JkProtocol.fmt(block.totalAh, 1)} Ah)\n" +
-                        "Avg: ${JkProtocol.fmt(block.avgLoadW, 0)} W · Peak: ${JkProtocol.fmt(block.peakLoadW, 0)} W"
-                    AlertRouter.sendExternalAsync(curState.notify, msg, ::appendDiag)
-                }
-                val batMinAlert = block.loadOnBatterySec / 60L
-                val batStrAlert = if (batMinAlert >= 60L) "${batMinAlert / 60L}h ${batMinAlert % 60L}m" else "${batMinAlert}m"
-                recordAlert(
-                    Severity.OK,
-                    "${block.socDropPct}% battery consumed (${block.startSocPct}%→${block.endSocPct}%)",
-                    "${JkProtocol.fmt(block.totalKwh, 2)} kWh · ${JkProtocol.fmt(block.totalAh, 1)} Ah · On battery $batStrAlert · Avg ${JkProtocol.fmt(block.avgLoadW, 0)} W",
-                )
-            }
-        } else if (anyStateChanged || r.timestampMs - lastUsageWinsSaveMs > 10_000L) {
-            lastUsageWinsSaveMs = r.timestampMs
-            storage.saveActiveStepWindows(nextWins)
+        if (nowMs - lastHourlySaveMs >= 60_000L) {
+            lastHourlySaveMs = nowMs
+            storage.saveHourlySamples(updatedList)
         }
     }
 
@@ -1079,7 +902,7 @@ class BmsBleService : Service() {
                     )
                 }
                 if (advanced && !isStale) {
-                    updateUsageTrackers(snap.reading, "Remote")
+                    recordHourlySample(snap.reading, maxDtHr = 0.25)
                 }
                 rememberSavedRemoteDevice(watchId, snap.deviceName.ifBlank { "JK BMS" })
             } else {
@@ -1661,22 +1484,49 @@ class BmsBleService : Service() {
             val type = frame[4].toInt() and 0xFF
             val hex = JkProtocol.toHex(frame)
 
-            if (type == 3) {
-                val info = JkProtocol.parseDeviceInfo(frame)
-                storage.saveDeviceInfo(info)
-                _state.update {
-                    it.copy(
-                        deviceInfo = info,
-                        rawHex = hex,
-                        lastRxMs = now,
-                        lastRxAgeSec = 0L,
-                        framesOk = framesOk,
-                    )
+            when (type) {
+                1 -> {
+                    frame01Count++
+                    val ls = JkProtocol.parseLiveSettings(frame, _state.value.settings.layout)
+                    storage.saveLiveSettings(ls)
+                    _state.update {
+                        it.copy(
+                            liveSettings = ls,
+                            rawHexFrame01 = hex,
+                            frame01Count = frame01Count,
+                            lastRxMs = now,
+                            lastRxAgeSec = 0L,
+                            framesOk = framesOk,
+                        )
+                    }
                 }
-            } else if (type == 2) {
-                val r = JkProtocol.decodeTelemetry(frame, _state.value.settings)
-                _state.update { it.copy(framesOk = framesOk, lastRxAgeSec = 0L) }
-                processReading(r, hex)
+                2 -> {
+                    frame02Count++
+                    val r = JkProtocol.decodeTelemetry(frame, _state.value.settings)
+                    _state.update {
+                        it.copy(
+                            framesOk = framesOk,
+                            frame02Count = frame02Count,
+                            lastRxAgeSec = 0L,
+                        )
+                    }
+                    processReading(r, hex)
+                }
+                3 -> {
+                    frame03Count++
+                    val info = JkProtocol.parseDeviceInfo(frame)
+                    storage.saveDeviceInfo(info)
+                    _state.update {
+                        it.copy(
+                            deviceInfo = info,
+                            rawHexFrame03 = hex,
+                            frame03Count = frame03Count,
+                            lastRxMs = now,
+                            lastRxAgeSec = 0L,
+                            framesOk = framesOk,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1975,7 +1825,7 @@ class BmsBleService : Service() {
                 lastRxMs = r.timestampMs,
             )
         }
-        updateUsageTrackers(r, "Live")
+        recordHourlySample(r, maxDtHr = 0.05)
 
         // Persist snapshot every 5s, full history every 60s
         if (r.timestampMs - lastSnapSaveMs > 5_000L) {
@@ -2081,21 +1931,6 @@ class BmsBleService : Service() {
             nm.createNotificationChannel(
                 NotificationChannel(CH_HOURLY, "Hourly Remote Summary", NotificationManager.IMPORTANCE_DEFAULT),
             )
-            nm.createNotificationChannel(
-                NotificationChannel(CH_USAGE5, "5% Battery Consumption Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                    enableVibration(true)
-                },
-            )
-            nm.createNotificationChannel(
-                NotificationChannel(CH_USAGE10, "10% Battery Consumption Alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-                    enableVibration(true)
-                },
-            )
-            nm.createNotificationChannel(
-                NotificationChannel(CH_USAGE_STEP, "Step Consumption Alerts (15%–100%)", NotificationManager.IMPORTANCE_HIGH).apply {
-                    enableVibration(true)
-                },
-            )
         }
     }
 
@@ -2142,38 +1977,5 @@ class BmsBleService : Service() {
             .setContentIntent(contentPendingIntent())
             .build()
         getSystemService(NotificationManager::class.java).notify(NOTIF_REMOTE_HOURLY_ID, n)
-    }
-
-    fun pushUsage10Notification(b: ConsumptionBlock10) = pushUsageStepNotification(b, 10)
-
-    fun pushUsageStepNotification(b: ConsumptionBlock10, stepPct: Int) {
-        val tf = SimpleDateFormat("MMM d, HH:mm", Locale.US)
-        val batMin = b.loadOnBatterySec / 60L
-        val batStr = if (batMin >= 60L) "${batMin / 60L}h ${batMin % 60L}m" else "${batMin}m"
-        val spanMin = b.durationSec / 60L
-        val spanStr = if (spanMin >= 60L) "${spanMin / 60L}h ${spanMin % 60L}m" else "${spanMin}m"
-        val title = "${b.socDropPct}% Battery Consumed (${b.startSocPct}% → ${b.endSocPct}%)"
-        val summary = "${JkProtocol.fmt(b.totalKwh, 2)} kWh · ${JkProtocol.fmt(b.totalAh, 1)} Ah · On battery $batStr"
-        val big = "$summary\nStart: ${tf.format(Date(b.startTimeMs))}\nEnd: ${tf.format(Date(b.endTimeMs))}\nOn Battery: $batStr (Span: $spanStr)\nAvg Load: ${JkProtocol.fmt(b.avgLoadW, 0)} W · Peak: ${JkProtocol.fmt(b.peakLoadW, 0)} W"
-        val ch = when (stepPct) {
-            5 -> CH_USAGE5
-            10 -> CH_USAGE10
-            else -> CH_USAGE_STEP
-        }
-        val nid = when (stepPct) {
-            5 -> NOTIF_USAGE5_ID
-            10 -> NOTIF_USAGE10_ID
-            else -> 2000 + stepPct
-        }
-        val n = NotificationCompat.Builder(this, ch)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
-            .setContentTitle(title)
-            .setContentText(summary)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(big))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .setContentIntent(contentPendingIntent())
-            .build()
-        getSystemService(NotificationManager::class.java).notify(nid, n)
     }
 }

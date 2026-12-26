@@ -77,7 +77,7 @@ data class EpeverUiState(
     val connState: String = "Disconnected", // Disconnected | Scanning | Connecting | Connected | Retrying | Failed
     val transport: String = "wifi", // wifi | ble
     val wifiHost: String = "10.10.100.254",
-    val wifiPort: Int = 8899,
+    val wifiPort: Int = 9999,
     val wifiProto: String = "auto",
     val sendWakeInit: Boolean = true,
     val isScanningWifi: Boolean = false,
@@ -109,6 +109,8 @@ data class EpeverUiState(
     val stickModeHint: String = "", // "" | "cloud" | "server" | "dual" | "locked"
     val isConfiguringStick: Boolean = false,
     val isListening: Boolean = false,
+    val stickHttpOpen: Boolean = false,
+    val wifiDiagLines: List<String> = emptyList(),
     val statusNote: String = "Tap Connect to find your EPEVER inverter automatically.",
 )
 
@@ -153,6 +155,9 @@ object EpeverProtocol {
     /** High-Flying module UDP broadcast discovery (documented Hi-Flying protocol). */
     const val HF_DISCOVERY_PORT = 48899
     const val HF_DISCOVERY_MAGIC = "HF-A11ASSISTHREAD"
+
+    /** Known AP / default IPs across EPEVER WiFi-2.4G-RJ45-D / HF-LPT270 / HN_EP / eBox revisions. */
+    val DEFAULT_STICK_IPS = listOf("10.10.100.254", "192.168.169.2", "11.11.11.254", "192.168.4.1")
 
     /** Common local ports used by EPEVER WiFi sticks and RS485 bridges (9999 & 8899 first). */
     val COMMON_WIFI_PORTS = listOf(9999, 8899, 502, 8088, 10000, 15000, 8000, 20108, 4001, 5000, 8234)
