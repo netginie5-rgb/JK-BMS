@@ -324,10 +324,64 @@ data class SavedRemoteDevice(
     val lastUsedMs: Long,
 )
 
-val HOURLY_WINDOWS = (1..24).toList()
+/**
+ * Exact clock-hour battery usage record (e.g. 07:00 -> 08:00).
+ * Captures discharge-only battery % drawn, load stats, on-battery vs idle duration,
+ * and cell position snapshot during that hour.
+ */
+data class HourlyRecord(
+    val hourStartMs: Long,
+    val hourEndMs: Long,
+    val completed: Boolean = false,
+    val firstSampleMs: Long = 0L,
+    val lastSampleMs: Long = 0L,
+    val ahUsed: Double = 0.0,
+    val whUsed: Double = 0.0,
+    val usedPct: Double = 0.0, // strictly % drawn from battery during discharge (ahUsed / capacityAh * 100)
+    val onBatterySec: Double = 0.0, // strictly runs only when load draws from battery (currentA < -0.15)
+    val idleOrOffSec: Double = 0.0, // observed seconds inside this hour with 0 load or charging
+    val peakLoadW: Double = 0.0,
+    val minLoadW: Double = 0.0,
+    val peakLoadA: Double = 0.0,
+    val activeDisSamples: Int = 0,
+    val loadWSum: Double = 0.0,
+    val loadASum: Double = 0.0,
+    val startPackV: Double = 0.0,
+    val endPackV: Double = 0.0,
+    val minPackV: Double = 0.0,
+    val startSocPct: Int = 0,
+    val endSocPct: Int = 0,
+    val maxSpreadMv: Double = 0.0,
+    val spreadHighCellIdx: Int = -1,
+    val spreadLowCellIdx: Int = -1,
+    val spreadHighV: Double = 0.0,
+    val spreadLowV: Double = 0.0,
+    val mostDriftedCellIdx: Int = -1,
+    val maxDriftMv: Double = 0.0, // signed mV deviation from pack average
+    val endCells: List<Double> = emptyList(),
+    val endHighCellIdx: Int = -1,
+    val endLowCellIdx: Int = -1,
+    val endSpreadMv: Double = 0.0,
+    val sampleCount: Int = 0,
+) {
+    val kwhUsed: Double get() = whUsed / 1000.0
+    val avgLoadW: Double
+        get() = when {
+            onBatterySec >= 1.0 && whUsed > 0.0 -> whUsed / (onBatterySec / 3600.0)
+            activeDisSamples > 0 -> loadWSum / activeDisSamples
+            else -> 0.0
+        }
+    val avgLoadA: Double
+        get() = when {
+            onBatterySec >= 1.0 && ahUsed > 0.0 -> ahUsed / (onBatterySec / 3600.0)
+            activeDisSamples > 0 -> loadASum / activeDisSamples
+            else -> 0.0
+        }
+    val wallObservedSec: Double get() = onBatterySec + idleOrOffSec
+}
 
 /**
- * Rolling 1-minute sample used to compute exact 1h..24h battery usage, load, and cell drift.
+ * Legacy 1-minute sample retained for seamless one-time migration into clock-hour HourlyRecord history.
  */
 data class HourlySample(
     val timestampMs: Long,
@@ -348,44 +402,6 @@ data class HourlySample(
     val whCharged: Double = 0.0,
     val peakLoadW: Double = 0.0,
 )
-
-data class CellDriftRank(
-    val cellIndex: Int,
-    val maxAbsDriftMv: Double,
-    val signedDriftMv: Double,
-    val driftHits: Int,
-)
-
-data class HourlyWindowSummary(
-    val hours: Int,
-    val sampleCount: Int = 0,
-    val startTimeMs: Long = 0L,
-    val endTimeMs: Long = 0L,
-    val socStartPct: Int = 0,
-    val socEndPct: Int = 0,
-    val socDropPct: Int = 0,
-    val usedPct: Double = 0.0, // strictly % drawn from battery during discharge (ahUsed / capacityAh * 100)
-    val ahUsed: Double = 0.0,
-    val whUsed: Double = 0.0,
-    val ahCharged: Double = 0.0,
-    val whCharged: Double = 0.0,
-    val avgLoadW: Double = 0.0,
-    val peakLoadW: Double = 0.0,
-    val minLoadW: Double = 0.0,
-    val avgLoadA: Double = 0.0,
-    val peakLoadA: Double = 0.0,
-    val onBatterySec: Long = 0L,
-    val mostDriftedCellIdx: Int = -1,
-    val maxDriftMv: Double = 0.0, // signed mV at peak drift
-    val maxSpreadMv: Double = 0.0,
-    val spreadHighCellIdx: Int = -1,
-    val spreadLowCellIdx: Int = -1,
-    val maxTempC: Double = 0.0,
-    val topDriftedCells: List<CellDriftRank> = emptyList(),
-) {
-    val kwhUsed: Double get() = whUsed / 1000.0
-    val kwhCharged: Double get() = whCharged / 1000.0
-}
 
 data class BmsUiState(
     val connState: String = "Disconnected",
@@ -409,8 +425,9 @@ data class BmsUiState(
     val lifetime: LifetimeStats = LifetimeStats(),
     val actual: ActualEngineState = ActualEngineState(),
     val usage24h: Usage24h = Usage24h(),
+    val activeHourRecord: HourlyRecord? = null,
+    val completedHourRecords: List<HourlyRecord> = emptyList(),
     val hourlySamples: List<HourlySample> = emptyList(),
-    val hourlySummaries: List<HourlyWindowSummary> = emptyList(),
     val isLoadActiveNow: Boolean = false,
     val etaText: String = "Standby",
     val dcirMohm: Double? = null,

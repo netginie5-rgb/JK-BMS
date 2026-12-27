@@ -205,7 +205,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onExportCsv = { shareText("jk-bms-log.csv", svc.exportCsvString()) },
                         onExportJson = { shareText("jk-bms-backup.json", svc.exportBackupJsonString()) },
-                        onExportHourlyCsv = { shareText("jk-bms-hourly-24h.csv", svc.exportHourlyCsvString()) },
+                        onExportHourlyCsv = { shareText("jk-bms-hourly-records.csv", svc.exportHourlyCsvString()) },
                         onClearHourlyUsage = {
                             svc.clearHourlyUsage()
                             Toast.makeText(this, "Hourly usage history cleared", Toast.LENGTH_SHORT).show()
@@ -475,20 +475,16 @@ private fun BmsRootScreen(
                 val tabs = listOf(
                     "Live" to "L",
                     "Hlth" to "H",
-                    "Hours" to "24h",
+                    "Hours" to "1h",
                     "Alrt" to "A",
                     "Hist" to "D",
                     "Sync" to "R",
                     "About" to "S",
                 )
                 tabs.forEachIndexed { idx, (label, badge) ->
-                    val hoursCovered = if (state.hourlySamples.size >= 2) {
-                        ((state.hourlySamples.last().timestampMs - state.hourlySamples.first().timestampMs) / 3_600_000L)
-                            .toInt()
-                            .coerceIn(1, 24)
-                    } else 0
+                    val savedHours = state.completedHourRecords.size
                     val dot = when {
-                        idx == 2 && hoursCovered > 0 -> "${hoursCovered}h"
+                        idx == 2 && savedHours > 0 -> "${savedHours}h"
                         idx == 3 && state.warnings.isNotEmpty() -> "${state.warnings.size}"
                         else -> badge
                     }

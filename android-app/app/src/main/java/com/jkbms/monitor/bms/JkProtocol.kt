@@ -3,6 +3,7 @@ package com.jkbms.monitor.bms
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -1049,100 +1050,138 @@ object JkProtocol {
         }
     }
 
-    fun computeHourlySummaries(
+    /**
+     * Exact start of the local clock hour containing [tsMs] (e.g. 07:53:21 -> 07:00:00.000).
+     * Uses Calendar so half-hour/DST timezone offsets always align accurately to :00.
+     */
+    fun clockHourStartMs(tsMs: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = tsMs
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    /**
+     * Exact end of the local clock hour starting at [hourStartMs] (handles DST cleanly).
+     */
+    fun clockHourEndMs(hourStartMs: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = hourStartMs
+        cal.add(Calendar.HOUR_OF_DAY, 1)
+        return cal.timeInMillis
+    }
+
+    /**
+     * Returns (cellIndex, signedDriftMv) for the cell farthest from the pack average voltage.
+     */
+    fun peakDriftCell(cells: List<Double>): Pair<Int, Double> {
+        val valid = cells.filter { it > 0.0 }
+        if (valid.isEmpty()) return -1 to 0.0
+        val avg = valid.average()
+        var bestIdx = -1
+        var bestMv = 0.0
+        cells.forEachIndexed { idx, cv ->
+            if (cv > 0.0) {
+                val dev = (cv - avg) * 1000.0
+                if (abs(dev) > abs(bestMv)) {
+                    bestMv = dev
+                    bestIdx = idx
+                }
+            }
+        }
+        return bestIdx to bestMv
+    }
+
+    fun recomputeRecordUsedPct(rec: HourlyRecord, capacityAh: Double): HourlyRecord {
+        val safeCap = max(1.0, capacityAh)
+        return rec.copy(usedPct = (rec.ahUsed / safeCap) * 100.0)
+    }
+
+    /**
+     * One-time migration helper: converts legacy 1-min [HourlySample] buckets into exact
+     * clock-hour [HourlyRecord] items so upgraded users retain completed past hours immediately.
+     */
+    fun seedHourlyRecordsFromSamples(
         samples: List<HourlySample>,
         nowMs: Long = System.currentTimeMillis(),
         capacityAh: Double = 300.0,
-    ): List<HourlyWindowSummary> {
-        val safeCapAh = max(1.0, capacityAh)
-        val sorted = samples.sortedBy { it.timestampMs }
-        return HOURLY_WINDOWS.map { h ->
-            val cut = nowMs - h * 3_600_000L
-            val win = sorted.filter { it.timestampMs >= cut }
-            if (win.isEmpty()) {
-                HourlyWindowSummary(hours = h)
-            } else {
-                val first = win.first()
-                val last = win.last()
-                val ahUsed = win.sumOf { it.ahUsed }.coerceAtLeast(0.0)
-                val whUsed = win.sumOf { it.whUsed }.coerceAtLeast(0.0)
-                val ahChg = win.sumOf { it.ahCharged }.coerceAtLeast(0.0)
-                val whChg = win.sumOf { it.whCharged }.coerceAtLeast(0.0)
-                val onBatSec = win.sumOf { it.onBatterySec }.coerceAtLeast(0.0)
-                // Strictly only discharge % drawn from the battery (never reduced by charging)
-                val usedPct = (ahUsed / safeCapAh) * 100.0
-                val activeDisSamples = win.filter { it.currentA < -0.15 && it.powerW < -1.0 }
-                val peakW = max(
-                    win.maxOfOrNull { it.peakLoadW } ?: 0.0,
-                    activeDisSamples.maxOfOrNull { -it.powerW } ?: 0.0,
-                )
-                val minW = activeDisSamples.minOfOrNull { -it.powerW } ?: 0.0
-                val avgW = when {
-                    onBatSec >= 1.0 && whUsed > 0.0 -> whUsed / (onBatSec / 3600.0)
-                    activeDisSamples.isNotEmpty() -> activeDisSamples.map { -it.powerW }.average()
-                    else -> 0.0
-                }
-                val peakA = activeDisSamples.maxOfOrNull { -it.currentA } ?: 0.0
-                val avgA = when {
-                    onBatSec >= 1.0 && ahUsed > 0.0 -> ahUsed / (onBatSec / 3600.0)
-                    activeDisSamples.isNotEmpty() -> activeDisSamples.map { -it.currentA }.average()
-                    else -> 0.0
-                }
-                val spreadPeak = win.maxByOrNull { it.spreadMv }
-                val driftPeak = win.maxByOrNull { abs(it.driftedMv) }
-                // Rank all cells that drifted in this window by peak |drift mV|
-                val cellBest = mutableMapOf<Int, Double>() // idx -> signed drift mV with max abs
-                val cellHits = mutableMapOf<Int, Int>()
-                win.forEach { sm ->
-                    if (sm.driftedCellIdx >= 0 && abs(sm.driftedMv) >= 1.0) {
-                        val prevBest = cellBest[sm.driftedCellIdx]
-                        if (prevBest == null || abs(sm.driftedMv) > abs(prevBest)) {
-                            cellBest[sm.driftedCellIdx] = sm.driftedMv
-                        }
-                        cellHits[sm.driftedCellIdx] = (cellHits[sm.driftedCellIdx] ?: 0) + 1
-                    }
-                }
-                val ranked = cellBest.entries
-                    .map { (idx, signedMv) ->
-                        CellDriftRank(
-                            cellIndex = idx,
-                            maxAbsDriftMv = abs(signedMv),
-                            signedDriftMv = signedMv,
-                            driftHits = cellHits[idx] ?: 1,
-                        )
-                    }
-                    .sortedWith(compareByDescending<CellDriftRank> { it.maxAbsDriftMv }.thenByDescending { it.driftHits })
-                    .take(6)
+    ): Pair<HourlyRecord?, List<HourlyRecord>> {
+        if (samples.isEmpty()) return null to emptyList()
+        val safeCap = max(1.0, capacityAh)
+        val currentHourStart = clockHourStartMs(nowMs)
+        val grouped = samples
+            .sortedBy { it.timestampMs }
+            .groupBy { clockHourStartMs(it.timestampMs) }
 
-                HourlyWindowSummary(
-                    hours = h,
-                    sampleCount = win.size,
-                    startTimeMs = first.timestampMs,
-                    endTimeMs = last.timestampMs,
-                    socStartPct = first.socPct,
-                    socEndPct = last.socPct,
-                    socDropPct = first.socPct - last.socPct,
-                    usedPct = usedPct,
-                    ahUsed = ahUsed,
-                    whUsed = whUsed,
-                    ahCharged = ahChg,
-                    whCharged = whChg,
-                    avgLoadW = avgW,
-                    peakLoadW = peakW,
-                    minLoadW = minW,
-                    avgLoadA = avgA,
-                    peakLoadA = peakA,
-                    onBatterySec = onBatSec.toLong().coerceAtLeast(0L),
-                    mostDriftedCellIdx = driftPeak?.driftedCellIdx ?: -1,
-                    maxDriftMv = driftPeak?.driftedMv ?: 0.0,
-                    maxSpreadMv = spreadPeak?.spreadMv ?: 0.0,
-                    spreadHighCellIdx = spreadPeak?.highIndex ?: -1,
-                    spreadLowCellIdx = spreadPeak?.lowIndex ?: -1,
-                    maxTempC = win.maxOfOrNull { it.tempMaxC } ?: 0.0,
-                    topDriftedCells = ranked,
-                )
+        var activeRec: HourlyRecord? = null
+        val completed = mutableListOf<HourlyRecord>()
+
+        grouped.toSortedMap().forEach { (hourStart, bucket) ->
+            val hourEnd = clockHourEndMs(hourStart)
+            val first = bucket.first()
+            val last = bucket.last()
+            val ahUsed = bucket.sumOf { it.ahUsed }.coerceAtLeast(0.0)
+            val whUsed = bucket.sumOf { it.whUsed }.coerceAtLeast(0.0)
+            val onBatSec = bucket.sumOf { it.onBatterySec }.coerceAtLeast(0.0)
+            var idleSec = 0.0
+            for (i in 1 until bucket.size) {
+                val dtSec = ((bucket[i].timestampMs - bucket[i - 1].timestampMs) / 1000.0).coerceIn(0.0, 300.0)
+                if (bucket[i].currentA >= -0.15) idleSec += dtSec
+            }
+            val activeDis = bucket.filter { it.currentA < -0.15 && it.powerW < -1.0 }
+            val peakW = max(
+                bucket.maxOfOrNull { it.peakLoadW } ?: 0.0,
+                activeDis.maxOfOrNull { -it.powerW } ?: 0.0,
+            )
+            val minW = activeDis.minOfOrNull { -it.powerW } ?: 0.0
+            val peakA = activeDis.maxOfOrNull { -it.currentA } ?: 0.0
+            val loadWSum = activeDis.sumOf { -it.powerW }
+            val loadASum = activeDis.sumOf { -it.currentA }
+            val spreadPeak = bucket.maxByOrNull { it.spreadMv }
+            val driftPeak = bucket.maxByOrNull { abs(it.driftedMv) }
+            val validPackV = bucket.map { it.packV }.filter { it > 0.0 }
+            val isComplete = hourStart < currentHourStart
+            val rec = HourlyRecord(
+                hourStartMs = hourStart,
+                hourEndMs = hourEnd,
+                completed = isComplete,
+                firstSampleMs = first.timestampMs,
+                lastSampleMs = last.timestampMs,
+                ahUsed = ahUsed,
+                whUsed = whUsed,
+                usedPct = (ahUsed / safeCap) * 100.0,
+                onBatterySec = onBatSec,
+                idleOrOffSec = idleSec,
+                peakLoadW = peakW,
+                minLoadW = minW,
+                peakLoadA = peakA,
+                activeDisSamples = activeDis.size,
+                loadWSum = loadWSum,
+                loadASum = loadASum,
+                startPackV = first.packV,
+                endPackV = last.packV,
+                minPackV = validPackV.minOrNull() ?: 0.0,
+                startSocPct = first.socPct,
+                endSocPct = last.socPct,
+                maxSpreadMv = spreadPeak?.spreadMv ?: 0.0,
+                spreadHighCellIdx = spreadPeak?.highIndex ?: -1,
+                spreadLowCellIdx = spreadPeak?.lowIndex ?: -1,
+                mostDriftedCellIdx = driftPeak?.driftedCellIdx ?: -1,
+                maxDriftMv = driftPeak?.driftedMv ?: 0.0,
+                endHighCellIdx = last.highIndex,
+                endLowCellIdx = last.lowIndex,
+                endSpreadMv = last.spreadMv,
+                sampleCount = bucket.size,
+            )
+            if (hourStart == currentHourStart) {
+                activeRec = rec
+            } else if (isComplete) {
+                completed += rec
             }
         }
+        return activeRec to completed.sortedByDescending { it.hourStartMs }.take(168)
     }
 
     /**

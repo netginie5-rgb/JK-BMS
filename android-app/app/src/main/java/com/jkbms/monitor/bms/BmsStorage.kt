@@ -697,26 +697,162 @@ class BmsStorage(context: Context) {
         } catch (_: Throwable) { emptyList() }
     }
 
-    fun exportHourlyCsv(summaries: List<HourlyWindowSummary>): String {
-        val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-        val header = "Window_H,Start_Time,End_Time,Battery_Used_Pct,Battery_Used_kWh,Battery_Used_Wh,Battery_Used_Ah,Avg_Load_W,Peak_Load_W,Min_Load_W,Avg_Load_A,Peak_Load_A,On_Battery_Min"
+    private fun hourlyRecordToJson(rec: HourlyRecord): JSONObject {
+        val cellsArr = JSONArray().apply { rec.endCells.forEach { put(it) } }
+        return JSONObject().apply {
+            put("hs", rec.hourStartMs)
+            put("he", rec.hourEndMs)
+            put("done", rec.completed)
+            put("fs", rec.firstSampleMs)
+            put("ls", rec.lastSampleMs)
+            put("ah", rec.ahUsed)
+            put("wh", rec.whUsed)
+            put("pct", rec.usedPct)
+            put("onS", rec.onBatterySec)
+            put("offS", rec.idleOrOffSec)
+            put("pkW", rec.peakLoadW)
+            put("mnW", rec.minLoadW)
+            put("pkA", rec.peakLoadA)
+            put("ads", rec.activeDisSamples)
+            put("wSum", rec.loadWSum)
+            put("aSum", rec.loadASum)
+            put("sPV", rec.startPackV)
+            put("ePV", rec.endPackV)
+            put("mPV", rec.minPackV)
+            put("sSoc", rec.startSocPct)
+            put("eSoc", rec.endSocPct)
+            put("mSp", rec.maxSpreadMv)
+            put("sHi", rec.spreadHighCellIdx)
+            put("sLo", rec.spreadLowCellIdx)
+            put("sHiV", rec.spreadHighV)
+            put("sLoV", rec.spreadLowV)
+            put("dIdx", rec.mostDriftedCellIdx)
+            put("dMv", rec.maxDriftMv)
+            put("eHi", rec.endHighCellIdx)
+            put("eLo", rec.endLowCellIdx)
+            put("eSp", rec.endSpreadMv)
+            put("n", rec.sampleCount)
+            put("eCells", cellsArr)
+        }
+    }
+
+    private fun jsonToHourlyRecord(o: JSONObject): HourlyRecord? {
+        val hs = o.optLong("hs", 0L)
+        val he = o.optLong("he", 0L)
+        if (hs <= 0L || he <= hs) return null
+        val cArr = o.optJSONArray("eCells")
+        val endCells = if (cArr != null) List(cArr.length()) { i -> cArr.optDouble(i, 0.0) } else emptyList()
+        return HourlyRecord(
+            hourStartMs = hs,
+            hourEndMs = he,
+            completed = o.optBoolean("done", false),
+            firstSampleMs = o.optLong("fs", 0L),
+            lastSampleMs = o.optLong("ls", 0L),
+            ahUsed = o.optDouble("ah", 0.0),
+            whUsed = o.optDouble("wh", 0.0),
+            usedPct = o.optDouble("pct", 0.0),
+            onBatterySec = o.optDouble("onS", 0.0),
+            idleOrOffSec = o.optDouble("offS", 0.0),
+            peakLoadW = o.optDouble("pkW", 0.0),
+            minLoadW = o.optDouble("mnW", 0.0),
+            peakLoadA = o.optDouble("pkA", 0.0),
+            activeDisSamples = o.optInt("ads", 0),
+            loadWSum = o.optDouble("wSum", 0.0),
+            loadASum = o.optDouble("aSum", 0.0),
+            startPackV = o.optDouble("sPV", 0.0),
+            endPackV = o.optDouble("ePV", 0.0),
+            minPackV = o.optDouble("mPV", 0.0),
+            startSocPct = o.optInt("sSoc", 0),
+            endSocPct = o.optInt("eSoc", 0),
+            maxSpreadMv = o.optDouble("mSp", 0.0),
+            spreadHighCellIdx = o.optInt("sHi", -1),
+            spreadLowCellIdx = o.optInt("sLo", -1),
+            spreadHighV = o.optDouble("sHiV", 0.0),
+            spreadLowV = o.optDouble("sLoV", 0.0),
+            mostDriftedCellIdx = o.optInt("dIdx", -1),
+            maxDriftMv = o.optDouble("dMv", 0.0),
+            endCells = endCells,
+            endHighCellIdx = o.optInt("eHi", -1),
+            endLowCellIdx = o.optInt("eLo", -1),
+            endSpreadMv = o.optDouble("eSp", 0.0),
+            sampleCount = o.optInt("n", 0),
+        )
+    }
+
+    fun saveActiveHourRecord(rec: HourlyRecord?) {
+        if (rec == null) {
+            prefs.edit().remove("active_hour_record").apply()
+        } else {
+            prefs.edit().putString("active_hour_record", hourlyRecordToJson(rec).toString()).apply()
+        }
+    }
+
+    fun loadActiveHourRecord(): HourlyRecord? {
+        val raw = prefs.getString("active_hour_record", null) ?: return null
+        return try {
+            jsonToHourlyRecord(JSONObject(raw))
+        } catch (_: Throwable) { null }
+    }
+
+    fun saveCompletedHourRecords(list: List<HourlyRecord>) {
+        val arr = JSONArray()
+        list.take(168).forEach { arr.put(hourlyRecordToJson(it)) }
+        prefs.edit().putString("completed_hour_records", arr.toString()).apply()
+    }
+
+    fun loadCompletedHourRecords(): List<HourlyRecord> {
+        val raw = prefs.getString("completed_hour_records", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    jsonToHourlyRecord(o)?.let { add(it) }
+                }
+            }.sortedByDescending { it.hourStartMs }.take(168)
+        } catch (_: Throwable) { emptyList() }
+    }
+
+    fun exportHourlyRecordsCsv(active: HourlyRecord?, completed: List<HourlyRecord>): String {
+        val df = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+        val header = "Status,Hour_Start,Hour_End,Battery_Used_Pct,Battery_Used_kWh,Battery_Used_Wh,Battery_Used_Ah,Avg_Load_W,Peak_Load_W,Min_Load_W,Avg_Load_A,Peak_Load_A,On_Battery_Min,Idle_Or_Off_Min,Start_Pack_V,End_Pack_V,Min_Pack_V,Max_Spread_mV,Spread_High_Cell,Spread_Low_Cell,Most_Drifted_Cell,Max_Drift_mV,End_Low_V,End_High_V"
         val sb = StringBuilder("\uFEFF").append(header).append("\r\n")
-        summaries.forEach { w ->
-            val startStr = if (w.startTimeMs > 0L) df.format(Date(w.startTimeMs)) else ""
-            val endStr = if (w.endTimeMs > 0L) df.format(Date(w.endTimeMs)) else ""
-            sb.append(w.hours)
-                .append(',').append(startStr)
-                .append(',').append(endStr)
-                .append(',').append(JkProtocol.fmt(w.usedPct, 2))
-                .append(',').append(JkProtocol.fmt(w.kwhUsed, 3))
-                .append(',').append(JkProtocol.fmt(w.whUsed, 1))
-                .append(',').append(JkProtocol.fmt(w.ahUsed, 2))
-                .append(',').append(JkProtocol.fmt(w.avgLoadW, 0))
-                .append(',').append(JkProtocol.fmt(w.peakLoadW, 0))
-                .append(',').append(JkProtocol.fmt(w.minLoadW, 0))
-                .append(',').append(JkProtocol.fmt(w.avgLoadA, 2))
-                .append(',').append(JkProtocol.fmt(w.peakLoadA, 2))
-                .append(',').append(JkProtocol.fmt(w.onBatterySec / 60.0, 1))
+        val rows = buildList {
+            if (active != null && active.sampleCount > 0) add(active)
+            addAll(completed)
+        }
+        rows.forEach { r ->
+            val validEnd = r.endCells.filter { it > 0.0 }
+            val endLowV = validEnd.minOrNull() ?: r.spreadLowV
+            val endHighV = validEnd.maxOrNull() ?: r.spreadHighV
+            val status = if (r.completed) "SAVED" else "LIVE"
+            val hiCell = if (r.spreadHighCellIdx >= 0) "C${r.spreadHighCellIdx + 1}" else ""
+            val loCell = if (r.spreadLowCellIdx >= 0) "C${r.spreadLowCellIdx + 1}" else ""
+            val drCell = if (r.mostDriftedCellIdx >= 0) "C${r.mostDriftedCellIdx + 1}" else ""
+            sb.append(status)
+                .append(',').append(df.format(Date(r.hourStartMs)))
+                .append(',').append(df.format(Date(r.hourEndMs)))
+                .append(',').append(JkProtocol.fmt(r.usedPct, 2))
+                .append(',').append(JkProtocol.fmt(r.kwhUsed, 3))
+                .append(',').append(JkProtocol.fmt(r.whUsed, 1))
+                .append(',').append(JkProtocol.fmt(r.ahUsed, 2))
+                .append(',').append(JkProtocol.fmt(r.avgLoadW, 0))
+                .append(',').append(JkProtocol.fmt(r.peakLoadW, 0))
+                .append(',').append(JkProtocol.fmt(r.minLoadW, 0))
+                .append(',').append(JkProtocol.fmt(r.avgLoadA, 2))
+                .append(',').append(JkProtocol.fmt(r.peakLoadA, 2))
+                .append(',').append(JkProtocol.fmt(r.onBatterySec / 60.0, 1))
+                .append(',').append(JkProtocol.fmt(r.idleOrOffSec / 60.0, 1))
+                .append(',').append(JkProtocol.fmt(r.startPackV, 2))
+                .append(',').append(JkProtocol.fmt(r.endPackV, 2))
+                .append(',').append(JkProtocol.fmt(r.minPackV, 2))
+                .append(',').append(JkProtocol.fmt(r.maxSpreadMv, 1))
+                .append(',').append(hiCell)
+                .append(',').append(loCell)
+                .append(',').append(drCell)
+                .append(',').append(JkProtocol.fmt(r.maxDriftMv, 1))
+                .append(',').append(if (endLowV > 0.0) JkProtocol.fmt(endLowV, 3) else "")
+                .append(',').append(if (endHighV > 0.0) JkProtocol.fmt(endHighV, 3) else "")
                 .append("\r\n")
         }
         return sb.toString()
@@ -727,7 +863,7 @@ class BmsStorage(context: Context) {
         root.put("exportedAt", System.currentTimeMillis())
         root.put("samples", state.logSamples.size)
         root.put("daysCount", state.days.size)
-        root.put("hourlySamplesCount", state.hourlySamples.size)
+        root.put("completedHoursCount", state.completedHourRecords.size)
         val daysObj = JSONObject()
         state.days.forEach { (k, d) ->
             daysObj.put(k, JSONObject().put("ai", d.ai).put("ao", d.ao).put("wi", d.wi).put("wo", d.wo)

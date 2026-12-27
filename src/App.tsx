@@ -36,7 +36,7 @@ export default function App() {
             </h1>
           </div>
           <span className="font-mono text-xs font-semibold text-[#38BDF8] bg-[#162033] border border-[#24344D] px-2.5 py-1 rounded-md">
-            v3.26.0
+            v3.27.0
           </span>
         </div>
 
@@ -82,7 +82,7 @@ export default function App() {
           </div>
           <div className="flex items-center justify-between px-3.5 py-2.5">
             <span className="text-[#94A3B8]">Usage Tracking</span>
-            <span className="font-mono text-[#38BDF8]">1h–24h · Load Only</span>
+            <span className="font-mono text-[#38BDF8]">1h Records · Cells</span>
           </div>
         </div>
 

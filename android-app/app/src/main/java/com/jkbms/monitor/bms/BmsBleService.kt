@@ -104,7 +104,6 @@ class BmsBleService : Service() {
     private var frame01Count = 0L
     private var frame02Count = 0L
     private var frame03Count = 0L
-    private var lastHourlySummaryMs = 0L
     private var lastHourlySaveMs = 0L
     private var lastHourlyPrevReading: BmsReading? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -263,6 +262,12 @@ class BmsBleService : Service() {
                 }
             }
 
+            // Auto-finalize completed clock-hour record right on the hour boundary even if BLE pauses
+            val activeHr = s.activeHourRecord
+            if (activeHr != null && JkProtocol.clockHourStartMs(now) > activeHr.hourStartMs) {
+                finalizeActiveHourIfRolledOver(now)
+            }
+
             handler.postDelayed(this, 1_000L)
         }
     }
@@ -297,7 +302,30 @@ class BmsBleService : Service() {
         val logSamples = storage.loadLogSamples()
         val storedHourly = storage.loadHourlySamples()
         val hourlySamples = if (storedHourly.isNotEmpty()) storedHourly else JkProtocol.seedHourlyFromLog(logSamples)
-        val hourlySummaries = JkProtocol.computeHourlySummaries(hourlySamples, capacityAh = settings.capacityAh)
+        val storedActiveHr = storage.loadActiveHourRecord()
+        val storedCompletedHrs = storage.loadCompletedHourRecords()
+        val (activeHourRec, completedHourRecs) = if (storedActiveHr != null || storedCompletedHrs.isNotEmpty()) {
+            val nowMs = System.currentTimeMillis()
+            val curHourStart = JkProtocol.clockHourStartMs(nowMs)
+            val reActive = storedActiveHr?.let { JkProtocol.recomputeRecordUsedPct(it, settings.capacityAh) }
+            val reCompleted = storedCompletedHrs.map { JkProtocol.recomputeRecordUsedPct(it, settings.capacityAh) }
+            if (reActive != null && curHourStart > reActive.hourStartMs && reActive.sampleCount > 0) {
+                val mergedCompleted = (listOf(reActive.copy(completed = true)) + reCompleted)
+                    .distinctBy { it.hourStartMs }
+                    .sortedByDescending { it.hourStartMs }
+                    .take(168)
+                storage.saveActiveHourRecord(null)
+                storage.saveCompletedHourRecords(mergedCompleted)
+                null to mergedCompleted
+            } else {
+                reActive to reCompleted
+            }
+        } else {
+            val (seededActive, seededDone) = JkProtocol.seedHourlyRecordsFromSamples(hourlySamples, capacityAh = settings.capacityAh)
+            if (seededActive != null) storage.saveActiveHourRecord(seededActive)
+            if (seededDone.isNotEmpty()) storage.saveCompletedHourRecords(seededDone)
+            seededActive to seededDone
+        }
         tcapHist = storage.loadTcapHist().toMutableList()
         val lastDev = storage.loadLastDevice()
         val snap = storage.loadSnapshot()
@@ -348,8 +376,9 @@ class BmsBleService : Service() {
             lifetime = lifetime,
             actual = actual,
             usage24h = initialUsage,
+            activeHourRecord = activeHourRec,
+            completedHourRecords = completedHourRecs,
             hourlySamples = hourlySamples,
-            hourlySummaries = hourlySummaries,
             isLoadActiveNow = (initialReading?.currentA ?: 0.0) < -0.15,
             etaText = initialEta,
             remoteMode = remoteCfg.mode,
@@ -463,6 +492,8 @@ class BmsBleService : Service() {
         storage.saveTcapHist(tcapHist)
         storage.saveAlerts(s.alertHistory)
         storage.saveHourlySamples(s.hourlySamples)
+        storage.saveActiveHourRecord(s.activeHourRecord)
+        storage.saveCompletedHourRecords(s.completedHourRecords)
         s.reading?.let { storage.saveSnapshot(it, s.powerHistory, s.rawHex) }
     }
 
@@ -487,14 +518,18 @@ class BmsBleService : Service() {
             val cells = r?.let { JkProtocol.evaluateCells(it, clean, s.irDays, hiCounts, loCounts) } ?: s.cells
             val warnPair = r?.let { JkProtocol.evaluateWarnings(it, clean, cells) } ?: (s.warnings to s.severity)
             val eta = r?.let { JkProtocol.computeEtaText(it, clean.capacityAh) } ?: s.etaText
-            val hourlySummaries = JkProtocol.computeHourlySummaries(s.hourlySamples, capacityAh = clean.capacityAh)
+            val nextActiveHr = s.activeHourRecord?.let { JkProtocol.recomputeRecordUsedPct(it, clean.capacityAh) }
+            val nextCompletedHrs = s.completedHourRecords.map { JkProtocol.recomputeRecordUsedPct(it, clean.capacityAh) }
+            storage.saveActiveHourRecord(nextActiveHr)
+            storage.saveCompletedHourRecords(nextCompletedHrs)
             s.copy(
                 settings = clean,
                 cells = cells,
                 warnings = warnPair.first,
                 severity = warnPair.second,
                 etaText = eta,
-                hourlySummaries = hourlySummaries,
+                activeHourRecord = nextActiveHr,
+                completedHourRecords = nextCompletedHrs,
             )
         }
     }
@@ -577,21 +612,22 @@ class BmsBleService : Service() {
 
     fun clearHourlyUsage() {
         lastHourlyPrevReading = null
-        lastHourlySummaryMs = 0L
         lastHourlySaveMs = 0L
         storage.saveHourlySamples(emptyList())
+        storage.saveActiveHourRecord(null)
+        storage.saveCompletedHourRecords(emptyList())
         _state.update {
             it.copy(
+                activeHourRecord = null,
+                completedHourRecords = emptyList(),
                 hourlySamples = emptyList(),
-                hourlySummaries = JkProtocol.computeHourlySummaries(emptyList(), capacityAh = it.settings.capacityAh),
             )
         }
     }
 
     fun exportHourlyCsvString(): String {
         val s = _state.value
-        val summaries = JkProtocol.computeHourlySummaries(s.hourlySamples, capacityAh = s.settings.capacityAh)
-        return storage.exportHourlyCsv(summaries)
+        return storage.exportHourlyRecordsCsv(s.activeHourRecord, s.completedHourRecords)
     }
 
     fun getRawFramesReport(): String {
@@ -615,109 +651,195 @@ class BmsBleService : Service() {
         }
     }
 
-    private fun recordHourlySample(r: BmsReading, maxDtHr: Double = 0.05) {
+    private fun finalizeActiveHourIfRolledOver(nowMs: Long) {
+        val cur = _state.value
+        val active = cur.activeHourRecord ?: return
+        if (JkProtocol.clockHourStartMs(nowMs) <= active.hourStartMs) return
+        val nextCompleted = if (active.sampleCount > 0) {
+            val finalized = JkProtocol.recomputeRecordUsedPct(
+                active.copy(completed = true),
+                cur.settings.capacityAh,
+            )
+            (listOf(finalized) + cur.completedHourRecords)
+                .distinctBy { it.hourStartMs }
+                .sortedByDescending { it.hourStartMs }
+                .take(168)
+        } else {
+            cur.completedHourRecords
+        }
+        storage.saveActiveHourRecord(null)
+        storage.saveCompletedHourRecords(nextCompleted)
+        _state.update {
+            it.copy(
+                activeHourRecord = null,
+                completedHourRecords = nextCompleted,
+            )
+        }
+    }
+
+    private fun updateClockHourRecord(r: BmsReading, maxDtHr: Double = 0.05) {
         val prev = lastHourlyPrevReading
         lastHourlyPrevReading = r
         val nowMs = r.timestampMs
+        val capAh = max(1.0, _state.value.settings.capacityAh)
+        val curHourStart = JkProtocol.clockHourStartMs(nowMs)
+        val curHourEnd = JkProtocol.clockHourEndMs(curHourStart)
         val onBatteryLoad = r.currentA < -0.15
-        val drawW = if (onBatteryLoad) -r.powerW else 0.0
-        val avgCellV = r.avgCellV
-        var drIdx = -1
-        var drMv = 0.0
-        r.cells.forEachIndexed { idx, cv ->
-            if (cv > 0.0) {
-                val d = (cv - avgCellV) * 1000.0
-                if (abs(d) > abs(drMv)) {
-                    drMv = d
-                    drIdx = idx
+        val isActiveDis = onBatteryLoad && r.powerW < -1.0
+        val drawW = if (isActiveDis) -r.powerW else 0.0
+        val drawA = if (isActiveDis) -r.currentA else 0.0
+        val (drIdx, drMv) = JkProtocol.peakDriftCell(r.cells)
+        val maxDtSec = maxDtHr * 3_600.0
+
+        val curState = _state.value
+        var active = curState.activeHourRecord
+        var completed = curState.completedHourRecords
+        var hourRolledOver = false
+        var dtFromHourStartSec = 0.0
+
+        // Finalize previous clock hour cleanly whenever the clock crosses :00
+        if (active != null && curHourStart > active.hourStartMs) {
+            hourRolledOver = true
+            var closing = active
+            if (prev != null && prev.timestampMs >= active.hourStartMs && prev.timestampMs < curHourStart) {
+                val gapSec = ((r.timestampMs - prev.timestampMs) / 1000.0).coerceAtLeast(0.0)
+                if (gapSec <= maxDtSec) {
+                    val toEndSec = ((curHourStart - prev.timestampMs) / 1000.0).coerceIn(0.0, maxDtSec)
+                    val toEndHr = toEndSec / 3_600.0
+                    val prevDis = prev.currentA < -0.15
+                    closing = closing.copy(
+                        ahUsed = closing.ahUsed + if (prevDis && onBatteryLoad) -prev.currentA * toEndHr else 0.0,
+                        whUsed = closing.whUsed + if (prevDis && onBatteryLoad) -prev.currentA * prev.packV * toEndHr else 0.0,
+                        onBatterySec = closing.onBatterySec + if (prevDis && onBatteryLoad) toEndSec else 0.0,
+                        idleOrOffSec = closing.idleOrOffSec + if (prevDis && onBatteryLoad) 0.0 else toEndSec,
+                    )
+                    dtFromHourStartSec = ((nowMs - curHourStart) / 1000.0).coerceIn(0.0, maxDtSec)
                 }
             }
+            if (closing.sampleCount > 0) {
+                val finalized = JkProtocol.recomputeRecordUsedPct(
+                    closing.copy(completed = true),
+                    capAh,
+                )
+                completed = (listOf(finalized) + completed)
+                    .distinctBy { it.hourStartMs }
+                    .sortedByDescending { it.hourStartMs }
+                    .take(168)
+            }
+            active = null
         }
 
-        val dtHr = if (prev != null && nowMs > prev.timestampMs) {
-            ((nowMs - prev.timestampMs) / 3_600_000.0).coerceIn(0.0, maxDtHr)
-        } else 0.0
-        val dtSec = dtHr * 3_600.0
-        val avgI = if (prev != null) (prev.currentA + r.currentA) / 2.0 else r.currentA
-        val avgV = if (prev != null) (prev.packV + r.packV) / 2.0 else r.packV
-        val addDisAh = if (dtHr > 0.0 && avgI < -0.15) -avgI * dtHr else 0.0
-        val addDisWh = if (dtHr > 0.0 && avgI < -0.15) -avgI * avgV * dtHr else 0.0
-        val addChgAh = if (dtHr > 0.0 && avgI > 0.15) avgI * dtHr else 0.0
-        val addChgWh = if (dtHr > 0.0 && avgI > 0.15) avgI * avgV * dtHr else 0.0
-        // Battery-load timer strictly runs only while load is drawing from the battery; stops at 0 load.
-        val addOnBatSec = if (prev != null && prev.currentA < -0.15 && onBatteryLoad && dtSec > 0.0) dtSec else 0.0
-
-        val bucketMs = (nowMs / 60_000L) * 60_000L
-        val cut25h = nowMs - 25L * 3_600_000L
-        var rolledOver = false
-        val currentList = _state.value.hourlySamples
-        val updatedList = if (currentList.isNotEmpty() && (currentList.last().timestampMs / 60_000L) * 60_000L == bucketMs) {
-            val last = currentList.last()
-            val pickDrift = if (abs(drMv) >= abs(last.driftedMv)) drIdx to drMv else last.driftedCellIdx to last.driftedMv
-            val pickSpread = if (r.spreadMv >= last.spreadMv) Triple(r.spreadMv, r.highIndex, r.lowIndex) else Triple(last.spreadMv, last.highIndex, last.lowIndex)
-            val merged = last.copy(
-                timestampMs = nowMs,
-                socPct = r.socPct,
-                packV = r.packV,
-                currentA = r.currentA,
-                powerW = r.powerW,
-                spreadMv = pickSpread.first,
-                highIndex = pickSpread.second,
-                lowIndex = pickSpread.third,
-                driftedCellIdx = pickDrift.first,
-                driftedMv = pickDrift.second,
-                tempMaxC = max(last.tempMaxC, r.maxTempC),
-                onBatterySec = last.onBatterySec + addOnBatSec,
-                ahUsed = last.ahUsed + addDisAh,
-                whUsed = last.whUsed + addDisWh,
-                ahCharged = last.ahCharged + addChgAh,
-                whCharged = last.whCharged + addChgWh,
-                peakLoadW = max(last.peakLoadW, drawW),
-            )
-            currentList.dropLast(1) + merged
-        } else {
-            rolledOver = true
-            val fresh = HourlySample(
-                timestampMs = nowMs,
-                socPct = r.socPct,
-                packV = r.packV,
-                currentA = r.currentA,
-                powerW = r.powerW,
-                spreadMv = r.spreadMv,
-                highIndex = r.highIndex,
-                lowIndex = r.lowIndex,
-                driftedCellIdx = drIdx,
-                driftedMv = drMv,
-                tempMaxC = r.maxTempC,
-                onBatterySec = addOnBatSec,
-                ahUsed = addDisAh,
-                whUsed = addDisWh,
-                ahCharged = addChgAh,
-                whCharged = addChgWh,
+        val nextActive: HourlyRecord = if (active == null || curHourStart != active.hourStartMs) {
+            val initHr = dtFromHourStartSec / 3_600.0
+            val initDis = prev != null && prev.currentA < -0.15 && onBatteryLoad && dtFromHourStartSec > 0.0
+            val initAh = if (initDis) -r.currentA * initHr else 0.0
+            val initWh = if (initDis) -r.currentA * r.packV * initHr else 0.0
+            HourlyRecord(
+                hourStartMs = curHourStart,
+                hourEndMs = curHourEnd,
+                completed = false,
+                firstSampleMs = nowMs,
+                lastSampleMs = nowMs,
+                ahUsed = initAh,
+                whUsed = initWh,
+                usedPct = (initAh / capAh) * 100.0,
+                onBatterySec = if (initDis) dtFromHourStartSec else 0.0,
+                idleOrOffSec = if (!initDis && dtFromHourStartSec > 0.0) dtFromHourStartSec else 0.0,
                 peakLoadW = drawW,
+                minLoadW = if (isActiveDis) drawW else 0.0,
+                peakLoadA = drawA,
+                activeDisSamples = if (isActiveDis) 1 else 0,
+                loadWSum = drawW,
+                loadASum = drawA,
+                startPackV = r.packV,
+                endPackV = r.packV,
+                minPackV = r.packV,
+                startSocPct = r.socPct,
+                endSocPct = r.socPct,
+                maxSpreadMv = r.spreadMv,
+                spreadHighCellIdx = r.highIndex,
+                spreadLowCellIdx = r.lowIndex,
+                spreadHighV = r.highV,
+                spreadLowV = r.lowV,
+                mostDriftedCellIdx = drIdx,
+                maxDriftMv = drMv,
+                endCells = r.cells,
+                endHighCellIdx = r.highIndex,
+                endLowCellIdx = r.lowIndex,
+                endSpreadMv = r.spreadMv,
+                sampleCount = 1,
             )
-            (currentList.filter { it.timestampMs >= cut25h } + fresh).takeLast(1500)
-        }
-
-        val recompute = rolledOver || lastHourlySummaryMs == 0L || nowMs - lastHourlySummaryMs >= 5_000L
-        val nextSummaries = if (recompute) {
-            lastHourlySummaryMs = nowMs
-            JkProtocol.computeHourlySummaries(updatedList, nowMs, _state.value.settings.capacityAh)
         } else {
-            _state.value.hourlySummaries
+            val dtSec = if (prev != null && prev.timestampMs >= active.hourStartMs && nowMs > prev.timestampMs) {
+                ((nowMs - prev.timestampMs) / 1000.0).coerceIn(0.0, maxDtSec)
+            } else 0.0
+            val dtHr = dtSec / 3_600.0
+            val avgI = if (prev != null) (prev.currentA + r.currentA) / 2.0 else r.currentA
+            val avgV = if (prev != null) (prev.packV + r.packV) / 2.0 else r.packV
+            val addDisAh = if (dtHr > 0.0 && avgI < -0.15) -avgI * dtHr else 0.0
+            val addDisWh = if (dtHr > 0.0 && avgI < -0.15) -avgI * avgV * dtHr else 0.0
+            val addOnBatSec = if (prev != null && prev.currentA < -0.15 && onBatteryLoad && dtSec > 0.0) dtSec else 0.0
+            val addIdleSec = if (dtSec > 0.0 && addOnBatSec == 0.0) dtSec else 0.0
+            val totalAh = active.ahUsed + addDisAh
+            val pickSpread = r.spreadMv >= active.maxSpreadMv
+            val pickDrift = abs(drMv) >= abs(active.maxDriftMv)
+            val nextMinPackV = when {
+                active.minPackV <= 0.0 -> r.packV
+                r.packV <= 0.0 -> active.minPackV
+                else -> min(active.minPackV, r.packV)
+            }
+            val nextMinLoadW = when {
+                !isActiveDis -> active.minLoadW
+                active.activeDisSamples == 0 || active.minLoadW <= 0.0 -> drawW
+                else -> min(active.minLoadW, drawW)
+            }
+            active.copy(
+                lastSampleMs = nowMs,
+                ahUsed = totalAh,
+                whUsed = active.whUsed + addDisWh,
+                usedPct = (totalAh / capAh) * 100.0,
+                onBatterySec = active.onBatterySec + addOnBatSec,
+                idleOrOffSec = active.idleOrOffSec + addIdleSec,
+                peakLoadW = max(active.peakLoadW, drawW),
+                minLoadW = nextMinLoadW,
+                peakLoadA = max(active.peakLoadA, drawA),
+                activeDisSamples = active.activeDisSamples + (if (isActiveDis) 1 else 0),
+                loadWSum = active.loadWSum + drawW,
+                loadASum = active.loadASum + drawA,
+                startPackV = if (active.startPackV > 0.0) active.startPackV else r.packV,
+                endPackV = r.packV,
+                minPackV = nextMinPackV,
+                endSocPct = r.socPct,
+                maxSpreadMv = if (pickSpread) r.spreadMv else active.maxSpreadMv,
+                spreadHighCellIdx = if (pickSpread) r.highIndex else active.spreadHighCellIdx,
+                spreadLowCellIdx = if (pickSpread) r.lowIndex else active.spreadLowCellIdx,
+                spreadHighV = if (pickSpread) r.highV else active.spreadHighV,
+                spreadLowV = if (pickSpread) r.lowV else active.spreadLowV,
+                mostDriftedCellIdx = if (pickDrift) drIdx else active.mostDriftedCellIdx,
+                maxDriftMv = if (pickDrift) drMv else active.maxDriftMv,
+                endCells = if (r.cells.isNotEmpty()) r.cells else active.endCells,
+                endHighCellIdx = if (r.cells.isNotEmpty()) r.highIndex else active.endHighCellIdx,
+                endLowCellIdx = if (r.cells.isNotEmpty()) r.lowIndex else active.endLowCellIdx,
+                endSpreadMv = if (r.cells.isNotEmpty()) r.spreadMv else active.endSpreadMv,
+                sampleCount = active.sampleCount + 1,
+            )
         }
 
         _state.update {
             it.copy(
-                hourlySamples = updatedList,
-                hourlySummaries = nextSummaries,
+                activeHourRecord = nextActive,
+                completedHourRecords = completed,
                 isLoadActiveNow = onBatteryLoad,
             )
         }
 
-        if (nowMs - lastHourlySaveMs >= 60_000L) {
+        if (hourRolledOver) {
+            storage.saveCompletedHourRecords(completed)
+            storage.saveActiveHourRecord(nextActive)
             lastHourlySaveMs = nowMs
-            storage.saveHourlySamples(updatedList)
+        } else if (nowMs - lastHourlySaveMs >= 60_000L) {
+            lastHourlySaveMs = nowMs
+            storage.saveActiveHourRecord(nextActive)
         }
     }
 
@@ -905,7 +1027,7 @@ class BmsBleService : Service() {
                     )
                 }
                 if (advanced && !isStale) {
-                    recordHourlySample(snap.reading, maxDtHr = 0.25)
+                    updateClockHourRecord(snap.reading, maxDtHr = 0.25)
                 }
                 rememberSavedRemoteDevice(watchId, snap.deviceName.ifBlank { "JK BMS" })
             } else {
@@ -1828,7 +1950,7 @@ class BmsBleService : Service() {
                 lastRxMs = r.timestampMs,
             )
         }
-        recordHourlySample(r, maxDtHr = 0.05)
+        updateClockHourRecord(r, maxDtHr = 0.05)
 
         // Persist snapshot every 5s, full history every 60s
         if (r.timestampMs - lastSnapSaveMs > 5_000L) {
