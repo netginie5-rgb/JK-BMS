@@ -36,7 +36,7 @@ export default function App() {
             </h1>
           </div>
           <span className="font-mono text-xs font-semibold text-[#38BDF8] bg-[#162033] border border-[#24344D] px-2.5 py-1 rounded-md">
-            v3.31.0
+            v3.32.0
           </span>
         </div>
 

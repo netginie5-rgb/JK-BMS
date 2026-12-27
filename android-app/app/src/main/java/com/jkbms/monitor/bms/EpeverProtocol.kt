@@ -165,14 +165,18 @@ object EpeverProtocol {
     val PRIMARY_STICK_PORTS = listOf(9999, 8899, 502, 8088)
 
     // Strictly <= 8 registers per request for full BLE & WiFi compatibility.
+    // Split around reserved gaps (e.g. 0x3532, 0x3582..0x3585) to prevent EXC 0x02 on strict firmware.
     val UPOWER_BATCHES = listOf(
         EpeverRegisterBatch(0x3500, 4), // Utility V, A, P_L, P_H
-        EpeverRegisterBatch(0x350F, 4), // Utility Total kWh (L/H), State, Bat Temp
+        EpeverRegisterBatch(0x350F, 2), // Utility Total kWh (L/H)
+        EpeverRegisterBatch(0x3511, 2), // Utility State, Bat Temp
         EpeverRegisterBatch(0x3521, 4), // Load V, A, P_L, P_H
-        EpeverRegisterBatch(0x3530, 4), // Load Total kWh (L/H), reserved, Heatsink Temp
+        EpeverRegisterBatch(0x3530, 2), // Load Total kWh (L/H)
+        EpeverRegisterBatch(0x3533, 1), // Heatsink Temp
         EpeverRegisterBatch(0x3549, 4), // PV V, A, P_L, P_H
         EpeverRegisterBatch(0x3557, 2), // PV Total kWh (L/H)
-        EpeverRegisterBatch(0x3580, 7), // Bat V, A, ..., SOC @ 0x3586
+        EpeverRegisterBatch(0x3580, 2), // Bat V, A
+        EpeverRegisterBatch(0x3586, 1), // Bat SOC
         EpeverRegisterBatch(0x3100, 4), // Fallback PV V, A, P (if firmware maps 0x3100)
         EpeverRegisterBatch(0x311A, 1), // Fallback SOC %
         EpeverRegisterBatch(0x3201, 1), // Charging stage
@@ -192,6 +196,13 @@ object EpeverProtocol {
         EpeverRegisterBatch(0x331A, 1), // Real-time Battery Voltage
     )
 
+    /** Read-only fallback base addresses swept only when standard probes return EXC 0x02 across all slaves. */
+    val DIAGNOSTIC_SWEEP_ADDRS = listOf(
+        0x3500, 0x350F, 0x3511, 0x3512, 0x3521, 0x3530, 0x3549, 0x3557, 0x3580, 0x3586,
+        0x3100, 0x310C, 0x311A, 0x3201, 0x3300, 0x331A,
+        0x3000, 0x3400, 0x3600, 0x3900, 0x9000, 0x9600, 0x0000, 0x0100, 0x1000, 0x2000, 0x4000,
+    )
+
     fun batchesFor(profile: String): List<EpeverRegisterBatch> =
         if (profile == "upower") UPOWER_BATCHES else TRACER_BATCHES
 
@@ -201,12 +212,18 @@ object EpeverProtocol {
                 EpeverRegisterBatch(0x3500, 2),
                 EpeverRegisterBatch(0x3549, 2),
                 EpeverRegisterBatch(0x3580, 2),
+                EpeverRegisterBatch(0x3521, 2),
+                EpeverRegisterBatch(0x3512, 1),
+                EpeverRegisterBatch(0x3500, 1),
                 EpeverRegisterBatch(0x3000, 1),
             )
         } else {
             listOf(
                 EpeverRegisterBatch(0x3100, 2),
                 EpeverRegisterBatch(0x331A, 1),
+                EpeverRegisterBatch(0x311A, 1),
+                EpeverRegisterBatch(0x310C, 2),
+                EpeverRegisterBatch(0x3201, 1),
                 EpeverRegisterBatch(0x3000, 1),
             )
         }
