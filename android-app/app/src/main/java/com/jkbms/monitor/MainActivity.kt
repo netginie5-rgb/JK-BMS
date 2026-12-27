@@ -669,6 +669,8 @@ private fun BmsRootScreen(
                         onGoRemote = { tab = 5 },
                         onResetDriftTimers = onResetDriftTimers,
                         onCopyRawFrames = onCopyRawFrames,
+                        epeverState = epeverState,
+                        onOpenInverter = { activeSource = 1 },
                     )
                     1 -> HealthTab(state = state)
                     2 -> HourlyUsageTab(
