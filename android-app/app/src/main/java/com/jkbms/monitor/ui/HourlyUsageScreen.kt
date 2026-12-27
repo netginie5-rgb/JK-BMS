@@ -83,11 +83,11 @@ fun HourlyUsageTab(
     val clockFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
     val hasAnyRecord = (active != null && active.sampleCount > 0) || completed.isNotEmpty()
 
-    val nowMs = System.currentTimeMillis()
-    val curStartMs = active?.hourStartMs ?: JkProtocol.clockHourStartMs(nowMs)
-    val curEndMs = active?.hourEndMs ?: JkProtocol.clockHourEndMs(curStartMs)
-    val elapsedFrac = ((nowMs - curStartMs).toFloat() / max(1L, curEndMs - curStartMs).toFloat()).coerceIn(0f, 1f)
-    val elapsedMin = ((nowMs - curStartMs) / 60_000L).coerceIn(0L, 60L)
+    val onBatSecNow = active?.onBatterySec ?: 0.0
+    val progressFrac = (onBatSecNow / JkProtocol.TARGET_HOUR_LOAD_SEC).coerceIn(0.0, 1.0).toFloat()
+    val startDateStr = if (active != null && active.hourStartMs > 0L) {
+        "${dateFmt.format(Date(active.hourStartMs))} ${clockFmt.format(Date(active.hourStartMs))}"
+    } else ""
 
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -131,16 +131,20 @@ fun HourlyUsageTab(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Tracks each exact clock hour (:00 → :00). % drawn = discharge Ah ÷ pack Ah (charging excluded). Saves every completed hour with load & cell position.",
+                    "1 hour completes ONLY after 60m of load drawn from the battery. Timer pauses at 0 load or charging and saves each finished 60m block with load & cell position.",
                     color = InkMuted,
                     fontSize = 10.5.sp,
                 )
             }
         }
 
-        // Card 1: Current Active 1-Hour Block (LIVE)
+        // Card 1: Current Active 1-Hour Battery-Load Block (LIVE)
         item {
-            val windowLabel = "${dateFmt.format(Date(curStartMs))} · ${clockFmt.format(Date(curStartMs))} → ${clockFmt.format(Date(curEndMs))}"
+            val windowLabel = if (startDateStr.isNotEmpty()) {
+                "Started $startDateStr"
+            } else {
+                "Waiting for battery load"
+            }
             PanelCard(borderColor = AccentAmber.copy(alpha = 0.6f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -192,13 +196,13 @@ fun HourlyUsageTab(
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .fillMaxWidth(elapsedFrac)
-                                .background(if (state.isLoadActiveNow) GoodGreen else AccentAmber),
+                                .fillMaxWidth(progressFrac)
+                                .background(if (state.isLoadActiveNow) GoodGreen else WarnAmber),
                         )
                     }
                     Text(
-                        "${elapsedMin}m / 60m",
-                        color = InkMuted,
+                        "${formatHourDuration(onBatSecNow)} / 60m",
+                        color = if (state.isLoadActiveNow) GoodGreen else InkMuted,
                         fontFamily = FontFamily.Monospace,
                         style = tightStyle(9.5f, 1.0f, 0f),
                     )
@@ -207,7 +211,7 @@ fun HourlyUsageTab(
                 Spacer(Modifier.height(6.dp))
                 if (active == null || active.sampleCount == 0) {
                     Text(
-                        "Waiting for live BMS reading inside this clock hour…",
+                        "Timer starts automatically when load draws from the battery. At 60m 00s of battery load, the record saves below.",
                         color = InkMuted,
                         fontSize = 11.sp,
                     )
@@ -260,7 +264,7 @@ fun HourlyUsageTab(
                         AccentAmber,
                     )
                     DensePairRow(
-                        "Idle / Off Time",
+                        "Paused / Off",
                         formatHourDuration(active.idleOrOffSec),
                         "Samples",
                         "${active.sampleCount}",
@@ -339,7 +343,7 @@ fun HourlyUsageTab(
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        "At ${clockFmt.format(Date(curEndMs))}, the current hour will automatically finalize and save here with battery % drawn, load stats, on-battery vs idle time, and cell position.",
+                        "Once 60m 00s of actual load has been drawn from the battery, the completed record will automatically save here with % drawn, load stats, paused time, and cell position.",
                         color = InkMuted,
                         fontSize = 10.5.sp,
                     )
@@ -375,7 +379,13 @@ private fun CompletedHourCard(
 ) {
     val hasLoad = rec.ahUsed > 0.001 || rec.onBatterySec > 0.0
     val borderColor = if (expanded) InfoBlue.copy(alpha = 0.65f) else BorderCol
-    val windowLabel = "${dateFmt.format(Date(rec.hourStartMs))} · ${clockFmt.format(Date(rec.hourStartMs))} → ${clockFmt.format(Date(rec.hourEndMs))}"
+    val startDate = dateFmt.format(Date(rec.hourStartMs))
+    val endDate = dateFmt.format(Date(rec.hourEndMs))
+    val windowLabel = if (startDate == endDate) {
+        "$startDate · ${clockFmt.format(Date(rec.hourStartMs))} → ${clockFmt.format(Date(rec.hourEndMs))}"
+    } else {
+        "$startDate ${clockFmt.format(Date(rec.hourStartMs))} → $endDate ${clockFmt.format(Date(rec.hourEndMs))}"
+    }
 
     Column(
         modifier = Modifier
@@ -386,7 +396,7 @@ private fun CompletedHourCard(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // Row 1: Clock window + SAVED badge + % drawn
+        // Row 1: Battery-load session span + 60m DONE badge + % drawn
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -402,17 +412,19 @@ private fun CompletedHourCard(
                     color = InkMain,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
-                    style = tightStyle(11f, 1.05f, 0f),
+                    style = tightStyle(10.5f, 1.05f, 0f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "SAVED",
-                    color = InkSoft,
+                    "60m",
+                    color = GoodGreen,
                     fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
                     style = tightStyle(8.5f, 1.0f, 0.15f),
                     modifier = Modifier
-                        .background(BorderCol.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+                        .background(GoodGreen.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
+                        .border(0.6.dp, GoodGreen.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
@@ -425,7 +437,7 @@ private fun CompletedHourCard(
             )
         }
 
-        // Row 2: Energy + Ah + On-battery vs Off time
+        // Row 2: Energy + Ah + On-battery 60m vs Paused time
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -439,7 +451,7 @@ private fun CompletedHourCard(
                 style = tightStyle(10.5f, 1.05f, 0f),
             )
             Text(
-                "On ${formatHourDurationCompact(rec.onBatterySec)} · Off ${formatHourDurationCompact(rec.idleOrOffSec)}",
+                "On ${formatHourDurationCompact(rec.onBatterySec)} · Paused ${formatHourDurationCompact(rec.idleOrOffSec)}",
                 color = if (rec.onBatterySec >= 1.0) GoodGreen else InkMuted,
                 fontFamily = FontFamily.Monospace,
                 style = tightStyle(10f, 1.05f, 0f),
