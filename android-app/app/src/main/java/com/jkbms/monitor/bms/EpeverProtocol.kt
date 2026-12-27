@@ -162,6 +162,7 @@ object EpeverProtocol {
     /** Common local ports used by EPEVER WiFi sticks and RS485 bridges (9999 & 8899 first). */
     val COMMON_WIFI_PORTS = listOf(9999, 8899, 502, 8088, 10000, 15000, 8000, 20108, 4001, 5000, 8234)
     val CORE_WIFI_PORTS = listOf(9999, 8899, 502, 8088, 10000, 15000)
+    val PRIMARY_STICK_PORTS = listOf(9999, 8899, 502, 8088)
 
     // Strictly <= 8 registers per request for full BLE & WiFi compatibility.
     val UPOWER_BATCHES = listOf(
@@ -335,7 +336,11 @@ object EpeverProtocol {
         }
     }
 
-    fun parseRtuResponse(buf: MutableList<Byte>, expectedSlave: Int? = null): ModbusParseResult {
+    fun parseRtuResponse(
+        buf: MutableList<Byte>,
+        expectedSlave: Int? = null,
+        expectedByteCount: Int? = null,
+    ): ModbusParseResult {
         while (buf.size >= 5) {
             val slave = buf[0].toInt() and 0xFF
             val fc = buf[1].toInt() and 0xFF
@@ -402,7 +407,9 @@ object EpeverProtocol {
             }
 
             val byteCount = buf[2].toInt() and 0xFF
-            if (byteCount <= 0 || byteCount > 64 || (byteCount % 2) != 0) {
+            if (byteCount <= 0 || byteCount > 64 || (byteCount % 2) != 0 ||
+                (expectedByteCount != null && byteCount != expectedByteCount)
+            ) {
                 buf.removeAt(0)
                 continue
             }
@@ -672,6 +679,26 @@ object EpeverProtocol {
     fun fmtOpt(value: Double?, decimals: Int = 1, suffix: String = ""): String {
         if (value == null || value.isNaN() || value.isInfinite()) return "–"
         return String.format(Locale.US, "%.${decimals}f%s", value, suffix)
+    }
+
+    fun classifyNonModbusBytes(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val first = bytes[0].toInt() and 0xFF
+        val last = bytes[bytes.size - 1].toInt() and 0xFF
+        val asText = try {
+            val printable = bytes.count { it in 0x20..0x7E || it == 0x0D.toByte() || it == 0x0A.toByte() }
+            if (printable >= (bytes.size * 3) / 4) {
+                String(bytes, Charsets.US_ASCII).replace(Regex("\\s+"), " ").trim().take(36)
+            } else ""
+        } catch (_: Throwable) { "" }
+        return when {
+            first == 0xA5 && (last == 0x15 || bytes.size >= 11) -> "Solarman V5 framing"
+            first == 0xAA && bytes.size >= 2 && (bytes[1].toInt() and 0xFF) == 0x55 -> "AA55 cloud/bridge frame"
+            first == 0x20 && bytes.size >= 2 && (bytes[1].toInt() and 0xFF) == 0x02 -> "EPEVER wake ack"
+            asText.startsWith("HTTP/", ignoreCase = true) -> "HTTP web port"
+            asText.isNotEmpty() -> "ASCII \"$asText\""
+            else -> "binary/cloud packet"
+        }
     }
 
     fun isValidHost(host: String): Boolean {

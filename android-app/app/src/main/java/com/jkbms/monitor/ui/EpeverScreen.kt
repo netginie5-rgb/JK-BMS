@@ -1001,8 +1001,20 @@ private fun SettingsAuditCard() {
 private fun cleanStatusMessage(raw: String): String {
     val msg = raw.trim()
     if (msg.isEmpty()) return "Tap Connect to find your inverter automatically."
-    // Ensure no legacy technical terms ever leak into UI copy
+    // Ensure transient technical strings stay friendly, without hiding real errors
     val lower = msg.lowercase()
+    val isErrorLike = lower.contains("non-modbus") ||
+        lower.contains("did not") ||
+        lower.contains("could not") ||
+        lower.contains("cloud-only") ||
+        lower.contains("failed") ||
+        lower.contains("busy") ||
+        lower.contains("closed") ||
+        lower.contains("reverted") ||
+        lower.contains("blocks") ||
+        lower.contains("unrecognized") ||
+        lower.contains("not on wifi")
+    if (isErrorLike) return msg
     return when {
         lower.contains("tcp open") || lower.contains("probing") -> "Connecting to inverter…"
         lower.contains("0x04") || lower.contains("modbus") -> "Reading inverter data…"
