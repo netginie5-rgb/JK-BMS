@@ -230,16 +230,24 @@ class EpeverManager(private val context: Context) {
     }
 
     fun setTransport(mode: String) {
-        val clean = if (mode == "ble") "ble" else "wifi"
+        val clean = when (mode) {
+            "ble" -> "ble"
+            "remote" -> "remote"
+            else -> "wifi"
+        }
+        val prev = _state.value.transport
         prefs.edit().putString("transport", clean).apply()
-        disconnect()
+        // Keep active local link running when opening the Remote tab so Host mode keeps publishing
+        if (clean != "remote" && prev != clean) {
+            disconnect()
+        }
         _state.update {
             it.copy(
                 transport = clean,
-                statusNote = if (clean == "wifi") {
-                    "Tap Connect to link with your inverter over WiFi."
-                } else {
-                    "Tap Scan to find your inverter over Bluetooth."
+                statusNote = when (clean) {
+                    "wifi" -> "Tap Connect to link with your inverter over WiFi."
+                    "ble" -> "Tap Scan to find your inverter over Bluetooth."
+                    else -> "View or share live inverter & battery data anywhere over the internet."
                 },
             )
         }
@@ -934,6 +942,125 @@ class EpeverManager(private val context: Context) {
                         },
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * Switches a High-Flying HF-LPT270 WiFi stick back to official EPEVER Solar Guardian cloud mode
+     * (TCP,Client,15000,sg.mysolarguardian.com) and reboots it. Only invoked on explicit user tap.
+     */
+    fun restoreStickSolarGuardianCloud() {
+        val targetIp = _state.value.detectedStickIp.ifBlank {
+            getWifiGatewayIp().ifBlank { "10.10.100.254" }
+        }
+        if (_state.value.isConfiguringStick) return
+        disconnectWifiInternal()
+        _state.update {
+            it.copy(
+                isConfiguringStick = true,
+                statusNote = "Restoring official Solar Guardian cloud on $targetIp…",
+            )
+        }
+        scanExecutor.execute {
+            var udp: DatagramSocket? = null
+            val atLog = ArrayList<String>(8)
+            try {
+                val wifiNet = findWifiNetwork()
+                val sock = DatagramSocket()
+                udp = sock
+                sock.soTimeout = 800
+                try { wifiNet?.bindSocket(sock) } catch (_: Throwable) {}
+                val target = InetAddress.getByName(targetIp)
+
+                fun drainUdp() {
+                    try {
+                        sock.soTimeout = 60
+                        val junk = DatagramPacket(ByteArray(256), 256)
+                        repeat(3) { sock.receive(junk) }
+                    } catch (_: Throwable) {}
+                }
+
+                fun sendOnly(cmd: String) {
+                    val data = cmd.toByteArray(Charsets.US_ASCII)
+                    sock.send(DatagramPacket(data, data.size, target, EpeverProtocol.HF_DISCOVERY_PORT))
+                }
+
+                fun sendRecv(cmd: String, timeoutMs: Int = 850): String {
+                    drainUdp()
+                    sock.soTimeout = timeoutMs
+                    sendOnly(cmd)
+                    val buf = ByteArray(256)
+                    val resp = DatagramPacket(buf, buf.size)
+                    sock.receive(resp)
+                    return String(resp.data, 0, resp.length, Charsets.US_ASCII).trim()
+                }
+
+                fun sendCmd(cmdBase: String, timeoutMs: Int = 850): String {
+                    val r1 = try { sendRecv("$cmdBase\r", timeoutMs) } catch (_: Throwable) { "" }
+                    if (r1.isNotEmpty()) return r1
+                    return try { sendRecv("$cmdBase\r\n", timeoutMs) } catch (_: Throwable) { "" }
+                }
+
+                val hello = try { sendRecv(EpeverProtocol.HF_DISCOVERY_MAGIC, 900) } catch (_: Throwable) { "" }
+                if (hello.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isConfiguringStick = false,
+                            statusNote = "Stick $targetIp did not respond. Keep phone on the same WiFi and try again.",
+                        )
+                    }
+                    return@execute
+                }
+                sendOnly("+ok")
+                drainUdp()
+
+                var applied = false
+                for (cmd in listOf(
+                    "AT+NETP=TCP,Client,15000,sg.mysolarguardian.com",
+                    "AT+NETP=TCP,CLIENT,15000,sg.mysolarguardian.com",
+                )) {
+                    val resp = sendCmd(cmd, 900)
+                    atLog.add("$cmd -> ${resp.ifEmpty { "(no reply)" }}")
+                    if (resp.uppercase().startsWith("+OK")) {
+                        applied = true
+                        break
+                    }
+                }
+                if (applied) {
+                    val toResp = sendCmd("AT+TCPTO=0", 700)
+                    atLog.add("AT+TCPTO=0 -> ${toResp.ifEmpty { "(no reply)" }}")
+                    val qResp = sendCmd("AT+NETP", 700)
+                    atLog.add("AT+NETP -> ${qResp.ifEmpty { "(no reply)" }}")
+                    try { sendCmd("AT+Z", 600) } catch (_: Throwable) {}
+                    _state.update {
+                        it.copy(
+                            isConfiguringStick = false,
+                            stickModeHint = "cloud",
+                            detectedStickInfo = "Socket A: TCP Client → sg.mysolarguardian.com:15000",
+                            wifiDiagLines = (it.wifiDiagLines + atLog + "Restored Solar Guardian cloud. Rebooting stick…").takeLast(120),
+                            statusNote = "Official Solar Guardian cloud restored! Wait ~10s and open the Solar Guardian app.",
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            isConfiguringStick = false,
+                            wifiDiagLines = (it.wifiDiagLines + atLog + "Cloud restore rejected.").takeLast(120),
+                            statusNote = "Could not restore Solar Guardian cloud on $targetIp. Use Open Stick Setup (admin/admin).",
+                        )
+                    }
+                }
+            } catch (e: Throwable) {
+                _state.update {
+                    it.copy(
+                        isConfiguringStick = false,
+                        wifiDiagLines = (it.wifiDiagLines + atLog + "Cloud restore err: ${e.message.orEmpty().take(48)}").takeLast(120),
+                        statusNote = "Error restoring Solar Guardian cloud: ${e.message.orEmpty().take(48)}",
+                    )
+                }
+            } finally {
+                try { udp?.close() } catch (_: Throwable) {}
             }
         }
     }

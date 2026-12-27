@@ -328,6 +328,10 @@ class MainActivity : ComponentActivity() {
                             svc.promoteToForeground()
                             svc.epever.enableStickLocalMode(localOnly)
                         },
+                        onEpeverRestoreCloudMode = {
+                            svc.promoteToForeground()
+                            svc.epever.restoreStickSolarGuardianCloud()
+                        },
                         onEpeverCopyWifiDiag = {
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("EPEVER WiFi Diagnostics", svc.epever.getWifiDiagReport()))
@@ -416,6 +420,7 @@ private fun BmsRootScreen(
     onEpeverStartWifiListener: () -> Unit,
     onEpeverOpenStickSetup: () -> Unit,
     onEpeverEnableStickLocalMode: (Boolean) -> Unit,
+    onEpeverRestoreCloudMode: () -> Unit,
     onEpeverCopyWifiDiag: () -> Unit,
 ) {
     var activeSource by remember { mutableIntStateOf(0) } // 0 = JK BMS | 1 = EPEVER
@@ -632,7 +637,13 @@ private fun BmsRootScreen(
                 ) {
                     Box(Modifier.size(6.dp).background(invDot, CircleShape))
                     Spacer(Modifier.size(5.dp))
-                    Text("EPEVER (${epeverState.transport.uppercase()})", color = if (activeSource == 1) InfoBlue else InkSoft, fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "EPEVER (${if (epeverState.transport == "remote") "CLOUD" else epeverState.transport.uppercase()})",
+                        color = if (activeSource == 1) InfoBlue else InkSoft,
+                        fontSize = 12.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
 
@@ -653,7 +664,25 @@ private fun BmsRootScreen(
                     onStartWifiListener = onEpeverStartWifiListener,
                     onOpenStickSetup = onEpeverOpenStickSetup,
                     onEnableStickLocalMode = onEpeverEnableStickLocalMode,
+                    onRestoreCloudMode = onEpeverRestoreCloudMode,
                     onCopyWifiDiag = onEpeverCopyWifiDiag,
+                    remoteMode = state.remoteMode,
+                    remotePin = state.remotePin,
+                    remoteHostId = state.remoteHostId,
+                    remoteDiag = state.remoteDiag,
+                    onStartRemoteHost = onStartRemoteHost,
+                    onStartRemoteWatch = { code ->
+                        ensureNotifPermission()
+                        onStartRemoteWatch(code)
+                    },
+                    onStopRemote = onStopRemote,
+                    onGeneratePin = onGeneratePin,
+                    onCopyRemoteCode = onCopyRemoteCode,
+                    onShareRemoteLink = onShareRemoteLink,
+                    onOpenRemoteTab = {
+                        activeSource = 0
+                        tab = 5
+                    },
                 )
             } else {
                 when (tab) {

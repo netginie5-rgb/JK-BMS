@@ -72,7 +72,19 @@ fun EpeverTab(
     onStartWifiListener: () -> Unit = {},
     onOpenStickSetup: () -> Unit = {},
     onEnableStickLocalMode: (Boolean) -> Unit = {},
+    onRestoreCloudMode: () -> Unit = {},
     onCopyWifiDiag: () -> Unit = {},
+    remoteMode: String = "off",
+    remotePin: String = "",
+    remoteHostId: String = "",
+    remoteDiag: String = "",
+    onStartRemoteHost: () -> Unit = {},
+    onStartRemoteWatch: (String) -> Unit = {},
+    onStopRemote: () -> Unit = {},
+    onGeneratePin: () -> Unit = {},
+    onCopyRemoteCode: (String) -> Unit = {},
+    onShareRemoteLink: (String) -> Unit = {},
+    onOpenRemoteTab: () -> Unit = {},
 ) {
     val isConnected = state.connState == "Connected"
     val isListening = state.connState == "Listening" || state.isListening
@@ -105,6 +117,7 @@ fun EpeverTab(
     val r = state.reading
     val wifiActive = state.transport == "wifi"
     val bleActive = state.transport == "ble"
+    val remoteActive = state.transport == "remote"
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -151,6 +164,14 @@ fun EpeverTab(
                             text = if (isListening) "Stop" else "Disconnect",
                             danger = true,
                             onClick = onDisconnect,
+                        )
+                    } else if (remoteActive) {
+                        SmallChipButton(
+                            text = if (remoteMode == "viewer" || remoteMode == "host") "Stop Cloud" else "Cloud Setup",
+                            danger = remoteMode == "viewer" || remoteMode == "host",
+                            onClick = {
+                                if (remoteMode == "viewer" || remoteMode == "host") onStopRemote() else onOpenRemoteTab()
+                            },
                         )
                     } else {
                         Button(
@@ -228,6 +249,206 @@ fun EpeverTab(
                             color = if (bleActive) InfoBlue else InkSoft,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(
+                                if (remoteActive) GoodGreen.copy(alpha = 0.18f) else SubPanelBg,
+                                RoundedCornerShape(7.dp),
+                            )
+                            .border(1.dp, if (remoteActive) GoodGreen else BorderCol, RoundedCornerShape(7.dp))
+                            .clickable { onSelectTransport("remote") }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Remote",
+                            color = if (remoteActive) GoodGreen else InkSoft,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+
+                // Solar-Guardian-style Remote Internet Cloud Panel (powered by existing Firestore relay)
+                if (remoteActive) {
+                    var pinInput by remember { mutableStateOf("") }
+                    val formattedPin = if (remotePin.length == 6) {
+                        "${remotePin.substring(0, 3)} ${remotePin.substring(3, 6)}"
+                    } else ""
+                    Spacer(Modifier.height(7.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SubPanelBg, RoundedCornerShape(8.dp))
+                            .border(0.9.dp, if (remoteMode == "host") GoodGreen.copy(alpha = 0.55f) else if (remoteMode == "viewer") InfoBlue.copy(alpha = 0.55f) else BorderCol, RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "REMOTE INTERNET (CLOUD)",
+                                color = InkMain,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.3.sp,
+                            )
+                            Text(
+                                when (remoteMode) {
+                                    "host" -> "HOSTING LIVE"
+                                    "viewer" -> "VIEWING LIVE"
+                                    else -> "READY"
+                                },
+                                color = when (remoteMode) {
+                                    "host" -> GoodGreen
+                                    "viewer" -> InfoBlue
+                                    else -> InkMuted
+                                },
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Text(
+                            "Monitor your inverter & JK BMS from anywhere over mobile data or WiFi. Keep one phone at home as Host, then enter its 6-digit PIN on any other phone.",
+                            color = InkSoft,
+                            fontSize = 10.sp,
+                            lineHeight = 13.5.sp,
+                        )
+
+                        // Viewer PIN entry
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = pinInput,
+                                onValueChange = { pinInput = it.trim().take(64) },
+                                label = { Text("6-Digit PIN or Pairing Code", fontSize = 10.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.6f),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = InfoBlue,
+                                    unfocusedBorderColor = BorderCol,
+                                    focusedTextColor = InkMain,
+                                    unfocusedTextColor = InkMain,
+                                    focusedLabelColor = InfoBlue,
+                                    unfocusedLabelColor = InkMuted,
+                                    focusedContainerColor = PanelBg,
+                                    unfocusedContainerColor = PanelBg,
+                                ),
+                            )
+                            Button(
+                                onClick = {
+                                    val code = pinInput.trim()
+                                    if (code.isNotEmpty()) onStartRemoteWatch(code)
+                                },
+                                enabled = pinInput.trim().length >= 6,
+                                colors = ButtonDefaults.buttonColors(containerColor = InfoBlue),
+                                modifier = Modifier.height(42.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                shape = RoundedCornerShape(7.dp),
+                            ) {
+                                Text("Watch", color = Color(0xFF090D16), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        // Host controls
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .background(
+                                        if (remoteMode == "host") GoodGreen.copy(alpha = 0.2f) else PanelBg,
+                                        RoundedCornerShape(7.dp),
+                                    )
+                                    .border(0.9.dp, if (remoteMode == "host") GoodGreen else BorderCol, RoundedCornerShape(7.dp))
+                                    .clickable {
+                                        if (remoteMode == "host") onGeneratePin() else onStartRemoteHost()
+                                    }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (remoteMode == "host") {
+                                        if (formattedPin.isNotEmpty()) "PIN: $formattedPin (New)" else "Generate PIN"
+                                    } else {
+                                        "Host This Phone"
+                                    },
+                                    color = if (remoteMode == "host") GoodGreen else InkMain,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (remoteMode == "host" && remoteHostId.isNotBlank()) {
+                                SmallChipButton(
+                                    text = "Share",
+                                    active = true,
+                                    onClick = { onShareRemoteLink(remoteHostId) },
+                                )
+                                SmallChipButton(
+                                    text = "Copy",
+                                    active = false,
+                                    onClick = { onCopyRemoteCode(if (remotePin.length == 6) remotePin else remoteHostId) },
+                                )
+                            } else {
+                                SmallChipButton(
+                                    text = "QR & Full Setup",
+                                    active = false,
+                                    onClick = onOpenRemoteTab,
+                                )
+                            }
+                        }
+
+                        if (remoteDiag.isNotBlank()) {
+                            Text(
+                                remoteDiag,
+                                color = InkMuted,
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        // Official Solar Guardian cloud explanation + one-tap stick restore
+                        if (state.detectedStickIp.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(AccentAmber.copy(alpha = 0.12f), RoundedCornerShape(7.dp))
+                                    .border(0.9.dp, AccentAmber.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                                    .clickable(enabled = !state.isConfiguringStick) { onRestoreCloudMode() }
+                                    .padding(vertical = 6.dp, horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (state.isConfiguringStick) "Switching stick to Solar Guardian…"
+                                    else "Restore Stick to Official Solar Guardian Cloud",
+                                    color = if (state.isConfiguringStick) InkMuted else AccentAmber,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Text(
+                            "Note: EPEVER's sg.mysolarguardian.com server has no public API for third-party apps; Remote mode above uses this app's own cloud stream.",
+                            color = InkMuted,
+                            fontSize = 9.2.sp,
+                            lineHeight = 12.5.sp,
                         )
                     }
                 }
@@ -820,7 +1041,7 @@ fun EpeverTab(
                 )
                 DensePairRow(
                     "Model Family", r?.profile ?: "Waiting",
-                    "Mode", if (isRemote) "Remote" else if (wifiActive) "WiFi" else "Bluetooth",
+                    "Mode", if (isRemote || remoteActive) "Remote" else if (wifiActive) "WiFi" else "Bluetooth",
                     c1 = InkSoft,
                     c2 = if (isRemote) InfoBlue else InkSoft,
                 )
