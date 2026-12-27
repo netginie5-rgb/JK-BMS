@@ -366,6 +366,10 @@ class EpeverManager(private val context: Context) {
                 if (info.tcptoRaw.isNotEmpty()) logDiag("AT+TCPTO ($h): ${info.tcptoRaw}")
                 if (info.uartRaw.isNotEmpty()) logDiag("AT+UART ($h): ${info.uartRaw}")
                 if (info.verRaw.isNotEmpty()) logDiag("AT+VER ($h): ${info.verRaw}")
+                if (info.midRaw.isNotEmpty()) logDiag("AT+MID ($h): ${info.midRaw}")
+                if (info.wmodeRaw.isNotEmpty()) logDiag("AT+WMODE ($h): ${info.wmodeRaw}")
+                if (info.tmodeRaw.isNotEmpty()) logDiag("AT+TMODE ($h): ${info.tmodeRaw}")
+                if (info.tcplkRaw.isNotEmpty()) logDiag("AT+TCPLK ($h): ${info.tcplkRaw}")
                 if (info.summary.isNotEmpty() && stickInfoSummary.isEmpty()) {
                     stickInfoSummary = info.summary
                 }
@@ -724,23 +728,39 @@ class EpeverManager(private val context: Context) {
         scanExecutor.execute {
             var udp: DatagramSocket? = null
             var applied = false
+            var appliedPort = 9999
             var rejectedByFirmware = false
             var verifyReply = ""
             var updatedSummary = _state.value.detectedStickInfo
+            val atLog = ArrayList<String>(12)
+            fun aLog(msg: String) {
+                atLog.add(msg)
+                if (atLog.size > 16) atLog.removeAt(0)
+            }
             try {
                 val wifiNet = findWifiNetwork()
                 val sock = DatagramSocket()
                 udp = sock
-                sock.soTimeout = 600
+                sock.soTimeout = 700
                 try { wifiNet?.bindSocket(sock) } catch (_: Throwable) {}
                 val target = InetAddress.getByName(targetIp)
+
+                fun drainUdp() {
+                    try {
+                        sock.soTimeout = 60
+                        val junk = DatagramPacket(ByteArray(256), 256)
+                        repeat(3) { sock.receive(junk) }
+                    } catch (_: Throwable) {
+                    }
+                }
 
                 fun sendOnly(cmd: String) {
                     val data = cmd.toByteArray(Charsets.US_ASCII)
                     sock.send(DatagramPacket(data, data.size, target, EpeverProtocol.HF_DISCOVERY_PORT))
                 }
 
-                fun sendRecv(cmd: String, timeoutMs: Int = 600): String {
+                fun sendRecv(cmd: String, timeoutMs: Int = 850): String {
+                    drainUdp()
                     sock.soTimeout = timeoutMs
                     sendOnly(cmd)
                     val buf = ByteArray(256)
@@ -749,12 +769,13 @@ class EpeverManager(private val context: Context) {
                     return String(resp.data, 0, resp.length, Charsets.US_ASCII).trim()
                 }
 
-                val hello = try { sendRecv(EpeverProtocol.HF_DISCOVERY_MAGIC, 800) } catch (_: Throwable) { "" }
+                val hello = try { sendRecv(EpeverProtocol.HF_DISCOVERY_MAGIC, 900) } catch (_: Throwable) { "" }
                 if (hello.isEmpty()) {
                     _state.update {
                         it.copy(
                             isConfiguringStick = false,
                             connState = "Failed",
+                            wifiDiagLines = (it.wifiDiagLines + "AT setup: no UDP 48899 hello reply from $targetIp").takeLast(40),
                             statusNote = "Stick $targetIp did not respond to setup. Keep phone on the same WiFi, tap Open Stick Setup, or use Bluetooth.",
                         )
                     }
@@ -762,44 +783,77 @@ class EpeverManager(private val context: Context) {
                 }
                 // Fire-and-forget "+ok" — many HF-LPT270 firmwares send NO reply
                 sendOnly("+ok")
-                try {
-                    sock.soTimeout = 160
-                    val drain = DatagramPacket(ByteArray(256), 256)
-                    sock.receive(drain)
-                } catch (_: Throwable) {
-                }
+                drainUdp()
 
-                fun sendRecvCrOrCrLf(cmdBase: String, timeoutMs: Int = 700): String {
+                fun sendCmd(cmdBase: String, timeoutMs: Int = 850): String {
                     val r1 = try { sendRecv("$cmdBase\r", timeoutMs) } catch (_: Throwable) { "" }
                     if (r1.isNotEmpty()) return r1
                     return try { sendRecv("$cmdBase\r\n", timeoutMs) } catch (_: Throwable) { "" }
                 }
 
                 if (!localOnlyFallback) {
-                    val setResp = sendRecvCrOrCrLf("AT+SOCKB=TCP,SERVER,9999,0.0.0.0", 700)
-                    if (setResp.uppercase().contains("+ERR")) {
-                        rejectedByFirmware = true
-                    } else {
-                        // Also set Socket B port explicitly on firmwares that use AT+TCPPTB and disable TCP timeout
-                        sendRecvCrOrCrLf("AT+TCPPTB=9999", 450)
-                        sendRecvCrOrCrLf("AT+TCPTO=0", 450)
-                        verifyReply = sendRecvCrOrCrLf("AT+SOCKB", 650)
-                        val vu = verifyReply.uppercase()
-                        applied = (vu.contains("SERVER") || vu.contains("TCPS")) && vu.contains("9999")
-                        if (!applied && !setResp.uppercase().contains("+OK")) {
-                            rejectedByFirmware = true
+                    // HF-LPT270 FW 3.00.16 uses 3-arg AT+SOCKB=TCPS,<port>,NONE; try alternates cleanly
+                    val sockbCmds = listOf(
+                        "AT+SOCKB=TCPS,9999,NONE",
+                        "AT+SOCKB=TCP,Server,9999,0.0.0.0",
+                        "AT+SOCKB=TCP,SERVER,9999,0.0.0.0",
+                        "AT+SOCKB=TCP,9999,0.0.0.0",
+                    )
+                    var anyOk = false
+                    for (cmd in sockbCmds) {
+                        val resp = sendCmd(cmd, 850)
+                        aLog("$cmd -> ${resp.ifEmpty { "(no reply)" }}")
+                        val ru = resp.uppercase()
+                        if (ru.contains("+OK") && !ru.contains("+ERR")) {
+                            anyOk = true
+                            break
                         }
                     }
-                } else {
-                    val setResp = sendRecvCrOrCrLf("AT+NETP=TCP,SERVER,9999,0.0.0.0", 700)
-                    if (setResp.uppercase().contains("+ERR")) {
+                    if (!anyOk) {
                         rejectedByFirmware = true
+                        verifyReply = sendCmd("AT+SOCKB", 700)
+                        aLog("AT+SOCKB -> ${verifyReply.ifEmpty { "(no reply)" }}")
+                    } else {
+                        val ptb = sendCmd("AT+TCPPTB=9999", 550)
+                        if (ptb.isNotEmpty()) aLog("AT+TCPPTB=9999 -> $ptb")
+                        val tcpto = sendCmd("AT+TCPTO=0", 550)
+                        if (tcpto.isNotEmpty()) aLog("AT+TCPTO=0 -> $tcpto")
+                        verifyReply = sendCmd("AT+SOCKB", 750)
+                        aLog("AT+SOCKB -> ${verifyReply.ifEmpty { "(no reply)" }}")
+                        val vu = verifyReply.uppercase()
+                        applied = (vu.contains("SERVER") || vu.contains("TCPS") || vu.contains("TCP")) && vu.contains("9999")
+                        if (!applied) rejectedByFirmware = true
+                    }
+                } else {
+                    // Match stick's exact Title Case format seen in AT+NETP (+ok=TCP,Client,15000,...)
+                    val netpCandidates = listOf(
+                        "AT+NETP=TCP,Server,9999,0.0.0.0" to 9999,
+                        "AT+NETP=TCP,SERVER,9999,0.0.0.0" to 9999,
+                        "AT+NETP=TCP,Server,8899,0.0.0.0" to 8899,
+                    )
+                    var anyOk = false
+                    for ((cmd, p) in netpCandidates) {
+                        val resp = sendCmd(cmd, 850)
+                        aLog("$cmd -> ${resp.ifEmpty { "(no reply)" }}")
+                        val ru = resp.uppercase()
+                        if (ru.contains("+OK") && !ru.contains("+ERR")) {
+                            anyOk = true
+                            appliedPort = p
+                            break
+                        }
+                    }
+                    if (!anyOk) {
+                        rejectedByFirmware = true
+                        verifyReply = sendCmd("AT+NETP", 700)
+                        aLog("AT+NETP -> ${verifyReply.ifEmpty { "(no reply)" }}")
                     } else {
                         // Documented zuzkins/ha-epever requirement: TCP Timeout = 0 so local socket stays alive
-                        sendRecvCrOrCrLf("AT+TCPTO=0", 450)
-                        verifyReply = sendRecvCrOrCrLf("AT+NETP", 650)
+                        val tcpto = sendCmd("AT+TCPTO=0", 550)
+                        if (tcpto.isNotEmpty()) aLog("AT+TCPTO=0 -> $tcpto")
+                        verifyReply = sendCmd("AT+NETP", 750)
+                        aLog("AT+NETP -> ${verifyReply.ifEmpty { "(no reply)" }}")
                         val vu = verifyReply.uppercase()
-                        applied = (vu.contains("SERVER") || vu.contains("TCPS")) && vu.contains("9999")
+                        applied = (vu.contains("SERVER") || vu.contains("TCPS")) && vu.contains(appliedPort.toString())
                         if (!applied && (vu.contains("CLIENT") || vu.contains("TCPC"))) {
                             rejectedByFirmware = true
                         }
@@ -807,16 +861,18 @@ class EpeverManager(private val context: Context) {
                 }
 
                 if (applied) {
+                    updateWifiConfig(targetIp, appliedPort, "auto")
                     try { sendOnly("AT+Z\r") } catch (_: Throwable) {}
                     updatedSummary = if (localOnlyFallback) {
-                        "Socket A: TCP Server :9999"
+                        "Socket A: TCP Server :$appliedPort"
                     } else {
-                        "Socket A: Cloud · Socket B: TCP Server :9999"
+                        "Socket A: Cloud · Socket B: TCP Server :$appliedPort"
                     }
                 } else {
                     try { sendOnly("AT+Q\r") } catch (_: Throwable) {}
                 }
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                aLog("AT err: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(48)}")
                 rejectedByFirmware = true
             } finally {
                 try { udp?.close() } catch (_: Throwable) {}
@@ -828,8 +884,8 @@ class EpeverManager(private val context: Context) {
                         isConfiguringStick = false,
                         stickModeHint = if (localOnlyFallback) "server" else "dual",
                         detectedStickInfo = updatedSummary,
-                        wifiDiagLines = (it.wifiDiagLines + "AT setup accepted ($verifyReply). Waiting 10s for stick reboot…").takeLast(40),
-                        statusNote = "Stick accepted port 9999! Waiting 10s for reboot, then verifying…",
+                        wifiDiagLines = (it.wifiDiagLines + atLog + "AT setup accepted ($verifyReply). Waiting 10s for stick reboot…").takeLast(40),
+                        statusNote = "Stick accepted port $appliedPort! Waiting 10s for reboot, then verifying…",
                     )
                 }
                 // HF-LPT270 sticks take 6–12 seconds after AT+Z to rejoin WiFi before listening
@@ -856,8 +912,8 @@ class EpeverManager(private val context: Context) {
                     it.copy(
                         isConfiguringStick = false,
                         connState = "Failed",
-                        wifiDiagLines = (it.wifiDiagLines + "AT+SOCKB not accepted ($verifyReply).").takeLast(40),
-                        statusNote = "Dual-socket mode isn't supported on this stick firmware. Tap 'Local-Only (Port 9999)' or use Open Stick Setup.",
+                        wifiDiagLines = (it.wifiDiagLines + atLog + "AT+SOCKB not accepted (${verifyReply.ifEmpty { "empty" }}).").takeLast(40),
+                        statusNote = "Dual-socket (Socket B) isn't supported on this firmware. Tap 'Local-Only (Port 9999)' right next to it, or Open Stick Setup (admin / admin).",
                     )
                 }
             } else {
@@ -866,11 +922,11 @@ class EpeverManager(private val context: Context) {
                         isConfiguringStick = false,
                         connState = "Failed",
                         stickModeHint = "locked",
-                        wifiDiagLines = (it.wifiDiagLines + "AT+NETP rejected/unconfirmed ($verifyReply).").takeLast(40),
+                        wifiDiagLines = (it.wifiDiagLines + atLog + "AT+NETP rejected/unconfirmed (${verifyReply.ifEmpty { "empty" }}).").takeLast(40),
                         statusNote = if (rejectedByFirmware) {
-                            "This stick firmware blocks remote mode changes. Open Stick Setup (http://$targetIp), set TCP-Server port 9999 & Timeout 0, save & replug — or use Bluetooth / an Elfin EW11 bridge."
+                            "This stick firmware blocks remote mode changes. Open Stick Setup (http://$targetIp, login admin/admin), set TCP-Server port 9999 & Timeout 0, save & replug — or use Bluetooth / an Elfin EW11 bridge."
                         } else {
-                            "Could not confirm local mode on $targetIp. Open Stick Setup (http://$targetIp) to set TCP-Server port 9999 & Timeout 0, or use Bluetooth."
+                            "Could not confirm local mode on $targetIp. Open Stick Setup (http://$targetIp, login admin/admin) to set TCP-Server port 9999 & Timeout 0, or use Bluetooth."
                         },
                     )
                 }
@@ -936,6 +992,10 @@ class EpeverManager(private val context: Context) {
         val tcptoRaw: String = "",
         val verRaw: String = "",
         val uartRaw: String = "",
+        val midRaw: String = "",
+        val wmodeRaw: String = "",
+        val tmodeRaw: String = "",
+        val tcplkRaw: String = "",
         val summary: String = "",
     )
 
@@ -1028,6 +1088,10 @@ class EpeverManager(private val context: Context) {
         var tcptoRaw = ""
         var verRaw = ""
         var uartRaw = ""
+        var midRaw = ""
+        var wmodeRaw = ""
+        var tmodeRaw = ""
+        var tcplkRaw = ""
         var tcpptbPort: Int? = null
         var sockbServerNoPort = false
 
@@ -1109,6 +1173,10 @@ class EpeverManager(private val context: Context) {
             tcpptbPort = ptbRaw.substringAfter("=", "").trim().toIntOrNull()?.takeIf { it in 1..65535 }
             verRaw = safeQuery("AT+VER\r").substringAfter("=", "").trim()
             uartRaw = safeQuery("AT+UART\r").substringAfter("=", "").trim()
+            midRaw = safeQuery("AT+MID\r").substringAfter("=", "").trim()
+            wmodeRaw = safeQuery("AT+WMODE\r").substringAfter("=", "").trim()
+            tmodeRaw = safeQuery("AT+TMODE\r").substringAfter("=", "").trim()
+            tcplkRaw = safeQuery("AT+TCPLK\r").substringAfter("=", "").trim()
 
             try { sendOnly("AT+Q\r") } catch (_: Throwable) {}
         } catch (_: Throwable) {
@@ -1140,6 +1208,10 @@ class EpeverManager(private val context: Context) {
             tcptoRaw = tcptoRaw,
             verRaw = verRaw,
             uartRaw = uartRaw,
+            midRaw = midRaw,
+            wmodeRaw = wmodeRaw,
+            tmodeRaw = tmodeRaw,
+            tcplkRaw = tcplkRaw,
             summary = summaryParts.joinToString(" · "),
         )
     }
@@ -1651,6 +1723,9 @@ class EpeverManager(private val context: Context) {
                 try { socket?.close() } catch (_: Throwable) {}
                 if (wifiSocket === socket) wifiSocket = null
             }
+        }
+        if (!sawBytes) {
+            dLog("Probed $host:$port -> TCP opened, 0 B reply across ${plans.size} plans")
         }
         return ProbeOutcome(null, sawBytes, sawNonModbus, nonModbusKind)
     }

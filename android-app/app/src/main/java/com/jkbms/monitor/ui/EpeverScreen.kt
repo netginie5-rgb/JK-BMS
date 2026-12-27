@@ -362,8 +362,15 @@ fun EpeverTab(
                             Box(
                                 modifier = Modifier
                                     .weight(0.95f)
-                                    .background(SubPanelBg, RoundedCornerShape(7.dp))
-                                    .border(0.9.dp, BorderCol, RoundedCornerShape(7.dp))
+                                    .background(
+                                        if (state.isConfiguringStick) SubPanelBg else AccentAmber.copy(alpha = 0.14f),
+                                        RoundedCornerShape(7.dp),
+                                    )
+                                    .border(
+                                        0.9.dp,
+                                        if (state.isConfiguringStick) BorderCol else AccentAmber.copy(alpha = 0.7f),
+                                        RoundedCornerShape(7.dp),
+                                    )
                                     .clickable(enabled = !state.isConfiguringStick) {
                                         onEnableStickLocalMode(true)
                                     }
@@ -372,7 +379,7 @@ fun EpeverTab(
                             ) {
                                 Text(
                                     "Local-Only (Port 9999)",
-                                    color = if (state.isConfiguringStick) InkMuted else InkSoft,
+                                    color = if (state.isConfiguringStick) InkMuted else AccentAmber,
                                     fontSize = 9.8.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
