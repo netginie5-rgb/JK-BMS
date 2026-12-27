@@ -36,8 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jkbms.monitor.bms.BmsUiState
 import com.jkbms.monitor.bms.DayRecord
-import com.jkbms.monitor.bms.EpeverProtocol
-import com.jkbms.monitor.bms.EpeverUiState
 import com.jkbms.monitor.bms.JkProtocol
 import com.jkbms.monitor.bms.Severity
 import java.text.SimpleDateFormat
@@ -61,8 +59,6 @@ fun LiveTab(
     onGoRemote: () -> Unit,
     onResetDriftTimers: () -> Unit = {},
     onCopyRawFrames: () -> Unit = {},
-    epeverState: EpeverUiState = EpeverUiState(),
-    onOpenInverter: () -> Unit = {},
 ) {
     var showFrameInspector by remember { mutableStateOf(false) }
 
@@ -124,20 +120,11 @@ fun LiveTab(
                     }
                 }
             }
-            if (epeverState.reading != null) {
-                item {
-                    InverterLinkCard(
-                        bmsState = state,
-                        epeverState = epeverState,
-                        onOpenInverter = onOpenInverter,
-                    )
-                }
-            }
             item {
                 PanelCard {
                     SectionHeader("Remote Monitoring", state.remoteStatus)
                     Text(
-                        "Monitor another phone's JK BMS & EPEVER inverter live over the internet, or share this phone's live readings from the Remote tab at the bottom.",
+                        "Monitor another phone's JK BMS live over the internet, or share this phone's live readings from the Remote tab at the bottom.",
                         color = InkMuted,
                         fontSize = 11.5.sp,
                     )
@@ -358,15 +345,6 @@ fun LiveTab(
                     vPctCol,
                 )
             }
-        }
-
-        // 1b. Inverter Info (Live EPEVER readings + JK BMS closed-loop parameters)
-        item {
-            InverterLinkCard(
-                bmsState = state,
-                epeverState = epeverState,
-                onOpenInverter = onOpenInverter,
-            )
         }
 
         // 2. 12 Micro-KPI Tiles in just 3 tight 4-column rows!
@@ -1433,223 +1411,3 @@ fun RemoteTab(
         }
     }
 }
-
-@Composable
-private fun InverterLinkCard(
-    bmsState: BmsUiState,
-    epeverState: EpeverUiState,
-    onOpenInverter: () -> Unit,
-) {
-    val ep = epeverState.reading
-    val epLive = epeverState.connState == "Connected" && epeverState.lastRxAgeSec <= 12L
-    val epRemoteLive = epeverState.connState == "Remote"
-    val epStale = epeverState.connState == "Remote (Stale)" ||
-        (epeverState.connState == "Connected" && epeverState.lastRxAgeSec > 12L)
-
-    val badgeText = when {
-        epLive -> "LIVE"
-        epRemoteLive -> "REMOTE LIVE"
-        epStale -> "STALE"
-        ep != null -> "SAVED"
-        else -> "BMS LINK"
-    }
-    val badgeColor = when {
-        epLive -> GoodGreen
-        epRemoteLive -> InfoBlue
-        epStale -> WarnAmber
-        ep != null -> InkSoft
-        else -> AccentAmber
-    }
-    val borderColor = when {
-        epLive -> GoodGreen.copy(alpha = 0.55f)
-        epRemoteLive -> InfoBlue.copy(alpha = 0.55f)
-        epStale -> WarnAmber.copy(alpha = 0.5f)
-        else -> BorderCol
-    }
-
-    val ls = bmsState.liveSettings
-    val cfg = bmsState.settings
-    val bmsR = bmsState.reading
-    val nCells = max(1, bmsR?.cells?.size ?: cfg.cellCount)
-    val rcvCell = ls?.rcvV ?: cfg.rcv
-    val rfvCell = ls?.rfvV ?: cfg.rfv
-    val maxChgA = ls?.maxChargeA ?: cfg.maxChargeA
-    val maxDsgA = ls?.maxDischargeA ?: cfg.maxDischargeA
-    val soc100V = ls?.soc100V ?: cfg.soc100
-    val soc0V = ls?.soc0V ?: cfg.soc0
-    val bmsSource = if (ls?.rcvV != null || ls?.maxChargeA != null) "BMS 0x01" else "App cfg"
-
-    PanelCard(borderColor = borderColor) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "INVERTER INFO",
-                    color = AccentAmber,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    style = tightStyle(11f, 1.05f, 0.25f),
-                )
-                Text(
-                    badgeText,
-                    color = badgeColor,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    style = tightStyle(8.5f, 1.0f, 0.15f),
-                    modifier = Modifier
-                        .background(badgeColor.copy(alpha = 0.14f), RoundedCornerShape(4.dp))
-                        .border(0.7.dp, badgeColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 5.dp, vertical = 1.5.dp),
-                )
-            }
-            SmallChipButton(
-                if (ep != null) "Open →" else "Connect →",
-                active = ep != null,
-                onClick = onOpenInverter,
-            )
-        }
-
-        Spacer(Modifier.height(5.dp))
-
-        if (ep != null) {
-            // Live telemetry pulled from the connected EPEVER inverter
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                MicroTile(
-                    "PV SOLAR",
-                    EpeverProtocol.fmtOpt(ep.pvPower, 0, " W"),
-                    "${EpeverProtocol.fmtOpt(ep.pvVoltage, 0, "V")} · ${EpeverProtocol.fmtOpt(ep.pvCurrent, 1, "A")}",
-                    AccentAmber,
-                    Modifier.weight(1f),
-                )
-                MicroTile(
-                    "AC LOAD",
-                    EpeverProtocol.fmtOpt(ep.loadPower, 0, " W"),
-                    "${EpeverProtocol.fmtOpt(ep.loadVoltage, 0, "V")} · ${EpeverProtocol.fmtOpt(ep.loadCurrent, 1, "A")}",
-                    WarnAmber,
-                    Modifier.weight(1f),
-                )
-                MicroTile(
-                    "GRID",
-                    EpeverProtocol.fmtOpt(ep.gridPower, 0, " W"),
-                    EpeverProtocol.fmtOpt(ep.gridVoltage, 0, " V"),
-                    InfoBlue,
-                    Modifier.weight(1f),
-                )
-                MicroTile(
-                    "INV TEMP",
-                    EpeverProtocol.fmtOpt(ep.inverterTempC, 0, "°C"),
-                    ep.chargingStage.ifBlank { "Standby" },
-                    GoodGreen,
-                    Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(5.dp))
-            DensePairRow(
-                "Inv Battery",
-                "${EpeverProtocol.fmtOpt(ep.batteryVoltage, 2, "V")} · ${EpeverProtocol.fmtOpt(ep.batteryCurrent, 1, "A")}",
-                "Bat Power",
-                EpeverProtocol.fmtOpt(ep.batteryPower, 0, " W"),
-                InkMain,
-                InkSoft,
-            )
-            DensePairRow(
-                "Inv SOC / Temp",
-                "${ep.batterySocPct?.let { "$it%" } ?: "–"} · ${EpeverProtocol.fmtOpt(ep.batteryTempC, 1, "°C")}",
-                "Today PV / Load",
-                "${EpeverProtocol.fmtOpt(ep.pvTodayKwh, 2, "")} / ${EpeverProtocol.fmtOpt(ep.loadTodayKwh, 2, " kWh")}",
-                InkSoft,
-                GoodGreen,
-            )
-            DensePairRow(
-                "Status (PV/Grid)",
-                "${ep.pvStatus} / ${ep.gridStatus}",
-                "Load Status",
-                ep.loadStatus,
-                InkMuted,
-                InkSoft,
-            )
-            DensePairRow(
-                "Total PV / Grid",
-                "${EpeverProtocol.fmtOpt(ep.pvTotalKwh, 1, "")} / ${EpeverProtocol.fmtOpt(ep.gridTotalKwh, 1, " kWh")}",
-                "Total Load",
-                EpeverProtocol.fmtOpt(ep.loadTotalKwh, 1, " kWh"),
-                InkMuted,
-                InkMuted,
-            )
-            if (epStale && epeverState.lastRxAgeSec > 0L) {
-                Text(
-                    "Last inverter reading ${epeverState.lastRxAgeSec}s ago (${ep.profile} · ${ep.transport})",
-                    color = WarnAmber,
-                    fontFamily = FontFamily.Monospace,
-                    style = tightStyle(9.5f, 1.05f, 0f),
-                )
-            }
-        } else {
-            Text(
-                "No live EPEVER WiFi/BLE telemetry yet. Connect the EPEVER tab to show Solar PV, AC Load, Grid, and inverter temperature here.",
-                color = InkMuted,
-                fontSize = 10.5.sp,
-            )
-        }
-
-        // Verified JK BMS side of the closed-loop inverter link (Frame 0x01 / 0x02)
-        Spacer(Modifier.height(5.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(BorderCol.copy(alpha = 0.65f)))
-        Spacer(Modifier.height(4.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "BMS → INVERTER LIMITS",
-                color = InfoBlue,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                style = tightStyle(9.5f, 1.0f, 0.2f),
-            )
-            Text(
-                bmsSource,
-                color = InkMuted,
-                fontFamily = FontFamily.Monospace,
-                style = tightStyle(9f, 1.0f, 0f),
-            )
-        }
-        Spacer(Modifier.height(2.dp))
-        DensePairRow(
-            "RCV (Charge)",
-            "${JkProtocol.fmt(rcvCell * nCells, 1)}V (${JkProtocol.fmt(rcvCell, 3)}/c)",
-            "RFV (Float)",
-            "${JkProtocol.fmt(rfvCell * nCells, 1)}V (${JkProtocol.fmt(rfvCell, 3)}/c)",
-            GoodGreen,
-            InfoBlue,
-        )
-        DensePairRow(
-            "Max CHG / DSG",
-            "${JkProtocol.fmt(maxChgA, 0)}A / ${JkProtocol.fmt(maxDsgA, 0)}A",
-            "SOC 100 / 0%",
-            "${JkProtocol.fmt(soc100V, 2)} / ${JkProtocol.fmt(soc0V, 2)}V",
-            InkMain,
-            InkSoft,
-        )
-        if (bmsR != null) {
-            val activeAlarms = JkProtocol.activeAlarms(bmsR.errorMask)
-            DensePairRow(
-                "BMS Switches",
-                "CHG ${if (bmsR.chargeOn) "ON" else "OFF"} · DSG ${if (bmsR.dischargeOn) "ON" else "OFF"}",
-                "Inv Alarms",
-                if (activeAlarms.isEmpty()) "Clear" else "${activeAlarms.size} active",
-                if (bmsR.chargeOn && bmsR.dischargeOn) GoodGreen else WarnAmber,
-                if (activeAlarms.isEmpty()) GoodGreen else BadRed,
-            )
-        }
-    }
-}
-
-

@@ -36,7 +36,7 @@ export default function App() {
             </h1>
           </div>
           <span className="font-mono text-xs font-semibold text-[#38BDF8] bg-[#162033] border border-[#24344D] px-2.5 py-1 rounded-md">
-            v3.34.0
+            v3.36.0
           </span>
         </div>
 
@@ -64,7 +64,7 @@ export default function App() {
         <p className="text-sm leading-relaxed text-[#CBD5E1]">
           The web dashboard has been removed. This project is maintained strictly as the
           native <strong className="text-[#F8FAFC]">Android (Kotlin &amp; Jetpack Compose)</strong>{' '}
-          application for read-only JK BMS and EPEVER inverter monitoring.
+          application for read-only JK BMS monitoring.
         </p>
 
         <div className="rounded-xl bg-[#162033] border border-[#24344D] divide-y divide-[#24344D]/70 text-xs">

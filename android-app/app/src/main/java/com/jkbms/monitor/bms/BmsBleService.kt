@@ -75,8 +75,6 @@ class BmsBleService : Service() {
     val state: StateFlow<BmsUiState> = _state.asStateFlow()
 
     private lateinit var storage: BmsStorage
-    lateinit var epever: EpeverManager
-        private set
     private var btAdapter: BluetoothAdapter? = null
     private var gatt: BluetoothGatt? = null
     private var txChar: BluetoothGattCharacteristic? = null
@@ -116,11 +114,8 @@ class BmsBleService : Service() {
     private var lastAlertSig = ""
     private var lastSentMs = 0L
     private var remoteHostSeq = 0L
-    private var epeverHostSeq = 0L
     private var lastRemotePushMs = 0L
     private var lastRemotePullMs = 0L
-    private var lastEpeverPushMs = 0L
-    private var lastEpeverPullMs = 0L
     private var lastPushedSig = ""
     private var lastRemoteSeenSeq = -1L
     private var lastRemoteChangeLocalMs = 0L
@@ -129,8 +124,6 @@ class BmsBleService : Service() {
     private var remotePushInFlight = false
     @Volatile
     private var remotePullInFlight = false
-    @Volatile
-    private var epeverPullInFlight = false
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -219,40 +212,6 @@ class BmsBleService : Service() {
                 pullRemoteNow(s.remoteWatchId)
             }
 
-            // Remote Host mode: also publish live EPEVER inverter snapshot at configured interval
-            if (s.remoteMode == "host" && CloudSync.isValidStreamId(s.remoteHostId) &&
-                now - lastEpeverPushMs >= intervalMs
-            ) {
-                val epState = epever.state.value
-                val epReading = epState.reading
-                if (epState.connState == "Connected" && epReading != null) {
-                    lastEpeverPushMs = now
-                    epeverHostSeq = max(epeverHostSeq + 1L, now / 1_000L)
-                    CloudSync.publishEpeverSnapshotAsync(
-                        streamId = s.remoteHostId,
-                        seq = epeverHostSeq,
-                        r = epReading,
-                    ) { _, _ -> }
-                }
-            }
-
-            // Remote Viewer mode: also pull remote EPEVER inverter snapshot at configured interval
-            if (s.remoteMode == "viewer" && CloudSync.isValidStreamId(s.remoteWatchId) &&
-                !epeverPullInFlight && now - lastEpeverPullMs >= intervalMs
-            ) {
-                val epConn = epever.state.value.connState
-                if (epConn != "Connected" && epConn != "Connecting" && epConn != "Scanning") {
-                    lastEpeverPullMs = now
-                    epeverPullInFlight = true
-                    CloudSync.fetchEpeverSnapshotAsync(s.remoteWatchId) { epReading, updatedAtMs, _ ->
-                        epeverPullInFlight = false
-                        if (epReading != null) {
-                            epever.applyRemoteReading(epReading, updatedAtMs)
-                        }
-                    }
-                }
-            }
-
             // Remote Viewer mode: push hourly summary notification with all readings every 1 hour
             if (s.remoteMode == "viewer" && lastR != null && s.remoteHourlyNotifEnabled) {
                 if (s.remoteLastHourlyNotifMs == 0L) {
@@ -276,7 +235,6 @@ class BmsBleService : Service() {
     override fun onCreate() {
         super.onCreate()
         storage = BmsStorage(this)
-        epever = EpeverManager(this)
         createNotificationChannels()
         val mgr = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         btAdapter = mgr.adapter
@@ -457,9 +415,6 @@ class BmsBleService : Service() {
         } catch (_: Throwable) {
         }
         gatt = null
-        if (::epever.isInitialized) {
-            epever.release()
-        }
         super.onDestroy()
     }
 
@@ -977,14 +932,6 @@ class BmsBleService : Service() {
         }
         if (s.warnings.isNotEmpty()) {
             lines.add("Warnings: ${s.warnings.joinToString(" · ") { it.title }}")
-        }
-        val epR = epever.state.value.reading
-        if (epR != null) {
-            val pvTxt = epR.pvPower?.let { "${JkProtocol.fmt(it, 0)}W" } ?: "–"
-            val pvKwh = epR.pvTodayKwh?.let { " (${JkProtocol.fmt(it, 2)}kWh)" } ?: ""
-            val grTxt = epR.gridPower?.let { "${JkProtocol.fmt(it, 0)}W" } ?: "–"
-            val ldTxt = epR.loadPower?.let { "${JkProtocol.fmt(it, 0)}W" } ?: "–"
-            lines.add("Inverter: PV $pvTxt$pvKwh · Grid $grTxt · Load $ldTxt")
         }
         val title = "JK BMS Hourly · ${r.socPct}% · ${JkProtocol.fmt(r.packV, 2)}V"
         val body = lines.joinToString("\n")

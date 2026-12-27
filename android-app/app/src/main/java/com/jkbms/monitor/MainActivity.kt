@@ -7,7 +7,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -66,21 +65,10 @@ import com.jkbms.monitor.ui.HistoryTab
 import com.jkbms.monitor.ui.InkMain
 import com.jkbms.monitor.ui.InkMuted
 import com.jkbms.monitor.ui.LiveTab
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import com.jkbms.monitor.bms.EpeverUiState
-import com.jkbms.monitor.ui.AccentAmber
-import com.jkbms.monitor.ui.BorderCol
-import com.jkbms.monitor.ui.EpeverTab
 import com.jkbms.monitor.ui.InfoBlue
-import com.jkbms.monitor.ui.InkSoft
 import com.jkbms.monitor.ui.PanelBg
 import com.jkbms.monitor.ui.RemoteTab
 import com.jkbms.monitor.ui.SettingsTab
-import com.jkbms.monitor.ui.SubPanelBg
 import com.jkbms.monitor.ui.HourlyUsageTab
 import com.jkbms.monitor.ui.WarnAmber
 
@@ -155,11 +143,9 @@ class MainActivity : ComponentActivity() {
                 val svc = serviceState.value
                 if (svc != null) {
                     val uiState by svc.state.collectAsState()
-                    val epeverState by svc.epever.state.collectAsState()
                     val keepAwake by keepAwakeState
                     BmsRootScreen(
                         state = uiState,
-                        epeverState = epeverState,
                         keepAwake = keepAwake,
                         onStartScan = { svc.startScan() },
                         onConnect = { addr, devName -> svc.connectAddress(addr, devName) },
@@ -287,56 +273,6 @@ class MainActivity : ComponentActivity() {
                                 Toast.LENGTH_SHORT,
                             ).show()
                         },
-                        onEpeverSelectTransport = { svc.epever.setTransport(it) },
-                        onEpeverConnectWifi = { host, port, proto ->
-                            svc.promoteToForeground()
-                            svc.epever.connectWifi(host, port, proto)
-                        },
-                        onEpeverScanWifiLan = {
-                            svc.promoteToForeground()
-                            svc.epever.scanWifiLan()
-                        },
-                        onEpeverToggleWakeInit = { svc.epever.setSendWakeInit(it) },
-                        onEpeverStartBleScan = {
-                            svc.promoteToForeground()
-                            svc.epever.startBleScan()
-                        },
-                        onEpeverConnectBle = { addr, devName ->
-                            svc.promoteToForeground()
-                            svc.epever.connectBle(addr, devName)
-                        },
-                        onEpeverDisconnect = { svc.epever.disconnect() },
-                        onEpeverSelectProfile = { svc.epever.updateProfilePref(it) },
-                        onEpeverSelectSlave = { svc.epever.updateSlavePref(it) },
-                        onEpeverStartWifiListener = {
-                            svc.promoteToForeground()
-                            svc.epever.startWifiListener()
-                        },
-                        onEpeverOpenStickSetup = {
-                            val url = svc.epever.getStickSetupUrl()
-                            if (url != null) {
-                                try {
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                } catch (_: Throwable) {
-                                    Toast.makeText(this, "Could not open setup page", Toast.LENGTH_SHORT).show()
-                                }
-                            } else {
-                                Toast.makeText(this, "Tap Connect first to find the WiFi stick", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onEpeverEnableStickLocalMode = { localOnly ->
-                            svc.promoteToForeground()
-                            svc.epever.enableStickLocalMode(localOnly)
-                        },
-                        onEpeverRestoreCloudMode = {
-                            svc.promoteToForeground()
-                            svc.epever.restoreStickSolarGuardianCloud()
-                        },
-                        onEpeverCopyWifiDiag = {
-                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("EPEVER WiFi Diagnostics", svc.epever.getWifiDiagReport()))
-                            Toast.makeText(this, "WiFi diagnostic report copied", Toast.LENGTH_SHORT).show()
-                        },
                     )
                 } else {
                     Box(
@@ -371,7 +307,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BmsRootScreen(
     state: BmsUiState,
-    epeverState: EpeverUiState,
     keepAwake: Boolean,
     onStartScan: () -> Unit,
     onConnect: (String, String) -> Unit,
@@ -408,22 +343,7 @@ private fun BmsRootScreen(
     onTestRemote: () -> Unit,
     onToggleRemoteHourly: (Boolean) -> Unit,
     onSendRemoteHourlyNow: () -> Unit,
-    onEpeverSelectTransport: (String) -> Unit,
-    onEpeverConnectWifi: (String, Int, String) -> Unit,
-    onEpeverScanWifiLan: () -> Unit,
-    onEpeverToggleWakeInit: (Boolean) -> Unit,
-    onEpeverStartBleScan: () -> Unit,
-    onEpeverConnectBle: (String, String) -> Unit,
-    onEpeverDisconnect: () -> Unit,
-    onEpeverSelectProfile: (String) -> Unit,
-    onEpeverSelectSlave: (Int) -> Unit,
-    onEpeverStartWifiListener: () -> Unit,
-    onEpeverOpenStickSetup: () -> Unit,
-    onEpeverEnableStickLocalMode: (Boolean) -> Unit,
-    onEpeverRestoreCloudMode: () -> Unit,
-    onEpeverCopyWifiDiag: () -> Unit,
 ) {
-    var activeSource by remember { mutableIntStateOf(0) } // 0 = JK BMS | 1 = EPEVER
     var tab by remember { mutableIntStateOf(0) }
     var showAod by remember { mutableStateOf(false) }
 
@@ -431,7 +351,7 @@ private fun BmsRootScreen(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { granted ->
         if (granted.values.any { it }) {
-            if (activeSource == 1) onEpeverStartBleScan() else onStartScan()
+            onStartScan()
         }
     }
 
@@ -475,8 +395,7 @@ private fun BmsRootScreen(
     Scaffold(
         containerColor = BgCanvas,
         bottomBar = {
-            if (activeSource == 0) {
-                NavigationBar(containerColor = PanelBg) {
+            NavigationBar(containerColor = PanelBg) {
                 val tabs = listOf(
                     "Live" to "L",
                     "Hlth" to "H",
@@ -531,7 +450,6 @@ private fun BmsRootScreen(
                     )
                 }
             }
-            }
         },
     ) { padding ->
         Column(
@@ -571,136 +489,40 @@ private fun BmsRootScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                if (activeSource == 0) {
-                    if (state.connState == "Connected") {
-                        OutlinedButton(
-                            onClick = onDisconnect,
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.height(32.dp),
-                        ) { Text("Disc", color = InkMain, fontSize = 11.sp) }
-                    } else {
-                        Button(
-                            onClick = requestBleAndScan,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.height(32.dp),
-                        ) {
-                            Text(if (state.isScanning) "Scanning…" else "Scan BMS", color = Color(0xFF090D16), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
+                if (state.connState == "Connected") {
+                    OutlinedButton(
+                        onClick = onDisconnect,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) { Text("Disc", color = InkMain, fontSize = 11.sp) }
+                } else {
+                    Button(
+                        onClick = requestBleAndScan,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Text(if (state.isScanning) "Scanning…" else "Scan BMS", color = Color(0xFF090D16), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
             Spacer(Modifier.height(6.dp))
 
-            // Compact top device switcher: monitor JK BMS & EPEVER Inverter simultaneously
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val bmsDot = when {
-                    state.connState == "Connected" -> GoodGreen
-                    state.connState == "Remote" -> InfoBlue
-                    state.connState in listOf("Retrying", "Connecting", "Discovering") -> WarnAmber
-                    else -> InkMuted
-                }
-                val invDot = when {
-                    epeverState.connState == "Connected" -> GoodGreen
-                    epeverState.connState == "Remote" -> InfoBlue
-                    epeverState.connState in listOf("Retrying", "Connecting", "Scanning", "Listening", "Remote (Stale)") -> WarnAmber
-                    epeverState.connState == "Failed" -> BadRed
-                    else -> InkMuted
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(if (activeSource == 0) AccentAmber.copy(alpha = 0.16f) else SubPanelBg, RoundedCornerShape(7.dp))
-                        .border(1.dp, if (activeSource == 0) AccentAmber else BorderCol, RoundedCornerShape(7.dp))
-                        .clickable { activeSource = 0 }
-                        .padding(vertical = 5.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(6.dp).background(bmsDot, CircleShape))
-                    Spacer(Modifier.size(5.dp))
-                    Text("JK BMS", color = if (activeSource == 0) AccentAmber else InkSoft, fontSize = 12.sp, lineHeight = 13.sp, fontWeight = FontWeight.Bold)
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(if (activeSource == 1) InfoBlue.copy(alpha = 0.16f) else SubPanelBg, RoundedCornerShape(7.dp))
-                        .border(1.dp, if (activeSource == 1) InfoBlue else BorderCol, RoundedCornerShape(7.dp))
-                        .clickable { activeSource = 1 }
-                        .padding(vertical = 5.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(6.dp).background(invDot, CircleShape))
-                    Spacer(Modifier.size(5.dp))
-                    Text(
-                        "EPEVER (${if (epeverState.transport == "remote") "CLOUD" else epeverState.transport.uppercase()})",
-                        color = if (activeSource == 1) InfoBlue else InkSoft,
-                        fontSize = 12.sp,
-                        lineHeight = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
-
-            if (activeSource == 1) {
-                EpeverTab(
-                    state = epeverState,
-                    onSelectTransport = onEpeverSelectTransport,
-                    onConnectWifi = onEpeverConnectWifi,
-                    onScanWifiLan = onEpeverScanWifiLan,
-                    onToggleWakeInit = onEpeverToggleWakeInit,
-                    onStartBleScan = requestBleAndScan,
-                    onConnectBle = onEpeverConnectBle,
-                    onDisconnect = onEpeverDisconnect,
-                    onSelectProfile = onEpeverSelectProfile,
-                    onSelectSlave = onEpeverSelectSlave,
-                    onStartWifiListener = onEpeverStartWifiListener,
-                    onOpenStickSetup = onEpeverOpenStickSetup,
-                    onEnableStickLocalMode = onEpeverEnableStickLocalMode,
-                    onRestoreCloudMode = onEpeverRestoreCloudMode,
-                    onCopyWifiDiag = onEpeverCopyWifiDiag,
-                    remoteMode = state.remoteMode,
-                    remotePin = state.remotePin,
-                    remoteHostId = state.remoteHostId,
-                    remoteDiag = state.remoteDiag,
-                    onStartRemoteHost = onStartRemoteHost,
-                    onStartRemoteWatch = { code ->
-                        ensureNotifPermission()
-                        onStartRemoteWatch(code)
-                    },
-                    onStopRemote = onStopRemote,
-                    onGeneratePin = onGeneratePin,
-                    onCopyRemoteCode = onCopyRemoteCode,
-                    onShareRemoteLink = onShareRemoteLink,
-                    onOpenRemoteTab = {
-                        activeSource = 0
-                        tab = 5
-                    },
+            when (tab) {
+                0 -> LiveTab(
+                    state = state,
+                    keepAwake = keepAwake,
+                    onConnect = onConnect,
+                    onToggleAwake = onToggleAwake,
+                    onOpenAod = { showAod = true },
+                    onAnchorActual = onAnchorActual,
+                    onResetActual = onResetActual,
+                    onGoAlerts = { tab = 3 },
+                    onGoRemote = { tab = 5 },
+                    onResetDriftTimers = onResetDriftTimers,
+                    onCopyRawFrames = onCopyRawFrames,
                 )
-            } else {
-                when (tab) {
-                    0 -> LiveTab(
-                        state = state,
-                        keepAwake = keepAwake,
-                        onConnect = onConnect,
-                        onToggleAwake = onToggleAwake,
-                        onOpenAod = { showAod = true },
-                        onAnchorActual = onAnchorActual,
-                        onResetActual = onResetActual,
-                        onGoAlerts = { tab = 3 },
-                        onGoRemote = { tab = 5 },
-                        onResetDriftTimers = onResetDriftTimers,
-                        onCopyRawFrames = onCopyRawFrames,
-                        epeverState = epeverState,
-                        onOpenInverter = { activeSource = 1 },
-                    )
                     1 -> HealthTab(state = state)
                     2 -> HourlyUsageTab(
                         state = state,
@@ -749,7 +571,6 @@ private fun BmsRootScreen(
                     )
                     6 -> SettingsTab()
                 }
-            }
         }
     }
 }
