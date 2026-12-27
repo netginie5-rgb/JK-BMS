@@ -196,16 +196,28 @@ object EpeverProtocol {
         EpeverRegisterBatch(0x331A, 1), // Real-time Battery Voltage
     )
 
-    /** Read-only fallback base addresses swept only when standard probes return EXC 0x02 across all slaves. */
+    /** Read-only fallback base addresses swept when standard 0x31xx/0x35xx probes return EXC 0x02. */
     val DIAGNOSTIC_SWEEP_ADDRS = listOf(
-        0x3500, 0x350F, 0x3511, 0x3512, 0x3521, 0x3530, 0x3549, 0x3557, 0x3580, 0x3586,
-        0x3100, 0x310C, 0x311A, 0x3201, 0x3300, 0x331A,
-        0x3000, 0x3400, 0x3600, 0x3900, 0x9000, 0x9600, 0x0000, 0x0100, 0x1000, 0x2000, 0x4000,
+        // 0x30xx (where UC5542 replied OK on 0x3000!)
+        0x3000, 0x3001, 0x3002, 0x3003, 0x3004, 0x3005, 0x3006, 0x3007, 0x3008, 0x300E,
+        0x3010, 0x3014, 0x3020, 0x3030, 0x3040, 0x3050, 0x3060, 0x3080, 0x30A0, 0x30C0,
+        // Extended EPEVER / hybrid / ±1 offset blocks
+        0x3400, 0x3401, 0x3410, 0x34FF, 0x3501, 0x351A, 0x351B, 0x3520, 0x3540, 0x354A, 0x3560, 0x3581, 0x3590, 0x35A0,
+        0x3600, 0x3700, 0x3800, 0x3900, 0x3A00, 0x3B00, 0x3C00, 0x3D00, 0x3E00, 0x3F00,
+        // Alternate holding/input bases used by other hybrid/inverter firmwares
+        0x0000, 0x0001, 0x0002, 0x0010, 0x0020, 0x0100, 0x0101, 0x0200, 0x0300, 0x0400, 0x0500,
+        0x1000, 0x1001, 0x1100, 0x1500, 0x2000, 0x2100, 0x2500,
+        0x4000, 0x5000, 0x6000, 0x7000, 0x8000,
+        0x9000, 0x9001, 0x9002, 0x9003, 0x9067, 0x9600, 0x9601, 0x9607, 0xA000, 0xB000, 0xC000, 0xF000,
     )
 
     fun batchesFor(profile: String): List<EpeverRegisterBatch> =
         if (profile == "upower") UPOWER_BATCHES else TRACER_BATCHES
 
+    /**
+     * Only genuine real-time telemetry blocks — NEVER stub/rated 0x3000,
+     * which can reply 0x0000 on UC5542 even when all real-time blocks return EXC 0x02.
+     */
     fun probeBatchesFor(profile: String): List<EpeverRegisterBatch> =
         if (profile == "upower") {
             listOf(
@@ -215,7 +227,6 @@ object EpeverProtocol {
                 EpeverRegisterBatch(0x3521, 2),
                 EpeverRegisterBatch(0x3512, 1),
                 EpeverRegisterBatch(0x3500, 1),
-                EpeverRegisterBatch(0x3000, 1),
             )
         } else {
             listOf(
@@ -224,7 +235,6 @@ object EpeverProtocol {
                 EpeverRegisterBatch(0x311A, 1),
                 EpeverRegisterBatch(0x310C, 2),
                 EpeverRegisterBatch(0x3201, 1),
-                EpeverRegisterBatch(0x3000, 1),
             )
         }
 
